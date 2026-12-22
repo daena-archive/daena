@@ -1,6 +1,8 @@
 <script lang="ts">
 import { pluginText } from "../../plugin-i18n.ts";
 import { onDestroy, onMount, untrack } from "svelte";
+import { providerError } from "../../../../src/lib/ai/remote.ts";
+import { validateAiProposal } from "../../../../src/lib/ai/proposal.ts";
 import AiEvidenceInspector from "../../../../src/lib/ai/AiEvidenceInspector.svelte";
 import type { EvidenceReader } from "../../../../src/lib/ai/evidence.ts";
 import AiProposalPreview from "../../../../src/lib/ai/AiProposalPreview.svelte";
@@ -15,6 +17,7 @@ import { startAiRun, type WritingAiRun, type WritingAiRunRpc, type WritingAiRunV
  */
 let {
   rpc,
+  refreshToken,
   providerName,
   mode,
   instruction: initialInstruction,
@@ -28,6 +31,7 @@ let {
   onClose,
 }: {
   rpc: WritingAiRunRpc;
+  refreshToken?: string;
   providerName: string;
   mode: WritingAiMode;
   instruction: string;
@@ -65,7 +69,7 @@ const busy = $derived(starting || (run !== null && !isTerminalAiPhase(run.phase)
 const reviewing = $derived(Boolean(run?.proposal));
 const cancelling = $derived(run?.cancelPending ?? false);
 const canStart = $derived(aiCanStart(mode, selectionMarkdown, instruction));
-const message = $derived(notice || run?.error || "");
+const message = $derived(providerError(notice || run?.error || ""));
 const title = $derived(
   cancelling
     ? $pluginText("Cancelling request…")
@@ -101,7 +105,7 @@ async function start() {
     return;
   }
   active?.dispose();
-  proposal = "";
+  const previous = reviewing ? { run, proposal } : null;
   const request = buildAiStartRequest({
     mode,
     instruction,
@@ -117,6 +121,12 @@ async function start() {
     {
       rpc,
       onUpdate: (view) => {
+        if (previous && isTerminalAiPhase(view.phase) && !view.proposal.trim()) {
+          run = previous.run;
+          proposal = previous.proposal;
+          notice = view.error;
+          return;
+        }
         run = view;
         proposal = view.proposal;
       },
@@ -131,7 +141,7 @@ function cancel() {
   else void active?.cancel();
 }
 
-/** Discard, Cancel before a run and Escape: stop any running request and close. */
+/** Dispose the request on explicit discard or dismissal of an unchanged review. */
 function close() {
   active?.dispose();
   active = null;
@@ -160,7 +170,12 @@ onMount(() => {
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
-    if (!busy) close();
+    if (busy || accepting) return;
+    if (reviewing && proposal !== run?.proposal) {
+      notice = "Your proposal has edits. Choose Discard to close without applying them.";
+      return;
+    }
+    close();
   };
   window.addEventListener("keydown", onKey, true);
   return () => window.removeEventListener("keydown", onKey, true);
@@ -194,6 +209,11 @@ onDestroy(() => {
         ></textarea
         ></label
       >{/if}
+    {#if !busy && !reviewing}
+      <p class="muted-note">
+        {$pluginText("Context can include this manuscript and related entries. An inline mention alone doesn’t include Lore text. Add a World relationship in Details → Relationships → Writing Studio to include an entry.")}
+      </p>
+    {/if}
     <AiProposalPreview
       original={selectionPlain}
       bind:proposal
@@ -206,7 +226,7 @@ onDestroy(() => {
       onDiscard={close}
       onAccept={() => void acceptProposal()} />
     {#if !busy && reviewing && run?.evidence}
-      <AiEvidenceInspector evidence={run.evidence} {reader} />
+      <AiEvidenceInspector evidence={run.evidence} {reader} {refreshToken} />
     {/if}
     {#if message}<p class="ai-error" role="alert">{$pluginText(message)}</p>{/if}
     {#if run?.usage}<p class="muted-note">
@@ -216,7 +236,7 @@ onDestroy(() => {
         <button
           class="primary-button"
           type="button"
-          disabled={accepting || !proposal.trim()}
+          disabled={accepting || !!validateAiProposal(proposal)}
           onclick={() => void acceptProposal()}>{$pluginText("Accept proposal")}</button>
         <button class="quiet-button ai-retry-button" type="button" disabled={accepting} onclick={() => void start()}
           >{$pluginText("Retry")}</button>

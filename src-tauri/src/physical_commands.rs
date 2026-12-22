@@ -824,6 +824,15 @@ pub(super) fn tool_surface_for_source(
     if let Some(surface) = cached_tool_surface(&cache_key) {
         return Ok(surface);
     }
+    // Reclaim cache-only detailed surfaces before allocating another
+    // solver's scratch. Active maps and tools keep their own references.
+    if decoded.settings_snapshot().resolution > 512 {
+        if let Ok(mut cache) = tool_surface_cache().lock() {
+            cache.retain(|(_, surface)| {
+                surface.resolution() <= 512 || Arc::strong_count(surface) > 1
+            });
+        }
+    }
     let mut progress = daena_physical::NoopProgress;
     let surface = if normalized_epoch == 0 {
         decoded.derive_tool_surface_present(&mut progress)

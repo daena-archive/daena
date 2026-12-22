@@ -2606,23 +2606,7 @@ fn phase_for(stage: worldgen::Stage) -> ProgressPhase {
 }
 
 fn map_world_error(error: worldgen::WorldError, source: bool) -> PhysicalError {
-    match error {
-        worldgen::WorldError::Cancelled => PhysicalError::Cancelled,
-        worldgen::WorldError::InvalidSettings(message) => {
-            if source {
-                invalid(message)
-            } else {
-                PhysicalError::InvalidSettings(message)
-            }
-        }
-        worldgen::WorldError::Internal(message) => {
-            if source {
-                invalid(message)
-            } else {
-                PhysicalError::Validation(message)
-            }
-        }
-    }
+    products::map_engine_error(error, source)
 }
 
 fn layout_code(layout: worldgen::ContinentLayout) -> u8 {
@@ -2778,17 +2762,21 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // The descriptor records salinity. Even the default 35 g/kg now
-        // uses derived freezing, storage, drag and evaporation, changing
-        // the solved climate and its products. Shelves store heat by
-        // depth and only land contributes to the runoff raster.
-        // The product digest now includes the per-edge discharge, width
-        // and mean depth. Canonical source and generation hashes are unchanged.
+        // Rotating pressure balance and ridge drag change seasonal winds,
+        // ocean stress, rainfall and the climate-dependent products.
         assert_eq!(
             digest(&derived),
-            18_141_845_946_150_524_943,
+            10_761_599_796_491_510_441,
             "build_world_products output changed; regenerate only with a written reason"
         );
+    }
+
+    #[test]
+    fn failed_ocean_solve_is_a_numeric_error_even_on_rebuild() {
+        for source in [false, true] {
+            let error = map_world_error(worldgen::WorldError::OceanNonConvergent, source);
+            assert_eq!(error.code(), crate::CODE_NUMERIC_NON_CONVERGENT);
+        }
     }
 
     #[test]
@@ -2893,12 +2881,22 @@ mod tests {
 
     #[test]
     #[ignore = "wall-clock: release-only generation budget"]
+    fn generation_meets_the_time_budget_at_512() {
+        check_generation_budget(512);
+    }
+
+    #[test]
+    #[ignore = "wall-clock: release-only generation budget"]
     fn e8_generation_meets_the_time_budget_at_1024() {
+        check_generation_budget(1024);
+    }
+
+    fn check_generation_budget(resolution: u32) {
         let started = Instant::now();
-        let products = generate(settings(1024), &mut NoopProgress).unwrap();
+        let products = generate(settings(resolution), &mut NoopProgress).unwrap();
         let elapsed = started.elapsed();
         println!(
-            "E8 n=1024 generation {:?}, source {} bytes, geojson {} bytes, {} hashes",
+            "E8 n={resolution} generation {:?}, source {} bytes, geojson {} bytes, {} hashes",
             elapsed,
             products.source().len(),
             products.derived_geojson().len(),
@@ -2983,12 +2981,12 @@ mod tests {
         // (3dc177a). The earlier pins predated those changes.
         assert_eq!(hashes.elevation_mm, 17_497_752_831_855_300_235);
         assert_eq!(hashes.tectonics, 14_112_594_823_860_144_564);
-        // Ocean salinity and depth set storage. Marine cells contribute
-        // neither land runoff nor land ice to the published climate.
-        assert_eq!(hashes.climate, 527_985_461_537_301_169);
-        assert_eq!(hashes.hydrology, 13_646_385_749_872_621_221);
-        assert_eq!(hashes.biome, 13_248_343_229_971_897_042);
-        assert_eq!(hashes.hazards, 16_289_325_758_650_785_544);
+        // Erosion keeps V2 terrain. The new seasonal pressure and drag
+        // balance changes rainfall and the products that depend on it.
+        assert_eq!(hashes.climate, 8_025_072_698_080_271_180);
+        assert_eq!(hashes.hydrology, 8_019_380_665_265_894_595);
+        assert_eq!(hashes.biome, 16_969_907_411_070_393_965);
+        assert_eq!(hashes.hazards, 9_881_334_918_853_546_182);
     }
 
     #[test]

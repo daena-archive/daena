@@ -7,7 +7,9 @@ import { sourceLocation, inspectSources, type SourceStatus, type EvidenceReader 
 let {
   evidence,
   reader,
+  refreshToken,
 }: {
+  refreshToken?: string;
   evidence: AiEvidence;
   reader: EvidenceReader;
 } = $props();
@@ -35,9 +37,14 @@ async function refresh(snapshot: AiEvidence) {
   }
 }
 $effect(() => {
-  const snapshot = evidence;
+  void evidence;
   selected = null;
   statuses = [];
+});
+$effect(() => {
+  // Returning to a pooled Writing tab need not fire a window focus event.
+  void refreshToken;
+  const snapshot = evidence;
   untrack(() => void refresh(snapshot));
   return () => {
     revision++;
@@ -81,7 +88,7 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
             >{$ui("Next")}</button>
         </div>
         <strong
-          >{index + 1} / {evidence.sources.length} · {status.name} · {$ui(status.status)}{fragment.line
+          >{index + 1} / {evidence.sources.length} · {status.name} · {checking ? $ui("Checking…") : $ui(status.status)}{fragment.line
             ? $ui(" · Line {0}", fragment.line)
             : ""}</strong>
         <p>{source.canonicalPath}</p>
@@ -100,7 +107,7 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
             <li>
               <div class="tools">
                 <strong>{status?.name || source.canonicalPath || $ui("Source")} · {source.sourceKind}</strong>
-                <span class:stale={status && status.status !== "Current"}>{status ? $ui(status.status) : $ui("Checking…")}</span>
+                <span class:stale={status && status.status !== "Current"}>{!checking && status ? $ui(status.status) : $ui("Checking…")}</span>
               </div>
               {#if source.summary}<p>{source.summary}</p>{/if}
               {#if evidence.excerpts[i]}<pre>{evidence.excerpts[i]}</pre>{/if}

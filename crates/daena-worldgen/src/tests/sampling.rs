@@ -39,6 +39,37 @@ fn constant_fields_stay_constant_at_poles_and_face_seams() {
 }
 
 #[test]
+fn shared_samples_match_independent_fields_and_months() {
+    let world = generate(&settings(32), &mut NoProgress).unwrap();
+    let grid = &world.grid;
+    let (lat, lon) = grid.lat_lon(grid.id(0, 5, 8));
+    for (lat, lon) in [
+        (lat.to_degrees(), lon.to_degrees()),
+        (12.7, 19.6),
+        (-33., -179.),
+        (0., 45.),
+        (35.264_389_682_754_654, 45.),
+        (90., 0.),
+        (-90., 180.),
+    ] {
+        let p = crate::direction_from_lat_lon(lat, lon);
+        let sample = grid.bilinear_sampler(p);
+        for field in [&world.elevation_m, &world.climate.runoff_mm] {
+            assert_eq!(
+                sample(field).to_bits(),
+                grid.sample_bilinear(field, p).to_bits()
+            );
+        }
+        let months = [0, 3, 6, 9, 11];
+        let bits = |(t, rain): (f32, f32)| (t.to_bits(), rain.to_bits());
+        assert_eq!(
+            world.climate_months_at_point(lat, lon, months).map(bits),
+            months.map(|m| bits(world.climate_month_at_point(lat, lon, m)))
+        );
+    }
+}
+
+#[test]
 fn point_sample_at_cell_centre_returns_that_cell() {
     let settings = settings(32);
     let mut world = generate(&settings, &mut NoProgress).unwrap();

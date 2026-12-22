@@ -302,6 +302,7 @@ let commandStack = $state.raw<CommandStack | null>(null);
 let canUndo = $state(false);
 let canRedo = $state(false);
 let derivedPhysical = $state<VectorFeatureCollection>({ type: "FeatureCollection", features: [] });
+let physicalProductsReady = false;
 let physicalHydrology = $state<PhysicalHydrologyProducts | null>(null);
 let physicalClimate = $state<PhysicalClimateProducts | null>(null);
 let physicalHazards = $state<PhysicalHazardProducts | null>(null);
@@ -822,9 +823,12 @@ function physicalRasterPaintOptions(): PhysicalRasterPaintOptions {
 function rebuildPhysicalRaster() {
   if (!physicalHydrology) return;
   const canvas = paintPhysicalSurface(physicalHydrology, physicalRasterPaintOptions());
-  rasterAssets = new Map([
-    ["physical", { url: "", width: physicalHydrology.width, height: physicalHydrology.height, canvas }],
-  ]);
+  rasterAssets = new Map(rasterAssets).set("physical", {
+    url: "",
+    width: physicalHydrology.width,
+    height: physicalHydrology.height,
+    canvas,
+  });
   editor?.syncBackgrounds(runtimeBackgrounds());
   noteIceLakesVisibility();
 }
@@ -1531,9 +1535,27 @@ async function setStudioOpen(next: boolean) {
     studioView = { settings: studioView?.settings, camera, inspection: physicalSpot };
     studioStage = "Opening Atlas Studio…";
     studioLoading = true;
+    epochError = "";
     destroyEditor();
     mountingPhysicalEditor = false;
   } else {
+    if (physicalMap && !physicalProductsReady) {
+      const generation = loadGeneration;
+      epochBusy = true;
+      epochError = "";
+      try {
+        if (!(await preparePhysicalEditor(generation))) return false;
+      } catch (cause) {
+        if (generation === loadGeneration) epochError = cause instanceof Error ? cause.message : String(cause);
+        return false;
+      } finally {
+        if (generation === loadGeneration) {
+          epochBusy = false;
+          epochPhase = "";
+          epochProgress = null;
+        }
+      }
+    }
     studioView = studioApi?.capture() ?? studioView;
     studioApi = null;
     const camera = studioView?.camera;
@@ -1648,8 +1670,25 @@ function ensureRoadsLayer(): string | null {
   return built.layer.id;
 }
 
+// Studio reads tiles directly. Only the Physical view needs the full
+// historical raster and generated feature collection in the WebView.
+async function preparePhysicalEditor(generation: number) {
+  if (!mapId || !commandStack) return false;
+  const requestId = crypto.randomUUID();
+  activeEpochRequestId = requestId;
+  epochPhase = $ui("Starting historical derivation");
+  epochProgress = { completed: 0, total: 1 };
+  const products = await project.physicalMapDerivedEpoch(mapId, appliedEpochOffsetYears, requestId);
+  if (generation !== loadGeneration) return false;
+  // A first switch can already have unsaved Studio overlays. Merge the
+  // generated background with the current draft without resetting undo.
+  applyHistoricalProducts(products);
+  physicalProductsReady = true;
+  return true;
+}
+
 function applyHistoricalProducts(products: PhysicalHistoricalProducts) {
-  if (!commandStack || commandStack.isDirty()) return;
+  if (!commandStack) return;
   const physical = parseDerivedCollection(products.geojson);
   derivedPhysical = physical;
   physicalHydrology = products.hydrology;
@@ -2039,37 +2078,12 @@ async function load() {
         "volcanic-hazard",
         "volcanic-centers",
       ]);
-
-      const requestId = crypto.randomUUID();
-      activeEpochRequestId = requestId;
-      epochBusy = true;
-      epochPhase = $ui("Starting historical derivation");
-      epochProgress = { completed: 0, total: 1 };
-      const historical = await project.physicalMapDerivedEpoch(mapId, 0, requestId);
-      if (generation !== loadGeneration) return;
-      const physical = parseDerivedCollection(historical.geojson);
-      derivedPhysical = physical;
-      resetCommandStack({
-        descriptor: mapField?.value ?? {},
-        layers,
-        collection,
-      });
-      physicalHydrology = historical.hydrology;
-      physicalClimate = historical.climate;
-      physicalHazards = historical.hazards;
-      rebuildPhysicalRaster();
-      epochBusy = false;
-      epochPhase = "";
-      epochProgress = null;
     } else {
       immutablePhysicalLayerIds = new Set();
-      derivedPhysical = { type: "FeatureCollection", features: [] };
-      resetCommandStack({
-        descriptor: mapField?.value ?? {},
-        layers,
-        collection,
-      });
     }
+    physicalProductsReady = false;
+    derivedPhysical = { type: "FeatureCollection", features: [] };
+    resetCommandStack({ descriptor: mapField?.value ?? {}, layers, collection });
     applyCoordinateSpaceFromDescriptor(mapField?.value);
     const backgroundRefs = backgroundsFromDescriptor(mapField?.value);
     const nextRasters = new Map(rasterAssets);
@@ -2105,6 +2119,10 @@ async function load() {
     recoveryPath = "";
     notice = "";
     studioOpen = studioSupported && !picking;
+    if (physicalMap && !studioOpen) {
+      epochBusy = true;
+      if (!(await preparePhysicalEditor(generation))) return;
+    }
     await tick();
     if (generation !== loadGeneration) return;
     const location = physicalMap && !studioOpen ? session.takePreviewLocation(mapId) : null;
@@ -3531,6 +3549,11 @@ onMount(() => {
           >{/if}
         <button type="button" onclick={() => (navigationNotice = "")}>{$ui("Dismiss")}</button>
       </div>
+    {/if}
+    {#if studioOpen && epochBusy}
+      <p class="navigation-notice" role="status">{$ui("Preparing Physical map…")}</p>
+    {:else if studioOpen && epochError}
+      <p class="navigation-notice" role="alert">{$ui("Could not open Physical map. {0}", epochError)}</p>
     {/if}
     {#if !studioOpen && studioView?.settings && studioView.settings.offsetYears !== appliedEpochOffsetYears}
       <p class="navigation-notice">

@@ -203,16 +203,16 @@ impl ProjectStore {
             ));
         }
         let log = String::from_utf8_lossy(&output.stdout);
-        Ok(log
-            .split('\0')
-            .collect::<Vec<_>>()
-            .chunks_exact(5)
-            .map(|fields| GitLogEntry {
-                hash: fields[0].into(),
-                date: fields[1].into(),
-                author: fields[2].into(),
-                parents: fields[3].split_whitespace().map(str::to_owned).collect(),
-                subject: fields[4].into(),
+        let fields = log.split('\0').collect::<Vec<_>>();
+        let (entries, _) = fields.as_chunks::<5>();
+        Ok(entries
+            .iter()
+            .map(|&[hash, date, author, parents, subject]| GitLogEntry {
+                hash: hash.into(),
+                date: date.into(),
+                author: author.into(),
+                parents: parents.split_whitespace().map(str::to_owned).collect(),
+                subject: subject.into(),
             })
             .collect())
     }

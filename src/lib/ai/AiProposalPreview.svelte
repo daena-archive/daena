@@ -1,5 +1,6 @@
 <script lang="ts">
 import { ui } from "$lib/i18n/ui";
+import { validateAiProposal } from "./proposal.ts";
 let {
   original,
   proposal = $bindable(""),
@@ -23,6 +24,7 @@ let {
   onDiscard: () => void;
   onAccept: () => void;
 } = $props();
+const problem = $derived(!busy && reviewing && proposal.trim() && validateAiProposal(proposal));
 </script>
 
 {#if busy || reviewing}
@@ -32,7 +34,7 @@ let {
         <div><strong>{$ui("Original")}</strong><small>{$ui("Current text")}</small></div>
         <span class="ai-diff-badge">{$ui("Read-only")}</span>
       </header>
-      <pre>{original || $ui("No existing text — this will be inserted at the cursor.")}</pre>
+      <pre>{original || $ui("Insert at the cursor or after the selection. Selected text will stay in place.")}</pre>
     </section>
     <section class="ai-diff-card ai-diff-proposal">
       <header class="ai-diff-card-header">
@@ -49,6 +51,7 @@ let {
       {:else}
         <textarea class="ai-proposal-editor" rows="9" bind:value={proposal} aria-label={$ui("Editable AI proposal")}
         ></textarea>
+        {#if problem}<p role="alert">{problem}</p>{/if}
       {/if}
     </section>
   </div>

@@ -17,7 +17,7 @@ export const seasons = { annual: "Annual", summer: "Northern summer", winter: "N
 export const overlays = {
   iceVisible: "Ice cover",
   lakesVisible: "Inland water",
-  windsVisible: "Annual wind arrows",
+  windsVisible: "Annual wind streamlines",
   earthquakeHazardVisible: "Earthquake hazard",
   volcanicHazardVisible: "Volcanic hazard",
   volcanicSourcesVisible: "Volcanoes",
@@ -152,7 +152,7 @@ export function inspectLocation(
     .filter(([key]) => key !== display.view && !(key === "aridity" && water.ocean[i]))
     .map(([, value]) => value);
   if (display.windsVisible && display.view !== "wind" && season !== "annual") {
-    details.push("Annual wind arrows · " + wind(c.windEastMilli[i], c.windNorthMilli[i]));
+    details.push("Annual wind streamlines · " + wind(c.windEastMilli[i], c.windNorthMilli[i]));
   }
   details.push(
     "Storm intensity " + percent(c.stormIntensityPpm[i]),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import Feature from "ol/Feature.js";
-import { riverVectorStyle, streamVectorStyle } from "../src/lib/maps/atlas/terrain-vectors.ts";
+import { flowVectorStyle, riverVectorStyle, streamVectorStyle } from "../src/lib/maps/atlas/terrain-vectors.ts";
 import { layerSelection, presetSelection, terrainLayers, toggleLayer } from "../src/lib/maps/atlas/layer-selection.ts";
 
 import { resolve } from "node:path";
@@ -79,6 +79,13 @@ import GeoJSON from "ol/format/GeoJSON.js";
     globalThis.fetch = saved;
   }
 }
+
+const windStyle = flowVectorStyle("#edae4c");
+const windLine = new Feature({ width_tenths: 16 });
+assert.equal(windStyle(windLine).getStroke().getWidth(), 1.6);
+assert.equal(windStyle(windLine).getStroke().getColor(), "#edae4c");
+windLine.set("width_tenths", 48);
+assert.equal(windStyle(windLine).getStroke().getWidth(), 4.8);
 
 const riverStyle = riverVectorStyle(
   false,
@@ -394,6 +401,28 @@ const openStudio = async (mapId, layers = [overlayLayer], features = [], routeFe
 };
 const left = await openStudio("left");
 const right = await openStudio("right");
+assert.equal(maps.size, 2, "create only one map per pane");
+let resumed = 0;
+for (const view of [left, right]) {
+  assert.equal(view.map.getTargetElement(), view.target.querySelector(".viewport"));
+  assert.ok(view.target.querySelector(".map-busy"));
+  for (const layer of view.map.getLayers().getArray().slice(8, 10)) {
+    assert.equal(layer.getVisible(), false, "hidden flow layers stay out of the initial render");
+  }
+  view.map.renderSync = () => {
+    resumed++;
+    view.map.dispatchEvent("rendercomplete");
+  };
+}
+document.dispatchEvent(new window.Event("visibilitychange"));
+await tick();
+document.dispatchEvent(new window.Event("visibilitychange"));
+assert.equal(resumed, 2, "resume suspended first frames once without opening new sessions");
+for (const view of [left, right]) {
+  delete view.map.renderSync;
+  assert.equal(view.target.querySelector(".map-busy"), null, "the first frame clears the busy state without refresh");
+}
+assert.equal(opens.length, 2);
 const toggle = async (label) => {
   const button = left.target.querySelector('[aria-label="' + label + '"]');
   assert.ok(button, label);
@@ -1587,8 +1616,16 @@ await unmount(fromMapper.component);
     await unmount(view.component);
     Object.assign(project, saved);
   }
+  const derive = project.physicalMapDerivedEpoch;
+  let physicalLoads = 0;
+  project.physicalMapDerivedEpoch = async (...args) => {
+    physicalLoads++;
+    if (physicalLoads === 1) throw new Error("Background unavailable");
+    return derive(...args);
+  };
   const { target, component, session } = await mountEditor({ focusLinkId: "polar" });
   const studio = await render();
+  assert.equal(physicalLoads, 0, "Studio opens without transferring the Physical editor raster");
   assert.deepEqual(inspected, [179640000, 88200000]);
   assert.match(target.textContent, /Beyond the Web Mercator view/);
   assert.equal(session.current.isDirty(), false);
@@ -1598,13 +1635,16 @@ await unmount(fromMapper.component);
   await render();
   await click(target, "Hide Borders");
   await click(target, "Physical map");
+  assert.match(target.textContent, /Background unavailable/);
+  assert.ok(target.querySelector(".studio"), "a failed background leaves Studio available");
+  await click(target, "Physical map");
+  assert.equal(physicalLoads, 2, "retry prepares the physical background");
   await frame();
   await frame();
   await settle();
   const physical = [...maps].at(-1);
   const physicalYear = target.querySelector('.epoch [aria-label="Years from epoch"]');
   assert.ok(physicalYear);
-  const derive = project.physicalMapDerivedEpoch;
   const calls = [];
   project.physicalMapDerivedEpoch = async (id, offset) => {
     calls.push(offset);

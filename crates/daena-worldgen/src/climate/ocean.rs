@@ -2,8 +2,13 @@
 
 use super::{cross, dot3, norm, normalize, sea_ice, CoarseLand, Geo, HeatEdges, Relief};
 use crate::grid::{CubeSphere, FACE_BASIS};
+use crate::WorldError;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
+
+#[cfg(test)]
+mod dynamics;
+mod solver;
 
 fn wet(relief: &Relief<'_>, id: u32) -> bool {
     relief.ocean[id as usize] != 0 && relief.elevation[id as usize] < 0.0
@@ -59,25 +64,36 @@ fn footprint(grid: &CubeSphere, r: &Relief<'_>, cell: u32) -> Water {
     }
 }
 
-// Count wet fine-cell pairs across the actual shared side, including
+// Visit wet fine-cell pairs across the actual shared side, including
 // rotated cube seams. A coastal cell with water elsewhere is insufficient.
-fn opening(grid: &CubeSphere, relief: &Relief<'_>, cell: u32, side: usize) -> f64 {
+fn wet_pairs<'a>(
+    grid: &CubeSphere,
+    relief: &'a Relief<'_>,
+    cell: u32,
+    side: usize,
+) -> impl Iterator<Item = (u32, u32)> + 'a {
     let fine = relief.fine;
     let s = fine.n / grid.n;
     let (face, i, j) = grid.decode(cell);
-    let open = (0..s)
-        .filter(|&t| {
-            let (x, y) = match side {
-                0 => (s - 1, t),
-                1 => (t, s - 1),
-                2 => (0, t),
-                _ => (t, 0),
-            };
-            let a = fine.id(face, i * s + x, j * s + y);
-            wet(relief, a) && wet(relief, fine.edge_neighbors(a)[side])
-        })
-        .count();
-    f64::from(open as u32) / f64::from(s)
+    (0..s).filter_map(move |t| {
+        let (x, y) = match side {
+            0 => (s - 1, t),
+            1 => (t, s - 1),
+            2 => (0, t),
+            _ => (t, 0),
+        };
+        let a = fine.id(face, i * s + x, j * s + y);
+        if !wet(relief, a) {
+            return None;
+        }
+        let b = fine.edge_neighbors(a)[side];
+        wet(relief, b).then_some((a, b))
+    })
+}
+
+fn opening(grid: &CubeSphere, relief: &Relief<'_>, cell: u32, side: usize) -> f64 {
+    let count = wet_pairs(grid, relief, cell, side).count();
+    f64::from(count as u32) / f64::from(relief.fine.n / grid.n)
 }
 
 pub(super) struct Edge {
@@ -95,6 +111,13 @@ pub(super) struct Coast {
 }
 
 impl Coast {
+    // Multiply the tangent wind by this factor to get stress divided
+    // by seawater density, before dividing by the moving layer depth.
+    fn stress_scale(&self, wind: [f64; 3], cover: f32) -> f64 {
+        let drag = WIND_STRESS * self.air.pressure_ratio() / self.sea.density_kg_m3;
+        drag * norm(wind) * (1. - f64::from(cover))
+    }
+
     pub(super) fn new(
         grid: &CubeSphere,
         relief: Option<&Relief<'_>>,
@@ -213,6 +236,7 @@ impl Groups {
 }
 
 struct Face {
+    limit: f32,
     start: u16,
     end: u16,
     depth: f64,
@@ -225,12 +249,19 @@ struct Neighbor {
     limit: f32,
 }
 
+pub(super) enum Transport {
+    Erosion,
+    Published,
+}
+
 pub(super) struct Basin {
     faces: Vec<Face>,
-    offsets: Vec<usize>,
+    rows: Vec<solver::Row>,
     neighbors: Vec<Neighbor>,
     inverse: Vec<f64>,
     groups: usize,
+    relaxation: f64,
+    resolution: u32,
     radius_m: f64,
     velocity_axes: Vec<[[f32; 2]; 2]>,
     corners: Arc<[[u16; 4]]>,
@@ -315,7 +346,7 @@ impl Basin {
             }
             *node
         };
-        let faces: Vec<_> = coast
+        let mut faces: Vec<_> = coast
             .links
             .iter()
             .zip(slots)
@@ -325,11 +356,17 @@ impl Basin {
                 let depth = (land[a].max_ice_m.min(land[b].max_ice_m)
                     / sea_ice::limit_m(1.0, coast.sea))
                 .min(LAYER_M);
+                // Limit jets to 1 m/s, including the available wet
+                // cross-section on narrow slivers. Round towards zero.
+                let wet = |i: usize| geo[i].area * (1.0 - land[i].land_frac);
+                let width = norm(e.outward_m);
+                let limit = depth * width.min(wet(a).min(wet(b)) / coast.cell_size_m);
                 Face {
+                    limit: (limit as f32).next_down().max(0.),
                     start: vertex(p as usize),
                     end: vertex(q as usize),
                     depth,
-                    width: norm(e.outward_m),
+                    width,
                 }
             })
             .collect();
@@ -386,18 +423,13 @@ impl Basin {
             let step_m = std::array::from_fn(|k| grid.radius_m * (geo[b].pos[k] - geo[a].pos[k]));
             let friction = DRAG * norm(step_m) / f.width * LAYER_M / f.depth;
             let df = twice_omega * (geo[b].pos[2] - geo[a].pos[2]);
-            // Unresolved jets are limited to 1 m/s. A tiny wet sliver
-            // cannot carry a full cell's discharge through its long edge.
-            let wet = |i: usize| geo[i].area * (1.0 - land[i].land_frac);
-            let limit = f.depth * f.width.min(wet(a).min(wet(b)) / coast.cell_size_m);
             for (i, j, rate) in [(f.start, f.end, -df), (f.end, f.start, df)] {
                 let i = i as usize;
                 let weight = friction + rate.max(0.0);
                 neighbors[next[i]] = Neighbor {
                     vertex: j,
                     weight,
-                    // Round the packed upper bound towards zero.
-                    limit: (limit as f32).next_down().max(0.0),
+                    limit: f.limit,
                 };
                 next[i] += 1;
                 inverse[i] += weight;
@@ -408,12 +440,25 @@ impl Basin {
                 *v = 1.0 / *v;
             }
         }
+        let (rows, neighbors) = solver::schedule(
+            &mut faces,
+            &offsets,
+            &neighbors,
+            &mut inverse,
+            &mut vertex_basin,
+            &mut cell_corners,
+        );
+        // High rotation or wide cells strengthen the asymmetric upwind
+        // term relative to drag. Reduce over-relaxation on those grids.
+        let ratio = twice_omega.abs() * FRAC_PI_2 / f64::from(grid.n) / DRAG;
         Self {
             faces,
-            offsets,
+            rows,
             neighbors,
             inverse,
             groups: groups as usize,
+            resolution: grid.n,
+            relaxation: 1.0 + 0.73 / ratio.max(1.0).sqrt(),
             radius_m: grid.radius_m,
             velocity_axes: geo
                 .iter()
@@ -430,12 +475,17 @@ impl Basin {
 
     // Q = psi(end) - psi(start) in m³/s. Differences telescope around
     // every cell, even before relaxation has fully converged.
-    fn solve(&self, coast: &Coast, geo: &[Geo], wind: &[[f64; 3]], ice: &[f32]) -> Vec<f64> {
-        let drag = WIND_STRESS * coast.air.pressure_ratio() / coast.sea.density_kg_m3;
+    fn forcing<'a>(
+        &'a self,
+        coast: &Coast,
+        geo: &[Geo],
+        wind: &[[f64; 3]],
+        ice: &[f32],
+    ) -> (Vec<f64>, std::borrow::Cow<'a, [f64]>) {
         let stress: Vec<_> = wind
             .iter()
             .zip(ice)
-            .map(|(&w, &cover)| drag * norm(w) * (1.0 - f64::from(cover)))
+            .map(|(&w, &cover)| coast.stress_scale(w, cover))
             .collect();
         let mut rhs = vec![0.0; self.inverse.len()];
         for (e, f) in coast.links.iter().zip(&self.faces) {
@@ -467,35 +517,7 @@ impl Basin {
                 }
             }
         }
-        let mut psi = vec![0.0_f64; rhs.len()];
-        // Alternate traversal so the relaxation has no preferred face
-        // direction. The arbitrary constant on each basin cancels in Q.
-        for pass in 0..32 {
-            for p in 0..psi.len() {
-                let i = if pass % 2 == 0 { p } else { psi.len() - 1 - p };
-                let mut sum = rhs[i];
-                let mut lo = f64::NEG_INFINITY;
-                let mut hi = f64::INFINITY;
-                let mut add = |nb: &Neighbor| {
-                    let x = psi[nb.vertex as usize];
-                    sum += nb.weight * x;
-                    lo = lo.max(x - f64::from(nb.limit));
-                    hi = hi.min(x + f64::from(nb.limit));
-                };
-                // Most rows are interior corners with exactly four sides.
-                match &self.neighbors[self.offsets[i]..self.offsets[i + 1]] {
-                    [a, b, c, d] => {
-                        add(a);
-                        add(b);
-                        add(c);
-                        add(d);
-                    }
-                    row => row.iter().for_each(add),
-                }
-                psi[i] = (sum * inverse[i]).max(lo).min(hi);
-            }
-        }
-        psi
+        (rhs, inverse)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -508,8 +530,15 @@ impl Basin {
         area: &[f64],
         dt: f64,
         velocity: &mut [[f32; 2]],
-    ) -> (Heat, Vec<f64>) {
-        let mut psi = self.solve(coast, geo, wind, ice);
+        transport: Transport,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(Heat, Vec<f64>), WorldError> {
+        let (rhs, inverse) = self.forcing(coast, geo, wind, ice);
+        let mut psi = match transport {
+            Transport::Erosion => self.erosion_estimate(&rhs, &inverse, cancelled)?,
+            Transport::Published => self.solve(&rhs, &inverse, cancelled)?,
+        };
+        drop((rhs, inverse));
 
         let capacity = coast.sea.volumetric_heat_j_m3_k();
         let mut contours: Vec<_> = (0..self.groups).map(|_| Contours::new(capacity)).collect();
@@ -563,14 +592,14 @@ impl Basin {
             *x = contours[group as usize].at(*x);
         }
 
-        (
+        Ok((
             Heat {
                 freezing_c: coast.sea.freezing_c,
                 corners: self.corners.clone(),
                 psi,
             },
             flux,
-        )
+        ))
     }
 }
 
@@ -750,15 +779,19 @@ mod tests {
                 .map(|g| g.east.map(|v| v * scale * g.lat))
                 .collect();
             let mut velocity = vec![[0.0; 2]; n];
-            basin.month(
-                &coast,
-                &geo,
-                &wind,
-                &vec![0.0; n],
-                &bands.ocean_by_cell,
-                2.6e6,
-                &mut velocity,
-            );
+            basin
+                .month(
+                    &coast,
+                    &geo,
+                    &wind,
+                    &vec![0.0; n],
+                    &bands.ocean_by_cell,
+                    2.6e6,
+                    &mut velocity,
+                    Transport::Published,
+                    &|| false,
+                )
+                .unwrap();
             velocity
         };
         let normal = run(24.0, 12.0, 1.);
@@ -807,7 +840,19 @@ mod tests {
             let mut velocity = vec![[0.0; 2]; n];
             let mut ice = vec![0.0; n];
             ice[0] = 1.0;
-            let (heat, flow) = basin.month(&coast, &geo, &wind, &ice, area, dt, &mut velocity);
+            let (heat, flow) = basin
+                .month(
+                    &coast,
+                    &geo,
+                    &wind,
+                    &ice,
+                    area,
+                    dt,
+                    &mut velocity,
+                    Transport::Published,
+                    &|| false,
+                )
+                .unwrap();
             assert_eq!(velocity[0], [0.0; 2]);
             let mut balance = vec![0.0_f64; n];
             let mut incoming = vec![0.0; n];
@@ -907,15 +952,19 @@ mod tests {
         );
         let basin = Basin::new(&coast, &grid, &geo, &land, &scratch.edges, 24.0);
         let mut velocity = vec![[0.0; 2]; n];
-        let (heat, _) = basin.month(
-            &coast,
-            &geo,
-            &wind,
-            &vec![0.0; n],
-            &bands.ocean_by_cell,
-            2e6,
-            &mut velocity,
-        );
+        let (heat, _) = basin
+            .month(
+                &coast,
+                &geo,
+                &wind,
+                &vec![0.0; n],
+                &bands.ocean_by_cell,
+                2e6,
+                &mut velocity,
+                Transport::Published,
+                &|| false,
+            )
+            .unwrap();
         let t: Vec<_> = (0..n).map(|i| (i % 19) as f64).collect();
         assert!(velocity.iter().any(|v| v[0].abs() > 1e-4));
         for (i, v) in velocity.iter().enumerate() {

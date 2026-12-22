@@ -192,7 +192,7 @@ function startLoad(message: Extract<WritingHostMessage, { type: "writing.load" }
  * The load names the entity and revision the editor shows: the text is the same, so the editor, its undo history
  * and its selection stay. The new load token is adopted (drafts carry it) and the shell's editable flag and
  * placeholder are applied. The reading mode is the user's choice inside this webview and is not reset. An open AI
- * dialog stays: a run the hide cancelled shows its cancellation, and an accepted proposal still fits this text.
+ * dialog stays: the pooled session can finish its request and the proposal still fits this text.
  */
 function keepEditor(source: View, message: Extract<WritingHostMessage, { type: "writing.load" }>, republish: boolean) {
   // Invalidates a load still in flight for another entry, so it cannot replace the editor that was just kept.
@@ -654,6 +654,7 @@ onMount(() => {
     <AiRewriteDialog
       {rpc}
       providerName={aiState.providerName}
+      refreshToken={aiDialog.token}
       mode={aiDialog.mode}
       instruction={aiDialog.instruction}
       selectionMarkdown={aiDialog.selectionMarkdown}

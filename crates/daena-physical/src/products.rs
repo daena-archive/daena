@@ -636,24 +636,26 @@ fn dot3(first: [f64; 3], second: [f64; 3]) -> f64 {
     first[0] * second[0] + first[1] * second[1] + first[2] * second[2]
 }
 
-fn wind_at(world: &worldgen::World, direction: [f64; 3], month: usize) -> (i32, i32) {
+fn wind_sampler<'a>(
+    world: &'a worldgen::World,
+    direction: [f64; 3],
+    sample: impl Fn(&[f32]) -> f32 + 'a,
+) -> impl Fn(usize) -> (i32, i32) + 'a {
     let field = &world.climate_field;
-    let grid = &field.grid;
-    let n = grid.cell_count();
-    let base = month * 3 * n;
-    let x = grid.sample_bilinear(&field.wind[base..base + n], direction);
-    let y = grid.sample_bilinear(&field.wind[base + n..base + 2 * n], direction);
-    let z = grid.sample_bilinear(&field.wind[base + 2 * n..base + 3 * n], direction);
+    let n = field.grid.cell_count();
     let lat = direction[2].clamp(-1.0, 1.0).asin();
     let lon = direction[1].atan2(direction[0]);
     let east = [-lon.sin(), lon.cos(), 0.0];
     let north = [-lat.sin() * lon.cos(), -lat.sin() * lon.sin(), lat.cos()];
-    (
-        milli_units(dot3([f64::from(x), f64::from(y), f64::from(z)], east))
-            .clamp(-MAX_WIND_MILLI, MAX_WIND_MILLI),
-        milli_units(dot3([f64::from(x), f64::from(y), f64::from(z)], north))
-            .clamp(-MAX_WIND_MILLI, MAX_WIND_MILLI),
-    )
+    move |month| {
+        let base = month * 3 * n;
+        let wind = std::array::from_fn(|k| {
+            let start = base + k * n;
+            f64::from(sample(&field.wind[start..start + n]))
+        });
+        let component = |axis| milli_units(dot3(wind, axis)).clamp(-MAX_WIND_MILLI, MAX_WIND_MILLI);
+        (component(east), component(north))
+    }
 }
 
 /// Build the explicit equirectangular view, checking cancellation between row
@@ -704,16 +706,20 @@ pub(crate) fn build_view_raster(
                     let lon = -180.0 + 360.0 * (col as f64 + 0.5) / f64::from(width);
                     let direction = direction_from_lat_lon(lat, lon);
                     let source = world.grid.cell_at(direction);
-                    let sample = |field: &[f32]| world.grid.sample_bilinear(field, direction);
-                    let summer =
-                        world.climate_month_at_point(lat, lon, worldgen::NH_SUMMER_SOLSTICE);
-                    let winter =
-                        world.climate_month_at_point(lat, lon, worldgen::NH_WINTER_SOLSTICE);
+                    let point = worldgen::CubePoint::from(direction);
+                    let sample = world.grid.bilinear_sampler(point);
+                    let sample_coarse = coarse.bilinear_sampler(point);
+                    let wind_at = wind_sampler(world, direction, &sample_coarse);
+                    let [summer, winter] = world.climate_months_at_point(
+                        lat,
+                        lon,
+                        [worldgen::NH_SUMMER_SOLSTICE, worldgen::NH_WINTER_SOLSTICE],
+                    );
                     let mut annual_wind = (0.0, 0.0);
                     let mut summer_wind = (0, 0);
                     let mut winter_wind = (0, 0);
                     for (month, weight) in month_weights.iter().enumerate() {
-                        let wind = wind_at(world, direction, month);
+                        let wind = wind_at(month);
                         annual_wind.0 += f64::from(wind.0) * weight;
                         annual_wind.1 += f64::from(wind.1) * weight;
                         match month {
@@ -731,7 +737,7 @@ pub(crate) fn build_view_raster(
                         winter_precipitation: winter.1,
                         runoff: world.sample_runoff_mm(direction),
                         pet: sample(&world.climate.pet_annual_mm),
-                        maritime: coarse.sample_bilinear(&world.climate_field.maritime, direction),
+                        maritime: sample_coarse(&world.climate_field.maritime),
                         wind_east: clamped_i32(annual_wind.0 / 12.0),
                         wind_north: clamped_i32(annual_wind.1 / 12.0),
                         summer_wind_east: summer_wind.0,
@@ -749,12 +755,9 @@ pub(crate) fn build_view_raster(
                         heat: world.hazards.heat_wave[source as usize],
                         rain: world.hazards.extreme_rain[source as usize],
                         flood: world.hazards.flood[source as usize],
-                        storm_genesis: coarse
-                            .sample_bilinear(&world.hazards.storms.genesis_km2, direction),
-                        storm_track: coarse
-                            .sample_bilinear(&world.hazards.storms.track_km2, direction),
-                        storm_intensity: coarse
-                            .sample_bilinear(&world.hazards.storms.intensity, direction),
+                        storm_genesis: sample_coarse(&world.hazards.storms.genesis_km2),
+                        storm_track: sample_coarse(&world.hazards.storms.track_km2),
+                        storm_intensity: sample_coarse(&world.hazards.storms.intensity),
                         source_cell: source,
                     };
                 }
@@ -1924,6 +1927,9 @@ pub(crate) fn build_hydrology(
 pub(crate) fn map_engine_error(error: worldgen::WorldError, source: bool) -> PhysicalError {
     match error {
         worldgen::WorldError::Cancelled => PhysicalError::Cancelled,
+        worldgen::WorldError::OceanNonConvergent => {
+            PhysicalError::coded(PhysicalErrorCode::NumericNonConvergent, error.to_string())
+        }
         worldgen::WorldError::InvalidSettings(message) => {
             if source {
                 PhysicalError::coded(PhysicalErrorCode::SourceInvalid, message)

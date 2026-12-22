@@ -423,12 +423,64 @@ project.gitBackupStatus = async () => structuredClone(device);
 let stopMonitoring = monitorBackup("/history");
 const app = mount(Panel, {
   target: document.body,
-  props: { projectOpen: true, projectId: "/history", onError: (e) => errors.push(e), beforeWrite: async () => true },
+  props: {
+    projectOpen: true,
+    aiEnabled: true,
+    projectId: "/history",
+    onError: (e) => errors.push(e),
+    beforeWrite: async () => true,
+  },
 });
 await settle();
 await click("Enable snapshots");
 assert.match(document.body.textContent, /No snapshots yet/);
 assert.equal(document.querySelectorAll(".git-change-list input:checked").length, 2);
+// Change selection both before a request id arrives and after the first token.
+{
+  const cancelledRequests = [];
+  let emit;
+  window.__TAURI_INTERNALS__ = {
+    transformCallback(callback) {
+      emit = (payload) => callback({ payload });
+      return 1;
+    },
+    invoke: async () => 1,
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  project.aiCancelText = async (id) => cancelledRequests.push(id);
+  project.aiPollText = async () => [];
+  const toggleFile = async () => {
+    document.querySelectorAll(".git-change-list input")[1].click();
+    await settle();
+  };
+  const start = Promise.withResolvers();
+  project.aiGenerateText = () => start.promise;
+  await click("Write with AI");
+  await toggleFile();
+  start.resolve("early");
+  await settle();
+  assert.deepEqual(cancelledRequests, ["early"]);
+  assert.match(document.body.textContent, /selection changed/i);
+  await toggleFile();
+  project.aiGenerateText = async () => "stream";
+  await click("Write with AI");
+  emit({ requestId: "stream", sequence: 1, phase: "delta", delta: "Golden Quay" });
+  await settle();
+  assert.equal(document.querySelector("#git-commit-message").value, "Golden Quay");
+  await toggleFile();
+  emit({ requestId: "stream", sequence: 2, phase: "completed", output: "Golden Quay" });
+  await settle();
+  assert.equal(document.querySelector("#git-commit-message").value, "");
+  assert.deepEqual(cancelledRequests, ["early", "stream"]);
+  await toggleFile();
+  project.aiGenerateText = async () => {
+    throw new Error("RemoteContextDenied");
+  };
+  await click("Write with AI");
+  assert.match(document.body.textContent, /Project → AI → Allow remote provider/);
+  delete window.__TAURI_INTERNALS__;
+  delete window.__TAURI_EVENT_PLUGIN_INTERNALS__;
+}
 document.querySelectorAll(".git-change-list input")[1].click();
 await settle();
 assert.match(document.body.textContent, /Partial snapshot · 1 omitted/);

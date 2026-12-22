@@ -307,7 +307,7 @@ $effect(() => {
                 disabled={busy}
                 onchange={(e) => changeLayer(key, e.currentTarget)} />{$ui(overlays[key])}</label>
           {/each}
-          {#if display.view === "wind"}<p>{$ui("Wind arrows follow the selected season.")}</p>{/if}
+          {#if display.view === "wind"}<p>{$ui("Wind streamlines follow the selected season.")}</p>{/if}
           {#if !hasInlandWater}<p>{$ui("No inland water is visible at this scale.")}</p>{/if}
           {#if display.view === "terrain" && !hasIce}<p>{$ui("This world has no ice cover.")}</p>{/if}
           {#if !products.hazards.metrics.volcanicSourceCount}<p>{$ui("This world has no volcanic centres.")}</p>{/if}
@@ -359,8 +359,8 @@ $effect(() => {
           {#if display.view === "wind" || display.windsVisible}
             <p>
               {display.view === "wind"
-                ? $ui("Arrows point downwind. Longer arrows indicate stronger winds.")
-                : $ui("Annual arrows point downwind. Longer arrows indicate stronger winds.")}
+                ? $ui("Streamlines taper downwind. Wider strokes show stronger winds, with mid-width at 6 m/s.")
+                : $ui("Annual streamlines taper downwind. Wider strokes show stronger winds, with mid-width at 6 m/s.")}
             </p>
             <p><i style:background="#48a8e8"></i>{$ui("Westward")} <i style:background="#e89c30"></i>{$ui("Eastward")}</p>
             <p><i style:background="#40c4a8"></i>{$ui("Northward")} <i style:background="#c460a8"></i>{$ui("Southward")}</p>

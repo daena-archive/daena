@@ -400,7 +400,7 @@ async function run() {
   other.remove();
   pane.replaceChildren();
   pane.style.width = "480px";
-  webkit.messageHandlers.timeline.postMessage("narrow");
+  webkit.messageHandlers.timeline.postMessage(480);
   await wait(100);
   check(innerWidth === 480, "Timeline viewport did not resize");
   await profileSetup();
@@ -421,15 +421,19 @@ async function run() {
       listRelationships: async () => [],
     });
     await wait(450);
-    const ticks = () =>
-      [...target.querySelectorAll(".vis-time-axis .vis-text.vis-minor")]
-        .filter((el) => el.textContent !== "0")
-        .map((el) => el.textContent);
     const scale = () => {
-      const labels = ticks();
+      const ticks = [...target.querySelectorAll(".vis-time-axis .vis-text.vis-minor")].filter(
+        (el) => el.textContent !== "0",
+      );
+      const labels = ticks.map((el) => el.textContent);
+      const middle = ticks.slice(1, -1);
+      check(
+        middle.length > 0 && middle.every((el) => el.scrollWidth <= el.clientWidth + 1),
+        "clipped middle ticks " + middle.map((el) => el.textContent + " " + el.scrollWidth + "/" + el.clientWidth),
+      );
       check(labels.length > 1 && new Set(labels).size === labels.length, "repeated ticks " + labels);
       check(
-        labels.every((label) => label.includes("T") === startsAt.includes("T")),
+        labels.every((label) => label.includes(":") === startsAt.includes("T")),
         "wrong scale " + labels,
       );
     };
@@ -444,6 +448,17 @@ async function run() {
     get('[aria-label="Fit timeline to visible items"]').click();
     await wait(450);
     scale();
+    pane.style.width = "522px";
+    webkit.messageHandlers.timeline.postMessage(522);
+    await wait(350);
+    check(innerWidth === 522, "Timeline viewport did not expand to 522px");
+    scale();
+    get('[aria-label="Fit timeline to visible items"]').click();
+    await wait(450);
+    scale();
+    pane.style.width = "480px";
+    webkit.messageHandlers.timeline.postMessage(480);
+    await wait(150);
     destroy();
     target.remove();
   }

@@ -16,6 +16,7 @@ import {
 } from "@lucide/svelte";
 import { listen } from "@tauri-apps/api/event";
 import { onDestroy, tick, untrack } from "svelte";
+import { providerError } from "$lib/ai/remote";
 import SnapshotReader from "$lib/git/SnapshotReader.svelte";
 import GitConflictReview from "$lib/git/GitConflictReview.svelte";
 import { formatDiffLineForDisplay } from "$lib/git/diff-display";
@@ -157,6 +158,8 @@ let selectedChangePath = $state<string | null>(null);
 let changeDiff = $state("");
 let diffLoading = $state(false);
 let aiMessageToken = 0;
+let aiMessageNotice = $state("");
+let aiMessagePaths: string[] = [];
 let aiMessageBusy = $state(false);
 let aiMessageRequestId = $state<string | null>(null);
 let aiMessageBase = $state("");
@@ -310,7 +313,7 @@ function handleAiMessageEvent(event: AiStreamEvent) {
     if (event.phase === "deadline_exceeded" && partialText) {
       onError($ui("AI generation reached its time limit. The partial snapshot message is preserved."));
     } else if (event.phase !== "cancelled") {
-      onError(event.error ?? $ui("Could not generate a snapshot message."));
+      aiMessageNotice = providerError(event.error || "Could not generate a snapshot message.");
     }
   }
 }
@@ -325,20 +328,18 @@ async function generateAiMessage() {
   if (!aiEnabled || !projectId || aiMessageBusy || !preflight?.ready || selectedPaths.length === 0) return;
   const token = ++aiMessageToken;
   const root = projectId;
-  const current = () => token === aiMessageToken && projectId === root && aiMessageBusy;
+  const paths = [...selectedPaths];
+  aiMessagePaths = paths;
+  aiMessageNotice = "";
+  const current = () => token === aiMessageToken && projectId === root && aiMessageBusy && selectionMatchesRequest();
   aiMessageBusy = true;
   aiMessageBase = commitMessage;
   aiMessageStream = "";
   aiMessageLastSequence = -1;
   try {
     const selectedGroups = changeGroups.filter((group) => selectedGroupIds.includes(group.id));
-    const paths = [...selectedPaths];
     const diff = await project.gitWorktreeDiff(paths);
     if (!current()) return;
-    if (!aiEnabled || paths.length !== selectedPaths.length || paths.some((path, i) => path !== selectedPaths[i])) {
-      aiMessageBusy = false;
-      return;
-    }
     const readableDiff = diff
       .split("\n")
       .filter((line) => !isDiffMetadata(line))
@@ -392,7 +393,7 @@ async function generateAiMessage() {
   } catch (cause) {
     if (!current()) return;
     cancelAiMessage();
-    onError(friendly(cause));
+    aiMessageNotice = providerError(friendly(cause));
   }
 }
 
@@ -419,6 +420,23 @@ let changeGroups = $derived(buildChangeGroups(preflight?.staging_paths ?? [], en
 
 let selectedPaths = $derived(selectedPathsFromGroups(selectedGroupIds, changeGroups));
 let selectedFileCount = $derived(selectedPaths.length);
+
+function selectionMatchesRequest() {
+  return (
+    aiEnabled &&
+    aiMessagePaths.length === selectedPaths.length &&
+    aiMessagePaths.every((path, i) => path === selectedPaths[i])
+  );
+}
+
+// Invalidate the listener and any outstanding start/poll even before the next token arrives.
+$effect(() => {
+  if (!aiMessageBusy || selectionMatchesRequest()) return;
+  untrack(cancelAiMessage);
+  aiMessageNotice = aiEnabled
+    ? "The file selection changed. Generate a new message for the selected files."
+    : "AI was disabled. The generated message was discarded.";
+});
 let totalChangeCount = $derived(preflight?.staging_paths.length ?? 0);
 const partial = $derived(selectedFileCount > 0 && selectedFileCount < totalChangeCount);
 
@@ -585,6 +603,7 @@ function resetProjectState() {
   diffRequestToken += 1;
   historyMessageToken += 1;
   cancelAiMessage();
+  aiMessageNotice = "";
   notifyStatus(null);
   preflight = null;
   remotes = [];
@@ -1466,6 +1485,7 @@ onDestroy(() => {
                     strokeWidth={1.8} />{/if}
               </span>
             </button>
+            {#if aiMessageNotice}<p role="alert">{$ui(aiMessageNotice)}</p>{/if}
             {#if messageExpanded}
               <label class="create-input-field git-message-field" for="git-commit-message">
                 <span>{$ui("Title on the first line; optional notes below")}</span>

@@ -1005,7 +1005,9 @@ Sequence numbers let clients ignore repeated events. The bounded queue
 drops old deltas under load. The terminal snapshot carries the final
 proposal and evidence so Writing can recover a complete response after a
 polling gap. The broker rejects cross-session polling. Project closure and
-plugin revocation cancel outstanding work.
+plugin revocation cancel outstanding work. Switching tabs keeps the request
+and review alive while the Writing editor stays in the webview pool.
+Closing or evicting that editor cancels its outstanding requests.
 
 Contract tests cover event ordering, queue limits, cancellation and
 deadlines. [AI-6](../plans/ai.md#ai-6--desktop-and-live-provider-evidence)
@@ -1119,6 +1121,25 @@ them when available but must not claim they are billing-authoritative.
 
 ## 11. Shared user experience
 
+**Generate text** inserts at the caret or after a selection. **Rewrite
+selection** replaces the selected passage. Both preserve intentional spaces
+and linked mentions. The proposal editor accepts prose and inline Markdown.
+It explains unsupported blocks such as lists and keeps the draft editable.
+Escape leaves an edited proposal open until the author accepts or explicitly
+discards it. Cancelling a retry restores the prior review and edits.
+
+Writing can retrieve related Lore through a **World** relationship under
+**Details → Relationships → Writing Studio**. An inline mention alone does
+not add that entry’s text. The sources below show which passages were sent.
+
+Project prompt names must be nonempty and distinct within each group. An
+invalid rename keeps the saved template. Older duplicate commands are numbered.
+Manual and automatic indexing require Embeddings, an endpoint and model, and
+remote approval when applicable. A remote denial points to **Project → AI →
+Allow remote provider**. Field review distinguishes failed requests from a
+successful result with no suggestions. Changing the snapshot file selection
+during generation cancels the request and removes its streamed text.
+
 Text proposals in the shell and embedded Writing editor, plus shell field
 suggestions, include **Sources**. The proposal retains the exact excerpts and
 source references from the terminal event. Writing also reads broker citations
@@ -1127,7 +1148,8 @@ proposal, preserving edits and selection. Previous and Next move between
 citations. A matching document revision highlights the cited UTF-8 range
 and shows its line number. A changed revision shows the original excerpt
 separately. Missing or unreadable sources are identified. Revisions are checked
-when the inspector mounts, opens, regains window focus or the author chooses
+when the inspector mounts, opens, regains window focus, returns in a pooled
+Writing tab or the author chooses
 **Check again**. These checks concern stored revisions, excluding unsaved drafts.
 
 Clearing the proposal text keeps the editor and evidence open. Acceptance

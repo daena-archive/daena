@@ -148,10 +148,13 @@ function scheduleOverviewAutosave() {
   const now = performance.now();
   autosaveDeadline ??= now + 4500;
   if (overviewAutosaveTimer !== null) window.clearTimeout(overviewAutosaveTimer);
-  overviewAutosaveTimer = window.setTimeout(() => {
-    overviewAutosaveTimer = null;
-    void saveOverview();
-  }, Math.min(800, Math.max(0, autosaveDeadline - now)));
+  overviewAutosaveTimer = window.setTimeout(
+    () => {
+      overviewAutosaveTimer = null;
+      void saveOverview();
+    },
+    Math.min(800, Math.max(0, autosaveDeadline - now)),
+  );
 }
 
 function onOverviewNameInput(value: string) {
@@ -284,9 +287,10 @@ async function saveOverview(): Promise<boolean> {
         value: draft.fields[key] ?? "",
         expectedRevision: overviewFieldRevisions[key] ?? "",
       }));
-    const document = draft.document === overviewSavedDocument
-      ? undefined
-      : { entityId, body: draft.document, format: "markdown", expectedRevision: overviewDocumentRevision };
+    const document =
+      draft.document === overviewSavedDocument
+        ? undefined
+        : { entityId, body: draft.document, format: "markdown", expectedRevision: overviewDocumentRevision };
     if (name !== overviewEntity.name || document || fields.length) {
       pendingVerification = draft;
       const saved = await context.entities.saveEntry(

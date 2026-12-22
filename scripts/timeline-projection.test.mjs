@@ -4,7 +4,7 @@ import {
   discoverTimelineFieldSpecs,
   timelineDateAnchor,
 } from "../packages/modules/timeline/src/projection.ts";
-import { formatAxisDate, singlePointWindow } from "../packages/modules/timeline/src/event-utils.ts";
+import { formatAxisDate, formatMinorTick, singlePointWindow } from "../packages/modules/timeline/src/event-utils.ts";
 import { normalizeCalendarDefinition } from "../packages/modules/timeline/src/calendar.ts";
 
 const landfall = { startValue: "1850-12-31", start: new Date("1850-12-31T00:00:00Z"), end: null };
@@ -20,6 +20,8 @@ assert.deepEqual(singlePointWindow([timed]), {
 assert.equal(singlePointWindow([landfall, timed]), null);
 assert.equal(singlePointWindow([{ ...landfall, end: timed.start }]), null);
 assert.equal(singlePointWindow([]), null);
+assert.equal(formatMinorTick(landfall.start, null, "day"), "12-31");
+assert.equal(formatMinorTick(timed.start, null, "hour"), "12:30");
 const named = normalizeCalendarDefinition({ months: [{ name: "Frost", days: 30 }] });
 assert.ok(named?.months.length);
 for (const calendar of [null, named]) {
@@ -30,6 +32,10 @@ for (const calendar of [null, named]) {
     ["second", 1000],
     ["millisecond", 1],
   ]) {
+    assert.notEqual(
+      formatMinorTick(at, calendar, scale),
+      formatMinorTick(new Date(at.getTime() + ms), calendar, scale),
+    );
     assert.notEqual(formatAxisDate(at, calendar, scale), formatAxisDate(new Date(at.getTime() + ms), calendar, scale));
   }
 }

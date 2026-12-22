@@ -21,6 +21,7 @@ import {
   eraEnd,
   eventYear,
   formatAxisDate,
+  formatMinorTick,
   singlePointWindow,
   groupForEvent,
   layerLabel,
@@ -263,7 +264,9 @@ function renderUndatedSelection(details: HTMLElement, event: UndatedEvent, sourc
   status.textContent =
     event.relativeYear === undefined
       ? t("No date yet — add a start or end date to place this event in the chronology.")
-      : t("Relative chronology: {offset}. It is kept relative rather than converted to a Gregorian date.", { offset: relativeOffsetLabel(event.relativeYear) });
+      : t("Relative chronology: {offset}. It is kept relative rather than converted to a Gregorian date.", {
+          offset: relativeOffsetLabel(event.relativeYear),
+        });
   details.append(kicker, name, status);
   const contextText = contextLabel(event);
   if (contextText) {
@@ -379,722 +382,712 @@ function showError(shell: HTMLElement, cause: unknown) {
 }
 
 export function mountTimeline(element: HTMLElement, source: TimelineProjectionSource) {
-        let cancelled = false;
-        let chart: Timeline | null = null;
-        let resizeObserver: ResizeObserver | null = null;
-        let activeYear: number | null = null;
-        let outlineWidth = 300;
-        let outlineCollapsed = false;
-        let showTimelineEvents = true;
-        let showProjectDates = false;
-        let showLifelines = true;
-        let searchQuery = "";
-        let selectedEntityType = "";
-        let selectedEventId: string | null = null;
-        let selectedCalendarId = "gregorian";
-        let selectedEraId = "";
-        let sourceSnapshot: TimelineSourceSnapshot | null = null;
-        let searchTimer: number | null = null;
-        let removeOutlineResize: (() => void) | null = null;
-        const style = createTimelineStyles();
-        const render = async () => {
-          try {
-            resizeObserver?.disconnect();
-            resizeObserver = null;
-            removeOutlineResize?.();
-            removeOutlineResize = null;
-            chart?.destroy();
-            chart = null;
-            let snapshot = sourceSnapshot;
-            if (!snapshot) {
-              const [entities, enabledManifests] = await Promise.all([
-                source.listEntities(),
-                source.listEnabledManifests(),
-              ]);
-              const calendarOptions = await loadCalendarOptions(source.listCalendarDefinition, entities);
-              const entityTypes = new Set(
-                source.module.schemas.flatMap((schema) => schema.entityTypes.map((entityType) => entityType.id)),
-              );
-              const contributionSpecs = discoverTimelineFieldSpecs(enabledManifests, source.module.id, get(manifestText));
-              const contributionNamespaces = [...new Set(contributionSpecs.map((spec) => spec.namespace))];
-              const loaded: LoadedTimelineEntry[] = await Promise.all(
-                entities.map(async (entity) => {
-                  const isTimelineEntity = entityTypes.has(entity.type ?? "");
-                  const fields = isTimelineEntity ? await source.listOwnFields(entity.id) : {};
-                  const contributedRecords = (
-                    await Promise.all(
-                      contributionNamespaces.map(async (namespace) => {
-                        try {
-                          return await source.listSharedFields(entity.id, namespace);
-                        } catch {
-                          return [] as FieldRecord[];
-                        }
-                      }),
-                    )
-                  ).flat();
-                  let sharedMapsFields: FieldRecord[] = [];
+  let cancelled = false;
+  let chart: Timeline | null = null;
+  let resizeObserver: ResizeObserver | null = null;
+  let activeYear: number | null = null;
+  let outlineWidth = 300;
+  let outlineCollapsed = false;
+  let showTimelineEvents = true;
+  let showProjectDates = false;
+  let showLifelines = true;
+  let searchQuery = "";
+  let selectedEntityType = "";
+  let selectedEventId: string | null = null;
+  let selectedCalendarId = "gregorian";
+  let selectedEraId = "";
+  let sourceSnapshot: TimelineSourceSnapshot | null = null;
+  let searchTimer: number | null = null;
+  let removeOutlineResize: (() => void) | null = null;
+  const style = createTimelineStyles();
+  const render = async () => {
+    try {
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      removeOutlineResize?.();
+      removeOutlineResize = null;
+      chart?.destroy();
+      chart = null;
+      let snapshot = sourceSnapshot;
+      if (!snapshot) {
+        const [entities, enabledManifests] = await Promise.all([source.listEntities(), source.listEnabledManifests()]);
+        const calendarOptions = await loadCalendarOptions(source.listCalendarDefinition, entities);
+        const entityTypes = new Set(
+          source.module.schemas.flatMap((schema) => schema.entityTypes.map((entityType) => entityType.id)),
+        );
+        const contributionSpecs = discoverTimelineFieldSpecs(enabledManifests, source.module.id, get(manifestText));
+        const contributionNamespaces = [...new Set(contributionSpecs.map((spec) => spec.namespace))];
+        const loaded: LoadedTimelineEntry[] = await Promise.all(
+          entities.map(async (entity) => {
+            const isTimelineEntity = entityTypes.has(entity.type ?? "");
+            const fields = isTimelineEntity ? await source.listOwnFields(entity.id) : {};
+            const contributedRecords = (
+              await Promise.all(
+                contributionNamespaces.map(async (namespace) => {
                   try {
-                    // Shared chronology remains readable when Maps is disabled;
-                    // only the navigation service should disappear with it.
-                    if (isTimelineEntity) sharedMapsFields = await source.listSharedFields(entity.id, "maps");
+                    return await source.listSharedFields(entity.id, namespace);
                   } catch {
-                    // A project without the optional Maps contract still renders
-                    // ordinary Timeline items instead of failing the projection.
+                    return [] as FieldRecord[];
                   }
-                  const relativeYear = physicalOffset(
-                    sharedMapsFields.find((field) => field.key === "physicalChronology")?.value,
-                  );
-                  const relationships = isTimelineEntity ? await source.listRelationships(entity.id) : [];
-                  const contextRels = relationships.filter(
-                    (relationship) => relationship.type === "occurred_at" || relationship.type === "involves",
-                  );
-                  const targets = await Promise.all(
-                    contextRels.map((relationship) => source.getEntity(relationship.targetId)),
-                  );
-                  return {
-                    entity,
-                    fields,
-                    locationName: contextRels
-                      .map((relationship, index) =>
-                        relationship.type === "occurred_at" ? targets[index]?.name : undefined,
-                      )
-                      .find((name): name is string => Boolean(name)),
-                    participantNames: contextRels
-                      .map((relationship, index) =>
-                        relationship.type === "involves" ? targets[index]?.name : undefined,
-                      )
-                      .filter((name): name is string => Boolean(name)),
-                    eraIds: relationships
-                      .filter((relationship) => relationship.type === "during")
-                      .map((relationship) => relationship.targetId),
-                    calendarIds: relationships
-                      .filter((relationship) => relationship.type === "uses_calendar")
-                      .map((relationship) => relationship.targetId),
-                    relativeYear,
-                    contributions: buildFieldContributions(entity, contributedRecords, contributionSpecs),
-                  };
                 }),
-              );
-              snapshot = {
-                calendarOptions,
-                loaded,
-                typeLabels: buildTypeLabelMap([source.module, ...enabledManifests], (owner, type) => get(manifestText)(owner, "type", type.id, type.name)),
-              };
-              sourceSnapshot = snapshot;
+              )
+            ).flat();
+            let sharedMapsFields: FieldRecord[] = [];
+            try {
+              // Shared chronology remains readable when Maps is disabled;
+              // only the navigation service should disappear with it.
+              if (isTimelineEntity) sharedMapsFields = await source.listSharedFields(entity.id, "maps");
+            } catch {
+              // A project without the optional Maps contract still renders
+              // ordinary Timeline items instead of failing the projection.
             }
-            const { calendarOptions, loaded, typeLabels } = snapshot;
-            const typeLabel = (type: string | null | undefined) => resolveEntityTypeLabel(type, typeLabels);
-            if (!calendarOptions.some((option) => option.id === selectedCalendarId)) selectedCalendarId = "gregorian";
-            const selectedCalendarOption =
-              calendarOptions.find((option) => option.id === selectedCalendarId) ?? calendarOptions[0];
-            const selectedCalendar = selectedCalendarOption?.definition ?? null;
-            const calendarDefinitions = new Map(
-              calendarOptions
-                .filter(
-                  (option): option is CalendarOption & { definition: CalendarDefinition } => option.definition !== null,
-                )
-                .map((option) => [option.id, option.definition]),
+            const relativeYear = physicalOffset(
+              sharedMapsFields.find((field) => field.key === "physicalChronology")?.value,
             );
-            const entityTypes = new Set(
-              source.module.schemas.flatMap((schema) => schema.entityTypes.map((entityType) => entityType.id)),
+            const relationships = isTimelineEntity ? await source.listRelationships(entity.id) : [];
+            const contextRels = relationships.filter(
+              (relationship) => relationship.type === "occurred_at" || relationship.type === "involves",
             );
-            const dated: TimelineEvent[] = [];
-            const contributed: TimelineEvent[] = [];
-            const undated: UndatedEvent[] = [];
-            const eras: TimelineEvent[] = [];
-            for (const entry of loaded) {
-              if (
-                entry.entity.type !== "daena.timeline:calendar" &&
-                (entityTypes.has(entry.entity.type ?? "") || entry.relativeYear !== null)
-              ) {
-                const startValue = entry.fields.startsAt ?? entry.fields.endsAt;
-                const startAnchor = timelineDateAnchor(startValue);
-                if (!startAnchor) {
-                  if (entry.entity.type !== "daena.timeline:era")
-                    undated.push({ ...entry, relativeYear: entry.relativeYear ?? undefined });
-                } else {
-                  const endValue = entry.fields.endsAt;
-                  const endAnchor = endValue ? timelineDateAnchor(endValue) : null;
-                  const item: TimelineEvent = {
-                    id: entry.entity.id,
-                    entity: entry.entity,
-                    startValue,
-                    endValue,
-                    layer: "timeline",
-                    locationName: entry.locationName,
-                    participantNames: entry.participantNames,
-                    eraIds: entry.eraIds,
-                    start: startAnchor.date,
-                    end: endAnchor && endAnchor.date.getTime() >= startAnchor.date.getTime() ? endAnchor.date : null,
-                    colors: colorsForLayer("timeline", entry.entity.id),
-                  };
-                  if (entry.entity.type === "daena.timeline:era") eras.push(item);
-                  else dated.push(item);
-                }
-              }
-              for (const contribution of entry.contributions) {
-                const startAnchor = timelineDateAnchor(contribution.startValue);
-                if (!startAnchor) continue;
-                const endAnchor = contribution.endValue ? timelineDateAnchor(contribution.endValue) : null;
-                contributed.push({
-                  id: `contribution:${contribution.id}`,
-                  entity: contribution.entity,
-                  startValue: contribution.startValue,
-                  endValue: contribution.endValue,
-                  startLabel: contribution.startLabel,
-                  endLabel: contribution.endLabel,
-                  pointRole: contribution.pointRole,
-                  layer: contribution.layer,
-                  participantNames: [],
-                  eraIds: entry.eraIds,
-                  start: startAnchor.date,
-                  end: endAnchor && endAnchor.date.getTime() >= startAnchor.date.getTime() ? endAnchor.date : null,
-                  colors: colorsForLayer(contribution.layer, contribution.entity.id),
-                });
-              }
-            }
-            const eraOptions = loaded
-              .filter((entry) => entry.entity.type === "daena.timeline:era")
-              .map((entry) => ({
-                id: entry.entity.id,
-                name: entry.entity.name,
-                start: entry.fields.startsAt,
-                end: entry.fields.endsAt,
-                calendarIds: entry.calendarIds,
-              }));
-            if (selectedEraId && !eraOptions.some((era) => era.id === selectedEraId)) selectedEraId = "";
-            const scopedEra = eraOptions.find((era) => era.id === selectedEraId);
-            const eraScopeDefinitions = Object.fromEntries(calendarDefinitions.entries()) as Record<
-              string,
-              CalendarDefinition
-            >;
-            const inScope = (event: { eraIds: readonly string[]; startValue?: unknown; endValue?: unknown }) =>
-              !scopedEra ||
-              belongsToEraScope({
-                eraIds: event.eraIds,
-                startValue: event.startValue,
-                endValue: event.endValue,
-                eraId: scopedEra.id,
-                eraStart: scopedEra.start,
-                eraEnd: scopedEra.end,
-                calendarDefinition: resolveChronologyCalendarDefinition(
-                  event.startValue ?? event.endValue,
-                  scopedEra.calendarIds,
-                  eraScopeDefinitions,
-                ),
-              });
-            const scopedDated = dated.filter(inScope);
-            const scopedContributed = contributed.filter(inScope);
-            const scopedUndated = scopedEra ? undated.filter((entry) => entry.eraIds.includes(scopedEra.id)) : undated;
-            const scopedEras = scopedEra ? eras.filter((era) => era.entity.id === scopedEra.id) : eras;
-            const allEvents = [...scopedDated, ...scopedContributed];
-            const layerCounts = {
-              events: scopedDated.length + scopedEras.length,
-              lifelines: scopedContributed.filter((event) => event.layer === "lifelines").length,
-              dates: scopedContributed.filter((event) => event.layer === "dates").length,
+            const targets = await Promise.all(
+              contextRels.map((relationship) => source.getEntity(relationship.targetId)),
+            );
+            return {
+              entity,
+              fields,
+              locationName: contextRels
+                .map((relationship, index) => (relationship.type === "occurred_at" ? targets[index]?.name : undefined))
+                .find((name): name is string => Boolean(name)),
+              participantNames: contextRels
+                .map((relationship, index) => (relationship.type === "involves" ? targets[index]?.name : undefined))
+                .filter((name): name is string => Boolean(name)),
+              eraIds: relationships
+                .filter((relationship) => relationship.type === "during")
+                .map((relationship) => relationship.targetId),
+              calendarIds: relationships
+                .filter((relationship) => relationship.type === "uses_calendar")
+                .map((relationship) => relationship.targetId),
+              relativeYear,
+              contributions: buildFieldContributions(entity, contributedRecords, contributionSpecs),
             };
-            const availableEntityTypes = [
-              ...new Set(
-                [...allEvents, ...scopedEras]
-                  .map((event) => event.entity.type)
-                  .filter((type): type is string => Boolean(type)),
-              ),
-            ].sort((left, right) => typeLabel(left).localeCompare(typeLabel(right)));
-            if (selectedEntityType && !availableEntityTypes.includes(selectedEntityType)) selectedEntityType = "";
-            const query = searchQuery.trim().toLocaleLowerCase();
-            const plotted = [
-              ...(showTimelineEvents ? scopedDated : []),
-              ...scopedContributed.filter(
-                (event) =>
-                  (event.layer === "dates" && showProjectDates) || (event.layer === "lifelines" && showLifelines),
-              ),
-            ]
-              .filter((event) => !selectedEntityType || event.entity.type === selectedEntityType)
-              .filter((event) => matchesTimelineQuery(event, query))
-              .sort((left, right) => left.start.getTime() - right.start.getTime() || left.id.localeCompare(right.id));
-            const visibleEras = (showTimelineEvents ? scopedEras : [])
-              .filter((era) => !selectedEntityType || era.entity.type === selectedEntityType)
-              .filter((era) => matchesTimelineQuery(era, query));
-            const years = [
-              ...new Set([
-                ...plotted.map((event) => eventYear(event, selectedCalendar)),
-                ...visibleEras.map((era) => eventYear(era, selectedCalendar)),
-              ]),
-            ];
-            if (activeYear !== null && !years.includes(activeYear)) activeYear = null;
-            const visible =
-              activeYear === null
-                ? plotted
-                : plotted.filter((event) => eventYear(event, selectedCalendar) === activeYear);
-            const yearFilteredEras =
-              activeYear === null
-                ? visibleEras
-                : visibleEras.filter((era) => eventYear(era, selectedCalendar) === activeYear);
-            if (
-              selectedEventId &&
-              !visible.some((event) => event.id === selectedEventId) &&
-              !yearFilteredEras.some((era) => era.id === selectedEventId)
-            )
-              selectedEventId = null;
-            if (cancelled) return;
-
-            element.replaceChildren();
-            element.className = "timeline-projection";
-            const shell = document.createElement("div");
-            shell.className = "timeline-shell";
-            const calendarName = selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption ? t("Gregorian") : selectedCalendarOption.name;
-            source.reportSurfaceMeta?.({
-              subtitle: `${chronologyCount(visible.length, scopedUndated.length)} · ${calendarName}`,
-            });
-            shell.append(style);
-            let details: HTMLElement | null = null;
-
-            if (allEvents.length === 0 && scopedEras.length === 0 && scopedUndated.length === 0) {
-              const empty = document.createElement("p");
-              empty.className = "timeline-empty";
-              empty.textContent = t("No timeline items yet.");
-              shell.append(empty);
-              element.append(shell);
-              return;
-            }
-
-            if (allEvents.length === 0 && scopedEras.length === 0) {
-              const empty = document.createElement("p");
-              empty.className = "timeline-empty";
-              empty.textContent =
-                scopedContributed.length > 0
-                  ? t("No items are visible with the current date layers.")
-                  : t("No dated timeline items to plot yet.");
-              const detailPanel = document.createElement("div");
-              details = detailPanel;
-              detailPanel.className = "timeline-details";
-              const hint = document.createElement("small");
-              hint.textContent = t("Choose an unplaced item below to inspect it.");
-              detailPanel.append(hint);
-              shell.append(empty, detailPanel);
-            } else {
-              const toolbar = document.createElement("div");
-              toolbar.className = "timeline-toolbar";
-              const controls = document.createElement("div");
-              controls.className = "timeline-toolbar-controls";
-              const search = document.createElement("input");
-              search.type = "search";
-              search.className = "timeline-search";
-              search.value = searchQuery;
-              search.placeholder = t("Name, type, place…");
-              search.setAttribute("aria-label", t("Search timeline"));
-              search.oninput = () => {
-                searchQuery = search.value;
-                const cursor = search.selectionStart ?? search.value.length;
-                if (searchTimer !== null) window.clearTimeout(searchTimer);
-                searchTimer = window.setTimeout(() => {
-                  searchTimer = null;
-                  void render().then(() => {
-                    const next = element.querySelector<HTMLInputElement>(".timeline-search");
-                    next?.focus();
-                    next?.setSelectionRange(cursor, cursor);
-                  });
-                }, 160);
-              };
-              const scope = document.createElement("select");
-              scope.className = "timeline-scope";
-              scope.setAttribute("aria-label", t("Chronology scope"));
-              const allDates = document.createElement("option");
-              allDates.value = "";
-              allDates.textContent = t("All dates");
-              scope.append(allDates);
-              for (const year of years) {
-                const option = document.createElement("option");
-                option.value = String(year);
-                option.textContent = String(year);
-                if (year === activeYear) option.selected = true;
-                scope.append(option);
-              }
-              scope.onchange = () => {
-                activeYear = scope.value ? Number(scope.value) : null;
-                selectedEventId = null;
-                void render();
-              };
-              const calendar = document.createElement("select");
-              calendar.className = "timeline-calendar";
-              calendar.setAttribute("aria-label", t("Displayed calendar"));
-              for (const optionValue of calendarOptions) {
-                const option = document.createElement("option");
-                option.value = optionValue.id;
-                option.textContent = optionValue.id === "gregorian" ? t("Gregorian") : optionValue.name;
-                option.selected = optionValue.id === selectedCalendarId;
-                calendar.append(option);
-              }
-              calendar.onchange = () => {
-                selectedCalendarId = calendar.value;
-                activeYear = null;
-                selectedEventId = null;
-                void render();
-              };
-              const typeFilter = document.createElement("select");
-              typeFilter.className = "timeline-type-filter";
-              const allTypes = document.createElement("option");
-              allTypes.value = "";
-              allTypes.textContent = t("All entity types");
-              typeFilter.append(allTypes);
-              for (const entityType of availableEntityTypes) {
-                const option = document.createElement("option");
-                option.value = entityType;
-                option.textContent = typeLabel(entityType);
-                option.selected = entityType === selectedEntityType;
-                typeFilter.append(option);
-              }
-              typeFilter.onchange = () => {
-                selectedEntityType = typeFilter.value;
-                activeYear = null;
-                selectedEventId = null;
-                void render();
-              };
-              const eraFilter = document.createElement("select");
-              eraFilter.className = "timeline-era-filter";
-              eraFilter.setAttribute("aria-label", "Era");
-              const allEras = document.createElement("option");
-              allEras.value = "";
-              allEras.textContent = t("All history");
-              eraFilter.append(allEras);
-              for (const era of eraOptions) {
-                const option = document.createElement("option");
-                option.value = era.id;
-                option.textContent = era.name;
-                option.selected = era.id === selectedEraId;
-                eraFilter.append(option);
-              }
-              eraFilter.onchange = () => {
-                selectedEraId = eraFilter.value;
-                const era = eraOptions.find((candidate) => candidate.id === selectedEraId);
-                const calendarId = era?.calendarIds[0];
-                if (calendarId && calendarOptions.some((option) => option.id === calendarId)) {
-                  selectedCalendarId = calendarId;
-                }
-                activeYear = null;
-                selectedEventId = null;
-                void render();
-              };
-              controls.append(
-                createFilterField(t("Search"), search),
-                createFilterField(t("Era"), eraFilter),
-                createFilterField(t("Calendar"), calendar),
-                createFilterField(t("Entity type"), typeFilter),
-                createFilterField(t("Year"), scope),
-              );
-              const actions = document.createElement("div");
-              actions.className = "timeline-toolbar-actions";
-              const zoomInButton = createToolbarButton("+", t("Zoom in"));
-              const zoomOutButton = createToolbarButton("−", t("Zoom out"));
-              const fitButton = createToolbarButton(t("Fit"), t("Fit timeline to visible items"));
-              const outlineButton = createToolbarButton(outlineCollapsed ? t("Show outline") : t("Hide outline"));
-              outlineButton.onclick = () => {
-                outlineCollapsed = !outlineCollapsed;
-                void render();
-              };
-              actions.append(zoomOutButton, zoomInButton, fitButton, outlineButton);
-              toolbar.append(controls, actions);
-
-              const layerbar = document.createElement("div");
-              layerbar.className = "timeline-layerbar";
-              const chips = document.createElement("div");
-              chips.className = "timeline-layer-chips";
-              chips.append(
-                createLayerChip(t("Events"), layerCounts.events, showTimelineEvents, () => {
-                  showTimelineEvents = !showTimelineEvents;
-                  activeYear = null;
-                  selectedEventId = null;
-                  void render();
-                }),
-                createLayerChip(t("Lifelines"), layerCounts.lifelines, showLifelines, () => {
-                  showLifelines = !showLifelines;
-                  activeYear = null;
-                  selectedEventId = null;
-                  void render();
-                }),
-                createLayerChip(t("Project dates"), layerCounts.dates, showProjectDates, () => {
-                  showProjectDates = !showProjectDates;
-                  activeYear = null;
-                  selectedEventId = null;
-                  void render();
-                }),
-              );
-              layerbar.append(chips, createLegend());
-
-              const workspace = document.createElement("div");
-              workspace.className = "timeline-workspace";
-              if (outlineCollapsed) workspace.style.gridTemplateColumns = "minmax(360px, 1fr) minmax(220px, 270px)";
-              else workspace.style.setProperty("--timeline-outline-width", `${outlineWidth}px`);
-              const outline = document.createElement("aside");
-              outline.className = "timeline-outline";
-              const canvas = document.createElement("div");
-              canvas.className = "timeline-canvas";
-              const detailPanel = document.createElement("div");
-              details = detailPanel;
-              detailPanel.className = "timeline-details timeline-inspector";
-              const hint = document.createElement("small");
-              hint.textContent = t("Select an item to inspect its dates, type, and related context.");
-              detailPanel.append(hint);
-              const selectEvent = (event: TimelineEvent) => {
-                selectedEventId = event.id;
-                for (const card of outline.querySelectorAll<HTMLButtonElement>(".timeline-event-card"))
-                  card.classList.toggle("is-selected", card.dataset.eventId === event.id);
-                if (event.entity.type === "daena.timeline:era") {
-                  if (selectedEraId !== event.entity.id) {
-                    selectedEraId = event.entity.id;
-                    const era = eraOptions.find((candidate) => candidate.id === event.entity.id);
-                    const calendarId = era?.calendarIds[0];
-                    if (calendarId && calendarOptions.some((option) => option.id === calendarId)) {
-                      selectedCalendarId = calendarId;
-                    }
-                    void render();
-                    return;
-                  }
-                  chart?.setSelection([]);
-                  chart?.moveTo(event.start, { animation: { duration: 220, easingFunction: "easeInOutQuad" } });
-                } else {
-                  chart?.setSelection([event.id]);
-                  chart?.focus(event.id, {
-                    zoom: false,
-                    animation: { duration: 220, easingFunction: "easeInOutQuad" },
-                  });
-                }
-                renderSelection(
-                  detailPanel,
-                  event,
-                  source,
-                  selectedCalendar,
-                  selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption ? t("Gregorian") : selectedCalendarOption.name,
-                  typeLabels,
-                );
-              };
-              if (visible.length > 0 || yearFilteredEras.length > 0) {
-                if (yearFilteredEras.length > 0) {
-                  const heading = document.createElement("span");
-                  heading.className = "timeline-outline-heading";
-                  heading.textContent = t("Eras");
-                  outline.append(heading);
-                  for (const era of yearFilteredEras) {
-                    const card = document.createElement("button");
-                    card.type = "button";
-                    card.className = "timeline-event-card";
-                    card.dataset.eventId = era.id;
-                    card.classList.toggle("is-selected", era.id === selectedEventId);
-                    card.textContent = era.entity.name;
-                    card.onclick = () => selectEvent(era);
-                    outline.append(card);
-                  }
-                }
-                if (visible.length > 0)
-                  renderOutline(
-                    outline,
-                    visible,
-                    selectedCalendar,
-                    selectedEventId,
-                    selectEvent,
-                    typeLabels,
-                  );
-              } else {
-                const empty = document.createElement("p");
-                empty.className = "timeline-empty";
-                empty.textContent = t("No items match the current filters.");
-                outline.append(empty);
-              }
-              if (!outlineCollapsed) {
-                const resizeHandle = document.createElement("div");
-                resizeHandle.className = "timeline-outline-resize";
-                resizeHandle.setAttribute("role", "separator");
-                resizeHandle.setAttribute("aria-label", t("Resize chronological outline"));
-                resizeHandle.tabIndex = 0;
-                resizeHandle.onpointerdown = (event) => {
-                  event.preventDefault();
-                  const startX = event.clientX;
-                  const startWidth = outlineWidth;
-                  const onMove = (move: PointerEvent) => {
-                    outlineWidth = Math.max(210, Math.min(520, startWidth + move.clientX - startX));
-                    workspace.style.setProperty("--timeline-outline-width", `${outlineWidth}px`);
-                    chart?.redraw();
-                  };
-                  const onUp = () => {
-                    window.removeEventListener("pointermove", onMove);
-                    window.removeEventListener("pointerup", onUp);
-                    removeOutlineResize = null;
-                  };
-                  removeOutlineResize = onUp;
-                  window.addEventListener("pointermove", onMove);
-                  window.addEventListener("pointerup", onUp, { once: true });
-                };
-                workspace.append(outline, resizeHandle, canvas, detailPanel);
-              } else {
-                workspace.append(canvas, detailPanel);
-              }
-              const selectedEvent = selectedEventId
-                ? (visible.find((event) => event.id === selectedEventId) ??
-                  yearFilteredEras.find((era) => era.id === selectedEventId))
-                : undefined;
-              if (selectedEvent)
-                renderSelection(
-                  detailPanel,
-                  selectedEvent,
-                  source,
-                  selectedCalendar,
-                  selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption ? t("Gregorian") : selectedCalendarOption.name,
-                  typeLabels,
-                );
-              shell.append(toolbar, layerbar, workspace);
-              element.append(shell);
-
-              const { Timeline: TimelineCtor } = await import("vis-timeline/standalone");
-              if (cancelled) return;
-
-              const eventsById = new Map([...visible, ...yearFilteredEras].map((event) => [event.id, event] as const));
-              const options: TimelineOptions = {
-                stack: true,
-                stackSubgroups: true,
-                selectable: true,
-                multiselect: false,
-                zoomable: true,
-                moveable: true,
-                showCurrentTime: false,
-                orientation: "top",
-                margin: { item: { horizontal: 8, vertical: 6 }, axis: 12 },
-                tooltip: { followMouse: true },
-                format: {
-                  minorLabels: (value, scale) => formatAxisDate(value, selectedCalendar, scale),
-                  majorLabels: (value, scale) => formatAxisDate(value, selectedCalendar, scale),
-                },
-              };
-              if (visible.length >= 40) {
-                options.cluster = { titleTemplate: "{count} events", showStipes: true, maxItems: 8 };
-              }
-              const groups = timelineGroups(visible);
-              chart = new TimelineCtor(
-                canvas,
-                [
-                  ...yearFilteredEras.map((era) => {
-                    const item: DataItem = {
-                      id: era.id,
-                      content: era.entity.name,
-                      start: era.start,
-                      end: eraEnd(era),
-                      type: "background",
-                      title: era.entity.name,
-                    };
-                    return item;
-                  }),
-                  ...visible.map((event) => toDataItem(event, selectedCalendar)),
-                ],
-                groups,
-                options,
-              );
-              // vis-timeline only pans when fitting a lone point. Reset its
-              // range explicitly so Fit also recovers from a manual zoom.
-              const pointWindow = yearFilteredEras.length === 0 ? singlePointWindow(visible) : null;
-              const fit = (animate: boolean) => {
-                const animation = animate ? { duration: 320, easingFunction: "easeInOutQuad" as const } : false;
-                if (pointWindow) chart?.setWindow(pointWindow.start, pointWindow.end, { animation });
-                else chart?.fit({ animation });
-              };
-              fit(false);
-              if (selectedEventId) chart.setSelection([selectedEventId]);
-
-              zoomInButton.onclick = () => chart?.zoomIn(0.4);
-              zoomOutButton.onclick = () => chart?.zoomOut(0.4);
-              fitButton.onclick = () => fit(true);
-
-              chart.on("select", (properties) => {
-                const selectedId = properties.items[0];
-                const event = selectedId != null ? eventsById.get(String(selectedId)) : undefined;
-                if (!event) {
-                  selectedEventId = null;
-                  for (const card of outline.querySelectorAll<HTMLButtonElement>(".timeline-event-card"))
-                    card.classList.remove("is-selected");
-                  detailPanel.replaceChildren(hint);
-                  return;
-                }
-                selectEvent(event);
-              });
-              chart.on("click", (properties) => {
-                const clickedId = properties.item != null ? String(properties.item) : "";
-                const clicked = clickedId ? eventsById.get(clickedId) : undefined;
-                if (clicked) {
-                  selectEvent(clicked);
-                  return;
-                }
-                const time = properties.time instanceof Date ? properties.time : null;
-                const era = time ? eraAtTime(yearFilteredEras, time) : undefined;
-                if (era) {
-                  selectEvent(era);
-                  return;
-                }
-                if (properties.item != null) return;
-                selectedEventId = null;
-                chart?.setSelection([]);
-                for (const card of outline.querySelectorAll<HTMLButtonElement>(".timeline-event-card"))
-                  card.classList.remove("is-selected");
-                detailPanel.replaceChildren(hint);
-              });
-
-              resizeObserver = new ResizeObserver(() => chart?.redraw());
-              resizeObserver.observe(canvas);
-            }
-
-            if (scopedUndated.length > 0) {
-              const note = document.createElement("div");
-              note.className = "timeline-undated";
-              const label = document.createElement("small");
-              label.textContent = scopedEra
-                ? t("Unplaced in this era")
-                : scopedUndated.some((entry) => entry.relativeYear !== undefined)
-                  ? t("Unplaced or relative items")
-                  : t("Unplaced items");
-              const list = document.createElement("div");
-              list.className = "timeline-undated-list";
-              for (const entry of scopedUndated) {
-                const button = document.createElement("button");
-                button.type = "button";
-                button.textContent =
-                  entry.relativeYear === undefined
-                    ? entry.entity.name
-                    : `${entry.entity.name} · ${relativeOffsetLabel(entry.relativeYear)}`;
-                button.onclick = () => {
-                  if (details) renderUndatedSelection(details, entry, source);
-                };
-                list.append(button);
-              }
-              note.append(label, list);
-              shell.append(note);
-            }
-            if (!element.contains(shell)) element.append(shell);
-          } catch (cause) {
-            if (cancelled) return;
-            console.error("timeline projection failed", cause);
-            element.replaceChildren();
-            element.className = "timeline-projection";
-            const shell = document.createElement("div");
-            shell.className = "timeline-shell";
-            shell.append(style);
-            showError(shell, cause);
-            element.append(shell);
-          }
+          }),
+        );
+        snapshot = {
+          calendarOptions,
+          loaded,
+          typeLabels: buildTypeLabelMap([source.module, ...enabledManifests], (owner, type) =>
+            get(manifestText)(owner, "type", type.id, type.name),
+          ),
         };
-        const refreshLanguage = () => {
-          sourceSnapshot = null;
+        sourceSnapshot = snapshot;
+      }
+      const { calendarOptions, loaded, typeLabels } = snapshot;
+      const typeLabel = (type: string | null | undefined) => resolveEntityTypeLabel(type, typeLabels);
+      if (!calendarOptions.some((option) => option.id === selectedCalendarId)) selectedCalendarId = "gregorian";
+      const selectedCalendarOption =
+        calendarOptions.find((option) => option.id === selectedCalendarId) ?? calendarOptions[0];
+      const selectedCalendar = selectedCalendarOption?.definition ?? null;
+      const calendarDefinitions = new Map(
+        calendarOptions
+          .filter((option): option is CalendarOption & { definition: CalendarDefinition } => option.definition !== null)
+          .map((option) => [option.id, option.definition]),
+      );
+      const entityTypes = new Set(
+        source.module.schemas.flatMap((schema) => schema.entityTypes.map((entityType) => entityType.id)),
+      );
+      const dated: TimelineEvent[] = [];
+      const contributed: TimelineEvent[] = [];
+      const undated: UndatedEvent[] = [];
+      const eras: TimelineEvent[] = [];
+      for (const entry of loaded) {
+        if (
+          entry.entity.type !== "daena.timeline:calendar" &&
+          (entityTypes.has(entry.entity.type ?? "") || entry.relativeYear !== null)
+        ) {
+          const startValue = entry.fields.startsAt ?? entry.fields.endsAt;
+          const startAnchor = timelineDateAnchor(startValue);
+          if (!startAnchor) {
+            if (entry.entity.type !== "daena.timeline:era")
+              undated.push({ ...entry, relativeYear: entry.relativeYear ?? undefined });
+          } else {
+            const endValue = entry.fields.endsAt;
+            const endAnchor = endValue ? timelineDateAnchor(endValue) : null;
+            const item: TimelineEvent = {
+              id: entry.entity.id,
+              entity: entry.entity,
+              startValue,
+              endValue,
+              layer: "timeline",
+              locationName: entry.locationName,
+              participantNames: entry.participantNames,
+              eraIds: entry.eraIds,
+              start: startAnchor.date,
+              end: endAnchor && endAnchor.date.getTime() >= startAnchor.date.getTime() ? endAnchor.date : null,
+              colors: colorsForLayer("timeline", entry.entity.id),
+            };
+            if (entry.entity.type === "daena.timeline:era") eras.push(item);
+            else dated.push(item);
+          }
+        }
+        for (const contribution of entry.contributions) {
+          const startAnchor = timelineDateAnchor(contribution.startValue);
+          if (!startAnchor) continue;
+          const endAnchor = contribution.endValue ? timelineDateAnchor(contribution.endValue) : null;
+          contributed.push({
+            id: `contribution:${contribution.id}`,
+            entity: contribution.entity,
+            startValue: contribution.startValue,
+            endValue: contribution.endValue,
+            startLabel: contribution.startLabel,
+            endLabel: contribution.endLabel,
+            pointRole: contribution.pointRole,
+            layer: contribution.layer,
+            participantNames: [],
+            eraIds: entry.eraIds,
+            start: startAnchor.date,
+            end: endAnchor && endAnchor.date.getTime() >= startAnchor.date.getTime() ? endAnchor.date : null,
+            colors: colorsForLayer(contribution.layer, contribution.entity.id),
+          });
+        }
+      }
+      const eraOptions = loaded
+        .filter((entry) => entry.entity.type === "daena.timeline:era")
+        .map((entry) => ({
+          id: entry.entity.id,
+          name: entry.entity.name,
+          start: entry.fields.startsAt,
+          end: entry.fields.endsAt,
+          calendarIds: entry.calendarIds,
+        }));
+      if (selectedEraId && !eraOptions.some((era) => era.id === selectedEraId)) selectedEraId = "";
+      const scopedEra = eraOptions.find((era) => era.id === selectedEraId);
+      const eraScopeDefinitions = Object.fromEntries(calendarDefinitions.entries()) as Record<
+        string,
+        CalendarDefinition
+      >;
+      const inScope = (event: { eraIds: readonly string[]; startValue?: unknown; endValue?: unknown }) =>
+        !scopedEra ||
+        belongsToEraScope({
+          eraIds: event.eraIds,
+          startValue: event.startValue,
+          endValue: event.endValue,
+          eraId: scopedEra.id,
+          eraStart: scopedEra.start,
+          eraEnd: scopedEra.end,
+          calendarDefinition: resolveChronologyCalendarDefinition(
+            event.startValue ?? event.endValue,
+            scopedEra.calendarIds,
+            eraScopeDefinitions,
+          ),
+        });
+      const scopedDated = dated.filter(inScope);
+      const scopedContributed = contributed.filter(inScope);
+      const scopedUndated = scopedEra ? undated.filter((entry) => entry.eraIds.includes(scopedEra.id)) : undated;
+      const scopedEras = scopedEra ? eras.filter((era) => era.entity.id === scopedEra.id) : eras;
+      const allEvents = [...scopedDated, ...scopedContributed];
+      const layerCounts = {
+        events: scopedDated.length + scopedEras.length,
+        lifelines: scopedContributed.filter((event) => event.layer === "lifelines").length,
+        dates: scopedContributed.filter((event) => event.layer === "dates").length,
+      };
+      const availableEntityTypes = [
+        ...new Set(
+          [...allEvents, ...scopedEras]
+            .map((event) => event.entity.type)
+            .filter((type): type is string => Boolean(type)),
+        ),
+      ].sort((left, right) => typeLabel(left).localeCompare(typeLabel(right)));
+      if (selectedEntityType && !availableEntityTypes.includes(selectedEntityType)) selectedEntityType = "";
+      const query = searchQuery.trim().toLocaleLowerCase();
+      const plotted = [
+        ...(showTimelineEvents ? scopedDated : []),
+        ...scopedContributed.filter(
+          (event) => (event.layer === "dates" && showProjectDates) || (event.layer === "lifelines" && showLifelines),
+        ),
+      ]
+        .filter((event) => !selectedEntityType || event.entity.type === selectedEntityType)
+        .filter((event) => matchesTimelineQuery(event, query))
+        .sort((left, right) => left.start.getTime() - right.start.getTime() || left.id.localeCompare(right.id));
+      const visibleEras = (showTimelineEvents ? scopedEras : [])
+        .filter((era) => !selectedEntityType || era.entity.type === selectedEntityType)
+        .filter((era) => matchesTimelineQuery(era, query));
+      const years = [
+        ...new Set([
+          ...plotted.map((event) => eventYear(event, selectedCalendar)),
+          ...visibleEras.map((era) => eventYear(era, selectedCalendar)),
+        ]),
+      ];
+      if (activeYear !== null && !years.includes(activeYear)) activeYear = null;
+      const visible =
+        activeYear === null ? plotted : plotted.filter((event) => eventYear(event, selectedCalendar) === activeYear);
+      const yearFilteredEras =
+        activeYear === null
+          ? visibleEras
+          : visibleEras.filter((era) => eventYear(era, selectedCalendar) === activeYear);
+      if (
+        selectedEventId &&
+        !visible.some((event) => event.id === selectedEventId) &&
+        !yearFilteredEras.some((era) => era.id === selectedEventId)
+      )
+        selectedEventId = null;
+      if (cancelled) return;
+
+      element.replaceChildren();
+      element.className = "timeline-projection";
+      const shell = document.createElement("div");
+      shell.className = "timeline-shell";
+      const calendarName =
+        selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption
+          ? t("Gregorian")
+          : selectedCalendarOption.name;
+      source.reportSurfaceMeta?.({
+        subtitle: `${chronologyCount(visible.length, scopedUndated.length)} · ${calendarName}`,
+      });
+      shell.append(style);
+      let details: HTMLElement | null = null;
+
+      if (allEvents.length === 0 && scopedEras.length === 0 && scopedUndated.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "timeline-empty";
+        empty.textContent = t("No timeline items yet.");
+        shell.append(empty);
+        element.append(shell);
+        return;
+      }
+
+      if (allEvents.length === 0 && scopedEras.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "timeline-empty";
+        empty.textContent =
+          scopedContributed.length > 0
+            ? t("No items are visible with the current date layers.")
+            : t("No dated timeline items to plot yet.");
+        const detailPanel = document.createElement("div");
+        details = detailPanel;
+        detailPanel.className = "timeline-details";
+        const hint = document.createElement("small");
+        hint.textContent = t("Choose an unplaced item below to inspect it.");
+        detailPanel.append(hint);
+        shell.append(empty, detailPanel);
+      } else {
+        const toolbar = document.createElement("div");
+        toolbar.className = "timeline-toolbar";
+        const controls = document.createElement("div");
+        controls.className = "timeline-toolbar-controls";
+        const search = document.createElement("input");
+        search.type = "search";
+        search.className = "timeline-search";
+        search.value = searchQuery;
+        search.placeholder = t("Name, type, place…");
+        search.setAttribute("aria-label", t("Search timeline"));
+        search.oninput = () => {
+          searchQuery = search.value;
+          const cursor = search.selectionStart ?? search.value.length;
+          if (searchTimer !== null) window.clearTimeout(searchTimer);
+          searchTimer = window.setTimeout(() => {
+            searchTimer = null;
+            void render().then(() => {
+              const next = element.querySelector<HTMLInputElement>(".timeline-search");
+              next?.focus();
+              next?.setSelectionRange(cursor, cursor);
+            });
+          }, 160);
+        };
+        const scope = document.createElement("select");
+        scope.className = "timeline-scope";
+        scope.setAttribute("aria-label", t("Chronology scope"));
+        const allDates = document.createElement("option");
+        allDates.value = "";
+        allDates.textContent = t("All dates");
+        scope.append(allDates);
+        for (const year of years) {
+          const option = document.createElement("option");
+          option.value = String(year);
+          option.textContent = String(year);
+          if (year === activeYear) option.selected = true;
+          scope.append(option);
+        }
+        scope.onchange = () => {
+          activeYear = scope.value ? Number(scope.value) : null;
+          selectedEventId = null;
           void render();
         };
-        window.addEventListener("daena:language", refreshLanguage);
-        void render();
-        return () => {
-          window.removeEventListener("daena:language", refreshLanguage);
-          cancelled = true;
-          if (searchTimer !== null) window.clearTimeout(searchTimer);
-          searchTimer = null;
-          resizeObserver?.disconnect();
-          resizeObserver = null;
-          removeOutlineResize?.();
-          removeOutlineResize = null;
-          chart?.destroy();
-          chart = null;
-          element.replaceChildren();
+        const calendar = document.createElement("select");
+        calendar.className = "timeline-calendar";
+        calendar.setAttribute("aria-label", t("Displayed calendar"));
+        for (const optionValue of calendarOptions) {
+          const option = document.createElement("option");
+          option.value = optionValue.id;
+          option.textContent = optionValue.id === "gregorian" ? t("Gregorian") : optionValue.name;
+          option.selected = optionValue.id === selectedCalendarId;
+          calendar.append(option);
+        }
+        calendar.onchange = () => {
+          selectedCalendarId = calendar.value;
+          activeYear = null;
+          selectedEventId = null;
+          void render();
         };
+        const typeFilter = document.createElement("select");
+        typeFilter.className = "timeline-type-filter";
+        const allTypes = document.createElement("option");
+        allTypes.value = "";
+        allTypes.textContent = t("All entity types");
+        typeFilter.append(allTypes);
+        for (const entityType of availableEntityTypes) {
+          const option = document.createElement("option");
+          option.value = entityType;
+          option.textContent = typeLabel(entityType);
+          option.selected = entityType === selectedEntityType;
+          typeFilter.append(option);
+        }
+        typeFilter.onchange = () => {
+          selectedEntityType = typeFilter.value;
+          activeYear = null;
+          selectedEventId = null;
+          void render();
+        };
+        const eraFilter = document.createElement("select");
+        eraFilter.className = "timeline-era-filter";
+        eraFilter.setAttribute("aria-label", "Era");
+        const allEras = document.createElement("option");
+        allEras.value = "";
+        allEras.textContent = t("All history");
+        eraFilter.append(allEras);
+        for (const era of eraOptions) {
+          const option = document.createElement("option");
+          option.value = era.id;
+          option.textContent = era.name;
+          option.selected = era.id === selectedEraId;
+          eraFilter.append(option);
+        }
+        eraFilter.onchange = () => {
+          selectedEraId = eraFilter.value;
+          const era = eraOptions.find((candidate) => candidate.id === selectedEraId);
+          const calendarId = era?.calendarIds[0];
+          if (calendarId && calendarOptions.some((option) => option.id === calendarId)) {
+            selectedCalendarId = calendarId;
+          }
+          activeYear = null;
+          selectedEventId = null;
+          void render();
+        };
+        controls.append(
+          createFilterField(t("Search"), search),
+          createFilterField(t("Era"), eraFilter),
+          createFilterField(t("Calendar"), calendar),
+          createFilterField(t("Entity type"), typeFilter),
+          createFilterField(t("Year"), scope),
+        );
+        const actions = document.createElement("div");
+        actions.className = "timeline-toolbar-actions";
+        const zoomInButton = createToolbarButton("+", t("Zoom in"));
+        const zoomOutButton = createToolbarButton("−", t("Zoom out"));
+        const fitButton = createToolbarButton(t("Fit"), t("Fit timeline to visible items"));
+        const outlineButton = createToolbarButton(outlineCollapsed ? t("Show outline") : t("Hide outline"));
+        outlineButton.onclick = () => {
+          outlineCollapsed = !outlineCollapsed;
+          void render();
+        };
+        actions.append(zoomOutButton, zoomInButton, fitButton, outlineButton);
+        toolbar.append(controls, actions);
+
+        const layerbar = document.createElement("div");
+        layerbar.className = "timeline-layerbar";
+        const chips = document.createElement("div");
+        chips.className = "timeline-layer-chips";
+        chips.append(
+          createLayerChip(t("Events"), layerCounts.events, showTimelineEvents, () => {
+            showTimelineEvents = !showTimelineEvents;
+            activeYear = null;
+            selectedEventId = null;
+            void render();
+          }),
+          createLayerChip(t("Lifelines"), layerCounts.lifelines, showLifelines, () => {
+            showLifelines = !showLifelines;
+            activeYear = null;
+            selectedEventId = null;
+            void render();
+          }),
+          createLayerChip(t("Project dates"), layerCounts.dates, showProjectDates, () => {
+            showProjectDates = !showProjectDates;
+            activeYear = null;
+            selectedEventId = null;
+            void render();
+          }),
+        );
+        layerbar.append(chips, createLegend());
+
+        const workspace = document.createElement("div");
+        workspace.className = "timeline-workspace";
+        if (outlineCollapsed) workspace.style.gridTemplateColumns = "minmax(360px, 1fr) minmax(220px, 270px)";
+        else workspace.style.setProperty("--timeline-outline-width", `${outlineWidth}px`);
+        const outline = document.createElement("aside");
+        outline.className = "timeline-outline";
+        const canvas = document.createElement("div");
+        canvas.className = "timeline-canvas";
+        const detailPanel = document.createElement("div");
+        details = detailPanel;
+        detailPanel.className = "timeline-details timeline-inspector";
+        const hint = document.createElement("small");
+        hint.textContent = t("Select an item to inspect its dates, type, and related context.");
+        detailPanel.append(hint);
+        const selectEvent = (event: TimelineEvent) => {
+          selectedEventId = event.id;
+          for (const card of outline.querySelectorAll<HTMLButtonElement>(".timeline-event-card"))
+            card.classList.toggle("is-selected", card.dataset.eventId === event.id);
+          if (event.entity.type === "daena.timeline:era") {
+            if (selectedEraId !== event.entity.id) {
+              selectedEraId = event.entity.id;
+              const era = eraOptions.find((candidate) => candidate.id === event.entity.id);
+              const calendarId = era?.calendarIds[0];
+              if (calendarId && calendarOptions.some((option) => option.id === calendarId)) {
+                selectedCalendarId = calendarId;
+              }
+              void render();
+              return;
+            }
+            chart?.setSelection([]);
+            chart?.moveTo(event.start, { animation: { duration: 220, easingFunction: "easeInOutQuad" } });
+          } else {
+            chart?.setSelection([event.id]);
+            chart?.focus(event.id, {
+              zoom: false,
+              animation: { duration: 220, easingFunction: "easeInOutQuad" },
+            });
+          }
+          renderSelection(
+            detailPanel,
+            event,
+            source,
+            selectedCalendar,
+            selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption
+              ? t("Gregorian")
+              : selectedCalendarOption.name,
+            typeLabels,
+          );
+        };
+        if (visible.length > 0 || yearFilteredEras.length > 0) {
+          if (yearFilteredEras.length > 0) {
+            const heading = document.createElement("span");
+            heading.className = "timeline-outline-heading";
+            heading.textContent = t("Eras");
+            outline.append(heading);
+            for (const era of yearFilteredEras) {
+              const card = document.createElement("button");
+              card.type = "button";
+              card.className = "timeline-event-card";
+              card.dataset.eventId = era.id;
+              card.classList.toggle("is-selected", era.id === selectedEventId);
+              card.textContent = era.entity.name;
+              card.onclick = () => selectEvent(era);
+              outline.append(card);
+            }
+          }
+          if (visible.length > 0)
+            renderOutline(outline, visible, selectedCalendar, selectedEventId, selectEvent, typeLabels);
+        } else {
+          const empty = document.createElement("p");
+          empty.className = "timeline-empty";
+          empty.textContent = t("No items match the current filters.");
+          outline.append(empty);
+        }
+        if (!outlineCollapsed) {
+          const resizeHandle = document.createElement("div");
+          resizeHandle.className = "timeline-outline-resize";
+          resizeHandle.setAttribute("role", "separator");
+          resizeHandle.setAttribute("aria-label", t("Resize chronological outline"));
+          resizeHandle.tabIndex = 0;
+          resizeHandle.onpointerdown = (event) => {
+            event.preventDefault();
+            const startX = event.clientX;
+            const startWidth = outlineWidth;
+            const onMove = (move: PointerEvent) => {
+              outlineWidth = Math.max(210, Math.min(520, startWidth + move.clientX - startX));
+              workspace.style.setProperty("--timeline-outline-width", `${outlineWidth}px`);
+              chart?.redraw();
+            };
+            const onUp = () => {
+              window.removeEventListener("pointermove", onMove);
+              window.removeEventListener("pointerup", onUp);
+              removeOutlineResize = null;
+            };
+            removeOutlineResize = onUp;
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp, { once: true });
+          };
+          workspace.append(outline, resizeHandle, canvas, detailPanel);
+        } else {
+          workspace.append(canvas, detailPanel);
+        }
+        const selectedEvent = selectedEventId
+          ? (visible.find((event) => event.id === selectedEventId) ??
+            yearFilteredEras.find((era) => era.id === selectedEventId))
+          : undefined;
+        if (selectedEvent)
+          renderSelection(
+            detailPanel,
+            selectedEvent,
+            source,
+            selectedCalendar,
+            selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption
+              ? t("Gregorian")
+              : selectedCalendarOption.name,
+            typeLabels,
+          );
+        shell.append(toolbar, layerbar, workspace);
+        element.append(shell);
+
+        const { Timeline: TimelineCtor } = await import("vis-timeline/standalone");
+        if (cancelled) return;
+
+        const eventsById = new Map([...visible, ...yearFilteredEras].map((event) => [event.id, event] as const));
+        const options: TimelineOptions = {
+          stack: true,
+          stackSubgroups: true,
+          selectable: true,
+          multiselect: false,
+          zoomable: true,
+          moveable: true,
+          showCurrentTime: false,
+          orientation: "top",
+          margin: { item: { horizontal: 8, vertical: 6 }, axis: 12 },
+          tooltip: { followMouse: true },
+          format: {
+            minorLabels: (value, scale) => formatMinorTick(value, selectedCalendar, scale),
+            majorLabels: (value, scale) => formatAxisDate(value, selectedCalendar, scale),
+          },
+        };
+        if (visible.length >= 40) {
+          options.cluster = { titleTemplate: t("{count} events"), showStipes: true, maxItems: 8 };
+        }
+        const groups = timelineGroups(visible);
+        chart = new TimelineCtor(
+          canvas,
+          [
+            ...yearFilteredEras.map((era) => {
+              const item: DataItem = {
+                id: era.id,
+                content: era.entity.name,
+                start: era.start,
+                end: eraEnd(era),
+                type: "background",
+                title: era.entity.name,
+              };
+              return item;
+            }),
+            ...visible.map((event) => toDataItem(event, selectedCalendar)),
+          ],
+          groups,
+          options,
+        );
+        // vis-timeline only pans when fitting a lone point. Reset its
+        // range explicitly so Fit also recovers from a manual zoom.
+        const pointWindow = yearFilteredEras.length === 0 ? singlePointWindow(visible) : null;
+        const fit = (animate: boolean) => {
+          const animation = animate ? { duration: 320, easingFunction: "easeInOutQuad" as const } : false;
+          if (pointWindow) chart?.setWindow(pointWindow.start, pointWindow.end, { animation });
+          else chart?.fit({ animation });
+        };
+        fit(false);
+        if (selectedEventId) chart.setSelection([selectedEventId]);
+
+        zoomInButton.onclick = () => chart?.zoomIn(0.4);
+        zoomOutButton.onclick = () => chart?.zoomOut(0.4);
+        fitButton.onclick = () => fit(true);
+
+        chart.on("select", (properties) => {
+          const selectedId = properties.items[0];
+          const event = selectedId != null ? eventsById.get(String(selectedId)) : undefined;
+          if (!event) {
+            selectedEventId = null;
+            for (const card of outline.querySelectorAll<HTMLButtonElement>(".timeline-event-card"))
+              card.classList.remove("is-selected");
+            detailPanel.replaceChildren(hint);
+            return;
+          }
+          selectEvent(event);
+        });
+        chart.on("click", (properties) => {
+          const clickedId = properties.item != null ? String(properties.item) : "";
+          const clicked = clickedId ? eventsById.get(clickedId) : undefined;
+          if (clicked) {
+            selectEvent(clicked);
+            return;
+          }
+          const time = properties.time instanceof Date ? properties.time : null;
+          const era = time ? eraAtTime(yearFilteredEras, time) : undefined;
+          if (era) {
+            selectEvent(era);
+            return;
+          }
+          if (properties.item != null) return;
+          selectedEventId = null;
+          chart?.setSelection([]);
+          for (const card of outline.querySelectorAll<HTMLButtonElement>(".timeline-event-card"))
+            card.classList.remove("is-selected");
+          detailPanel.replaceChildren(hint);
+        });
+
+        resizeObserver = new ResizeObserver(() => chart?.redraw());
+        resizeObserver.observe(canvas);
+      }
+
+      if (scopedUndated.length > 0) {
+        const note = document.createElement("div");
+        note.className = "timeline-undated";
+        const label = document.createElement("small");
+        label.textContent = scopedEra
+          ? t("Unplaced in this era")
+          : scopedUndated.some((entry) => entry.relativeYear !== undefined)
+            ? t("Unplaced or relative items")
+            : t("Unplaced items");
+        const list = document.createElement("div");
+        list.className = "timeline-undated-list";
+        for (const entry of scopedUndated) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent =
+            entry.relativeYear === undefined
+              ? entry.entity.name
+              : `${entry.entity.name} · ${relativeOffsetLabel(entry.relativeYear)}`;
+          button.onclick = () => {
+            if (details) renderUndatedSelection(details, entry, source);
+          };
+          list.append(button);
+        }
+        note.append(label, list);
+        shell.append(note);
+      }
+      if (!element.contains(shell)) element.append(shell);
+    } catch (cause) {
+      if (cancelled) return;
+      console.error("timeline projection failed", cause);
+      element.replaceChildren();
+      element.className = "timeline-projection";
+      const shell = document.createElement("div");
+      shell.className = "timeline-shell";
+      shell.append(style);
+      showError(shell, cause);
+      element.append(shell);
+    }
+  };
+  const refreshLanguage = () => {
+    sourceSnapshot = null;
+    void render();
+  };
+  window.addEventListener("daena:language", refreshLanguage);
+  void render();
+  return () => {
+    window.removeEventListener("daena:language", refreshLanguage);
+    cancelled = true;
+    if (searchTimer !== null) window.clearTimeout(searchTimer);
+    searchTimer = null;
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    removeOutlineResize?.();
+    removeOutlineResize = null;
+    chart?.destroy();
+    chart = null;
+    element.replaceChildren();
+  };
 }

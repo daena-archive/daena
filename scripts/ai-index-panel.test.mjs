@@ -51,22 +51,46 @@ for (const state of ["indexing", "failed", "partially_stale"]) {
     target,
     props: {
       enabled: true,
-      provider: { id: "provider", model: "chat", endpoint: "https://example.org/v1", embeddingModel: "embed", capabilities: ["text.embed"] },
+      provider: {
+        id: "provider",
+        model: "chat",
+        endpoint: "https://example.org/v1",
+        embeddingModel: "embed",
+        capabilities: ["text.embed"],
+      },
       imageProvider: { enabled: false, endpoint: "", model: "" },
-      aiModels: [], aiModelsMessage: "", aiModelsBusy: false, aiStatus: null, templates: [],
-      aiSettings: { connections: [], savedBindings: {}, projectBindings: {} }, actions: {}, remoteConsent: state !== "partially_stale",
-      aiIndexBusy: false, aiIndexMessage: "",
-      aiIndexStatus: { state, message: state === "indexing" ? "Updating 2 sources · batch 3 of 5" : "Harbour (document)" },
+      aiModels: [],
+      aiModelsMessage: "",
+      aiModelsBusy: false,
+      aiStatus: null,
+      templates: [],
+      aiSettings: { connections: [], savedBindings: {}, projectBindings: {} },
+      actions: {},
+      remoteConsent: state !== "partially_stale",
+      aiIndexBusy: false,
+      aiIndexMessage: "",
+      aiIndexStatus: {
+        state,
+        message: state === "indexing" ? "Updating 2 sources · batch 3 of 5" : "Harbour (document)",
+      },
       onProviderChange: (...args) => changes.push(args),
       onRemoteConsent: (allowed) => consentChanges.push(allowed),
-      onAiIndexCancel: () => { cancelled = true; },
-      onAiIndexRebuild: () => { retried = true; },
-      onAiIndexRefresh: () => { refreshes++; },
+      onAiIndexCancel: () => {
+        cancelled = true;
+      },
+      onAiIndexRebuild: () => {
+        retried = true;
+      },
+      onAiIndexRefresh: () => {
+        refreshes++;
+      },
     },
   });
   await tick();
   const button = (text) => [...target.querySelectorAll("button")].find((el) => el.textContent.trim() === text);
-  const toggle = [...target.querySelectorAll("label")].find((el) => el.textContent.includes("Update automatically")).querySelector("input");
+  const toggle = [...target.querySelectorAll("label")]
+    .find((el) => el.textContent.includes("Update automatically"))
+    .querySelector("input");
   assert.equal(toggle.disabled, state === "partially_stale");
   const allowed = state !== "partially_stale";
   assert.equal(button(allowed ? "Allow remote provider" : "Revoke"), undefined);
@@ -87,7 +111,7 @@ for (const state of ["indexing", "failed", "partially_stale"]) {
     assert.deepEqual(changes, [["automaticIndex", true]]);
   } else {
     assert.match(target.textContent, /Harbour \(document\)/);
-    assert.equal(button("Build semantic index").disabled, false);
+    assert.equal(button("Build semantic index").disabled, !allowed);
   }
   await unmount(panel);
   target.remove();
@@ -120,22 +144,36 @@ window.__TAURI_INTERNALS__ = {
 let selected;
 let saved;
 const actions = {
-  saveConnection: async (value) => { saved = value; },
-  selectConnection: async (value) => { selected = value; },
+  saveConnection: async (value) => {
+    saved = value;
+  },
+  selectConnection: async (value) => {
+    selected = value;
+  },
   keyChanged() {},
 };
 const target = document.createElement("div");
 document.body.appendChild(target);
-const settle = async () => { await new Promise((resolve) => setTimeout(resolve, 0)); await tick(); };
+const settle = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await tick();
+};
 const click = async (parent, label) => {
   const button = [...parent.querySelectorAll("button")].find((el) => el.textContent.trim() === label);
   assert.ok(button && !button.disabled, label);
   button.click();
   await settle();
 };
-const settings = mount(Settings, { target, props: {
-  aiSettings, actions, recentProjects: [], defaultSwatch: {}, version: "test",
-} });
+const settings = mount(Settings, {
+  target,
+  props: {
+    aiSettings,
+    actions,
+    recentProjects: [],
+    defaultSwatch: {},
+    version: "test",
+  },
+});
 await click(target, "AI providers");
 assert.equal(calls.length, 2);
 assert.equal(target.querySelector('input[type="password"]'), null);
@@ -175,7 +213,12 @@ await choose("anthropic");
 assert.equal(address.readOnly, true);
 assert.equal(address.value, "https://api.anthropic.com/v1");
 await click(target, "Save provider");
-assert.deepEqual(saved, { id: "anthropic", name: "Anthropic", adapter: "anthropic-compatible", endpoint: address.value });
+assert.deepEqual(saved, {
+  id: "anthropic",
+  name: "Anthropic",
+  adapter: "anthropic-compatible",
+  endpoint: address.value,
+});
 await choose("anthropic-compatible");
 assert.equal(address.readOnly, false);
 assert.equal(address.value, "");
@@ -183,17 +226,73 @@ address.value = "https://gateway.example.org/proxy/v1";
 address.dispatchEvent(new window.Event("input", { bubbles: true }));
 await settle();
 await click(target, "Save provider");
-const gateway = { id: "anthropic-compatible", name: "Anthropic-compatible", adapter: "anthropic-compatible", endpoint: address.value };
+const gateway = {
+  id: "anthropic-compatible",
+  name: "Anthropic-compatible",
+  adapter: "anthropic-compatible",
+  endpoint: address.value,
+};
 assert.deepEqual(saved, gateway);
 await choose("openai");
 await click(target, "Save provider");
 assert.deepEqual(saved, openai);
 await unmount(settings);
 
-const panel = mount(Panel, { target, props: {
-  provider: { ...openai, model: "chat", capabilities: [] }, enabled: false,
-  aiSettings, actions, aiModels: [], templates: [], imageProvider: { enabled: false, endpoint: "", model: "" },
-} });
+{
+  const templates = [
+    { id: "harbor", label: "Harbor voice", instruction: "Copper moon", kind: "editor", enabled: true },
+    { id: "ferry", label: "Ferry voice", instruction: "Golden ferry", kind: "editor", enabled: true },
+  ];
+  const savedTemplates = [];
+  const settings = mount(Panel, {
+    target,
+    props: {
+      provider: { ...local, model: "chat", capabilities: [] },
+      enabled: true,
+      aiSettings,
+      actions,
+      aiModels: [],
+      templates,
+      imageProvider: { enabled: false, endpoint: "", model: "" },
+      onTemplatesChange: (next) => savedTemplates.push(next),
+    },
+  });
+  await settle();
+  const button = (text) => [...target.querySelectorAll("button")].find((el) => el.textContent.trim() === text);
+  assert.equal(button("Build semantic index").disabled, true);
+  assert.match(target.textContent, /Enable Embeddings/);
+  const input = async (selector, value) => {
+    const element = target.querySelector(selector);
+    element.value = value;
+    for (const event of ["input", "change"]) element.dispatchEvent(new window.Event(event, { bubbles: true }));
+    await settle();
+  };
+  await input(".template-editor input", "  ");
+  assert.match(target.textContent, /Enter a name/);
+  assert.equal(target.querySelector(".template-editor input").value, "Harbor voice");
+  await input(".template-editor input", " ferry VOICE ");
+  assert.match(target.textContent, /already in use/);
+  await input(".add-custom input", "Harbor voice");
+  await input(".add-custom textarea", "Another instruction");
+  assert.equal(button("Add template").disabled, true);
+  assert.equal(savedTemplates.length, 0);
+  await input(".template-editor input", " Pier voice ");
+  assert.deepEqual(savedTemplates, [[{ ...templates[0], label: "Pier voice" }, templates[1]]]);
+  await unmount(settings);
+}
+
+const panel = mount(Panel, {
+  target,
+  props: {
+    provider: { ...openai, model: "chat", capabilities: [] },
+    enabled: false,
+    aiSettings,
+    actions,
+    aiModels: [],
+    templates: [],
+    imageProvider: { enabled: false, endpoint: "", model: "" },
+  },
+});
 await settle();
 await click(target.querySelectorAll("article")[1], "Use in project");
 assert.deepEqual(selected, router);
@@ -201,17 +300,28 @@ assert.match(target.textContent, /Embedding model/);
 await unmount(panel);
 for (const supported of [true, false]) {
   const changes = [];
-  const messages = mount(Panel, { target, props: {
-    provider: { ...gateway, model: "writer", capabilities: ["text.embed"], automaticIndex: true },
-    enabled: true, aiSettings: { ...aiSettings, connections: [gateway] }, actions,
-    aiModels: [], aiStructuredModels: supported ? ["writer"] : [], templates: [],
-    aiStatus: { error: "AuthenticationFailed" }, imageProvider: { enabled: false, endpoint: "", model: "" },
-    onProviderChange: (...args) => changes.push(args),
-  } });
+  const messages = mount(Panel, {
+    target,
+    props: {
+      provider: { ...gateway, model: "writer", capabilities: ["text.embed"], automaticIndex: true },
+      enabled: true,
+      aiSettings: { ...aiSettings, connections: [gateway] },
+      actions,
+      aiModels: [],
+      aiStructuredModels: supported ? ["writer"] : [],
+      templates: [],
+      aiStatus: { error: "AuthenticationFailed" },
+      imageProvider: { enabled: false, endpoint: "", model: "" },
+      onProviderChange: (...args) => changes.push(args),
+    },
+  });
   await settle();
   assert.match(target.textContent, /Keyword retrieval/);
   assert.match(target.textContent, /Authentication failed/);
-  assert.doesNotMatch(target.textContent, /Embedding model|Build semantic index|Update automatically|passages for embedding/);
+  assert.doesNotMatch(
+    target.textContent,
+    /Embedding model|Build semantic index|Update automatically|passages for embedding/,
+  );
   const schema = [...target.querySelectorAll("label")].find((el) => el.textContent.includes("Structured output"));
   assert.equal(schema.querySelector("input").disabled, !supported);
   const model = target.querySelector('input[list="ai-model-options"]');

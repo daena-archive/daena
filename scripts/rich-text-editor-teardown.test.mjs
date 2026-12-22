@@ -2712,6 +2712,117 @@ function mountWritingTab(manuscript, aiRpc) {
   };
 }
 
+await scenario("A pooled Writing tab returns to one pending request and keeps the edited review", async () => {
+  const poll = Promise.withResolvers();
+  const requests = [];
+  const tab = mountWritingTab(
+    { body: "Original.\n", revision: "r1" },
+    {
+      call(method) {
+        requests.push(method);
+        if (method === "ai.request.start") return { requestId: "test" };
+        if (method === "ai.request.poll") return poll.promise;
+        if (method === "ai.request.citations") return [];
+        throw Error(method);
+      },
+    },
+  );
+  const button = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === name);
+  try {
+    await tab.load("initial");
+    tab.send({
+      type: "writing.ai-state",
+      enabled: true,
+      providerName: "Fixture",
+      templates: [
+        { id: "generate", label: "Harbor", instruction: "First" },
+        { id: "custom", label: "Harbor", instruction: "Second", requiresSelection: true },
+      ],
+    });
+    harness.flushSync();
+    tab.target.querySelector(".ai-toolbar-button").click();
+    harness.flushSync();
+    assert.ok(button("Harbor (2)").disabled);
+    button("Harbor (1)").click();
+    harness.flushSync();
+    button("Generate text").click();
+    await wait(15);
+    await tab.load("pending");
+    poll.resolve([{ sequence: 0, phase: "completed", output: "Draft" }]);
+    await wait(25);
+    const field = document.querySelector(".ai-proposal-editor");
+    field.value = "My edits";
+    field.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await tab.load("review");
+    assert.equal(document.querySelector(".ai-proposal-editor").value, "My edits");
+    assert.deepEqual(requests, ["ai.request.start", "ai.request.poll", "ai.request.citations"]);
+  } finally {
+    await tab.destroy();
+  }
+});
+
+for (const [mode, body, proposal, expected] of [
+  ["generate", "Before sound after.", " bell", "Before sound bell after."],
+  ["generate", "A whole book.", " Next.", "A whole book. Next."],
+  ["custom", "Before sound after.", "rain", "Before rain after."],
+  ["generate", "No space period.", "Next.", "No space period.Next."],
+  ["generate", "A period.", " Next.", "A period. Next."],
+  ["rewrite", "Saw [[]](e-7) here.", "Saw [[]](e-7) here.", "Saw Selene here."],
+  ["rewrite", "Saw [[]](e-7) here.", "Met [[]](e-7) here.", "Met Selene here."],
+]) {
+  await scenario("Writing AI " + mode + " preserves " + body + " → " + expected, async () => {
+    const tab = mountWritingTab(
+      { body: body + "\n", revision: "r1" },
+      {
+        call(method) {
+          if (method === "ai.request.start") return { requestId: "test" };
+          if (method === "ai.request.poll") return [{ sequence: 0, phase: "completed", output: proposal }];
+          if (method === "ai.request.citations") return [];
+          throw Error(method);
+        },
+      },
+    );
+    const button = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === name);
+    try {
+      await tab.load("ai");
+      tab.send({
+        type: "writing.ai-state",
+        enabled: true,
+        providerName: "Fixture",
+        templates: [{ id: mode, label: "Run test", instruction: "Propose", requiresSelection: mode === "rewrite" }],
+      });
+      const reference = (name) => tab.send({ type: "writing.reference", token: "ai", id: "e-7", name, deleted: false });
+      reference("Selene");
+      harness.flushSync();
+      await wait(15);
+      const editor = tab.editor();
+      if (body.includes("sound")) editor.commands.setTextSelection({ from: 8, to: 13 });
+      else if (body.includes("period")) editor.commands.focus("end");
+      else editor.commands.selectAll();
+      if (body.includes("period")) editor.commands.setTextSelection(body.length + 1);
+      harness.flushSync();
+      tab.target.querySelector(".ai-toolbar-button").click();
+      harness.flushSync();
+      button("Run test").click();
+      harness.flushSync();
+      button(mode === "generate" ? "Generate text" : "Generate rewrite").click();
+      for (let i = 0; i < 50 && !button("Accept proposal"); i++) await wait(10);
+      button("Accept proposal").click();
+      await wait(30);
+      assert.equal(editor.getText(), expected);
+      if (mode !== "rewrite") assert.equal(harness.markdownFromEditorHtml(harness.editorHtml(editor)).trim(), expected);
+      if (mode === "rewrite") {
+        assert.equal(harness.markdownFromEditorHtml(harness.editorHtml(editor)).trim(), proposal);
+        reference("Renamed");
+        await wait(10);
+        assert.equal(editor.getText(), expected.replace("Selene", "Renamed"));
+      }
+    } finally {
+      await tab.destroy();
+    }
+  });
+}
+
 for (const outcome of [
   "rewrite",
   "generate",

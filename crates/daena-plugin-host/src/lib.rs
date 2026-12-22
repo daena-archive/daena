@@ -3564,7 +3564,7 @@ fn validate_schema_resource(
             .ok_or_else(|| {
                 rpc_error(
                     "schema.undeclared",
-                    &format!("field is not declared: {namespace}.{key}"),
+                    format!("field is not declared: {namespace}.{key}"),
                     false,
                 )
             })?;

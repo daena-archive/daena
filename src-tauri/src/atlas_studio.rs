@@ -64,10 +64,19 @@ struct TilePermit {
 }
 
 impl TileGate {
+    fn wake_expired(&self) {
+        // Pair the notification with the waiter's check under this
+        // mutex so closing a session cannot race the start of a wait.
+        if let Ok(_active) = self.active.lock() {
+            self.changed.notify_all();
+        }
+    }
+
     fn acquire(
         self: &Arc<Self>,
         prefetch: bool,
         max_active: u32,
+        cancel: &CancelFlag,
     ) -> Result<TilePermit, AtlasError> {
         let mut active = self.active.lock().map_err(|_| {
             AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio tile gate poisoned")
@@ -81,6 +90,12 @@ impl TileGate {
             }
         } else {
             while *active >= max_active {
+                if cancel.is_cancelled() {
+                    return Err(AtlasError::new(
+                        CODE_STUDIO_EXPIRED,
+                        "atlas studio session expired",
+                    ));
+                }
                 active = self.changed.wait(active).map_err(|_| {
                     AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio tile gate poisoned")
                 })?;
@@ -316,8 +331,14 @@ pub struct AtlasStudioManager {
 }
 
 impl AtlasStudioManager {
+    fn wake_expired_tiles(&self) {
+        self.tile_gate.wake_expired();
+        self.vector_gate.wake_expired();
+    }
+
     fn reap(&mut self) {
         let now = Instant::now();
+        let count = self.sessions.len();
         self.sessions.retain(|_, session| {
             if session.cancel.is_cancelled() || session.last_used + SESSION_IDLE <= now {
                 session.cancel.cancel();
@@ -326,6 +347,9 @@ impl AtlasStudioManager {
                 true
             }
         });
+        if self.sessions.len() != count {
+            self.wake_expired_tiles();
+        }
         self.prepared_scenes
             .retain(|_, cached| cached.last_used + SESSION_IDLE > now);
         self.structures
@@ -335,13 +359,7 @@ impl AtlasStudioManager {
     }
 
     pub fn cancel_all(&mut self) {
-        for session in self.sessions.values() {
-            session.cancel.cancel();
-        }
-        self.sessions.clear();
-        self.prepared_scenes.clear();
-        self.structures.clear();
-        self.terrains.clear();
+        self.forget_sessions(true);
     }
 
     fn clear_visible_tiles(&mut self) -> u32 {
@@ -358,6 +376,7 @@ impl AtlasStudioManager {
         for session in self.sessions.values() {
             session.cancel.cancel();
         }
+        self.wake_expired_tiles();
         self.sessions.clear();
         self.prepared_scenes.clear();
         self.terrains.clear();
@@ -376,9 +395,7 @@ impl AtlasStudioManager {
             .map(|(token, _)| token.clone())
             .collect::<Vec<_>>();
         for token in doomed {
-            if let Some(session) = self.sessions.remove(&token) {
-                session.cancel.cancel();
-            }
+            self.close(&token);
         }
     }
 
@@ -394,9 +411,7 @@ impl AtlasStudioManager {
             let Some(token) = oldest else {
                 break;
             };
-            if let Some(session) = self.sessions.remove(&token) {
-                session.cancel.cancel();
-            }
+            self.close(&token);
         }
         if self.sessions.len() >= MAX_SESSIONS {
             return Err(format!(
@@ -411,6 +426,7 @@ impl AtlasStudioManager {
     fn close(&mut self, token: &str) {
         if let Some(session) = self.sessions.remove(token) {
             session.cancel.cancel();
+            self.wake_expired_tiles();
         }
     }
 
@@ -465,6 +481,29 @@ impl AtlasStudioManager {
         let cached = self.terrains.get_mut(key)?;
         cached.last_used = Instant::now();
         Some((cached.terrain.clone(), cached.vectors.clone()))
+    }
+
+    // A third detailed epoch cannot coexist with two detailed panes and
+    // the solver's scratch. Only retire the pane that this open replaces.
+    fn reserve_detailed_terrain(&mut self, key: &TerrainKey) {
+        self.reap();
+        let other_detailed = self.sessions.values().any(|session| {
+            (session.project_id != key.project_id || session.map_entity_id != key.map_entity_id)
+                && matches!(&session.body, SessionBody::Terrain { terrain, .. }
+                    if terrain.surface().resolution() > 512)
+        });
+        if other_detailed {
+            self.cancel_map(&key.project_id, &key.map_entity_id);
+        }
+        // Keep the warm entry for each live view. A closed map or an
+        // earlier epoch can also be retained by the tools' separate LRU.
+        self.terrains.retain(|_, cached| {
+            cached.terrain.surface().resolution() <= 512
+                || self.sessions.values().any(|s| {
+                    matches!(&s.body, SessionBody::Terrain { vectors, .. }
+                        if Arc::ptr_eq(vectors, &cached.vectors))
+                })
+        });
     }
 
     fn remember_terrain(
@@ -1017,7 +1056,8 @@ fn serve_studio_tile(
         .flatten()
         .map(|info| info.root)
         .unwrap_or_default();
-    {
+    let vector = parsed.layer.is_some();
+    let (tile_gate, cancel) = {
         let mut manager = studio
             .lock()
             .map_err(|_| AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio lock poisoned"))?;
@@ -1037,8 +1077,13 @@ fn serve_studio_tile(
                 content_type: tile_content_type(parsed.layer),
             });
         }
-    }
-    let vector = parsed.layer.is_some();
+        let gate = if vector {
+            &manager.vector_gate
+        } else {
+            &manager.tile_gate
+        };
+        (gate.clone(), manager.sessions[&parsed.token].cancel.clone())
+    };
     let (counter, max_waiting, max_prefetch_waiting, max_active) = if vector {
         (
             &WAITING_VECTOR_TILES,
@@ -1075,17 +1120,7 @@ fn serve_studio_tile(
             "atlas studio tile queue is full",
         ));
     }
-    let tile_gate = {
-        let manager = studio
-            .lock()
-            .map_err(|_| AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio lock poisoned"))?;
-        if vector {
-            manager.vector_gate.clone()
-        } else {
-            manager.tile_gate.clone()
-        }
-    };
-    let permit = tile_gate.acquire(parsed.prefetch, max_active);
+    let permit = tile_gate.acquire(parsed.prefetch, max_active, &cancel);
     drop(waiting_guard);
     let _permit = permit?;
     let job = {
@@ -1255,6 +1290,51 @@ struct SessionProgress {
     map_entity_id: String,
 }
 
+fn prepare_studio_terrain(
+    studio: &Mutex<AtlasStudioManager>,
+    key: TerrainKey,
+    bytes: Vec<u8>,
+    generation: &serde_json::Value,
+    offset_years: i64,
+) -> Result<(Arc<AtlasTerrain>, Arc<TerrainVectors>), String> {
+    let validated = daena_core::maps::physical::validate_source(&bytes, generation)
+        .map_err(|error| error.to_string())?;
+    drop(bytes);
+    if validated.identity != key.physical_identity {
+        return Err("physical identity changed while opening atlas studio".to_string());
+    }
+    // Serialize cold detailed solves without blocking tiles or warm
+    // season changes on the Studio mutex.
+    static DETAILED_BUILD: Mutex<()> = Mutex::new(());
+    let unavailable = || "atlas studio state is unavailable".to_string();
+    let _build = if validated.source.settings_snapshot().resolution > 512 {
+        let build = DETAILED_BUILD.lock().map_err(|_| unavailable())?;
+        let mut manager = studio.lock().map_err(|_| unavailable())?;
+        if let Some(hit) = manager.terrain(&key) {
+            return Ok(hit);
+        }
+        manager.reserve_detailed_terrain(&key);
+        Some(build)
+    } else {
+        None
+    };
+    let surface = super::tool_surface_for_source(
+        &validated.identity,
+        &validated.source,
+        generation,
+        offset_years,
+    )?;
+    drop(validated);
+    let terrain = Arc::new(AtlasTerrain::new(surface, key.physical_identity.as_bytes()));
+    let vectors = Arc::new(TerrainVectors::new(&terrain));
+    studio.lock().map_err(|_| unavailable())?.remember_terrain(
+        key,
+        terrain.clone(),
+        vectors.clone(),
+    );
+    Ok((terrain, vectors))
+}
+
 impl AtlasProgress for SessionProgress {
     fn report(&mut self, phase: AtlasPhase, completed: u32, total: u32) -> Result<(), AtlasError> {
         let _ = self.app.emit(
@@ -1351,32 +1431,20 @@ pub async fn project_atlas_studio_open(
         } else {
             emit_terrain_progress(&app, &token, &capture.session.map_entity_id, 0, 1);
             let source_bytes = std::mem::take(&mut capture.snapshot.source_bytes);
-            let expected_identity = capture.snapshot.identity.clone();
+            let manager = studio.inner().clone();
             let offset_years = capture.session.offset_years;
             let built = tauri::async_runtime::spawn_blocking(move || {
-                let validated =
-                    daena_core::maps::physical::validate_source(&source_bytes, &generation)
-                        .map_err(|error| error.to_string())?;
-                if validated.identity != expected_identity {
-                    return Err("physical identity changed while opening atlas studio".to_string());
-                }
-                let surface = super::tool_surface_for_source(
-                    &validated.identity,
-                    &validated.source,
+                prepare_studio_terrain(
+                    &manager,
+                    terrain_key,
+                    source_bytes,
                     &generation,
                     offset_years,
-                )?;
-                let terrain = Arc::new(AtlasTerrain::new(surface, validated.identity.as_bytes()));
-                let vectors = Arc::new(TerrainVectors::new(&terrain));
-                Ok((terrain, vectors))
+                )
             })
             .await
             .map_err(|error| format!("{CODE_STUDIO_TILE_FAILED}: {error}"))??;
             emit_terrain_progress(&app, &token, &capture.session.map_entity_id, 1, 1);
-            let mut studio = studio
-                .lock()
-                .map_err(|_| "atlas studio state is unavailable".to_string())?;
-            studio.remember_terrain(terrain_key, built.0.clone(), built.1.clone());
             built
         };
         // Keep the cached epoch independent of the immutable session month.
@@ -1844,6 +1912,9 @@ pub(crate) fn studio_zoom_allowed(kind: &str, z: u32) -> bool {
 }
 
 #[cfg(test)]
+mod circulation;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1934,11 +2005,16 @@ mod tests {
     #[test]
     fn tile_gate_parallelizes_visible_tiles_and_defers_prefetch() {
         let gate = Arc::new(TileGate::default());
-        let first = gate.acquire(false, MAX_CONCURRENT_TILE_RENDERS).unwrap();
-        let second = gate.acquire(false, MAX_CONCURRENT_TILE_RENDERS).unwrap();
+        let cancel = CancelFlag::default();
+        let first = gate
+            .acquire(false, MAX_CONCURRENT_TILE_RENDERS, &cancel)
+            .unwrap();
+        let second = gate
+            .acquire(false, MAX_CONCURRENT_TILE_RENDERS, &cancel)
+            .unwrap();
         assert_eq!(*gate.active.lock().unwrap(), 2);
         assert_eq!(
-            gate.acquire(true, MAX_CONCURRENT_TILE_RENDERS)
+            gate.acquire(true, MAX_CONCURRENT_TILE_RENDERS, &cancel)
                 .err()
                 .unwrap()
                 .code,
@@ -1946,9 +2022,11 @@ mod tests {
         );
         drop(first);
         drop(second);
-        let prefetch = gate.acquire(true, MAX_CONCURRENT_TILE_RENDERS).unwrap();
+        let prefetch = gate
+            .acquire(true, MAX_CONCURRENT_TILE_RENDERS, &cancel)
+            .unwrap();
         assert_eq!(
-            gate.acquire(true, MAX_CONCURRENT_TILE_RENDERS)
+            gate.acquire(true, MAX_CONCURRENT_TILE_RENDERS, &cancel)
                 .err()
                 .unwrap()
                 .code,

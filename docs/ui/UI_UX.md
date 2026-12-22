@@ -411,6 +411,8 @@ uses the displayed calendar for the outline and selection details. The
 item count follows the year and search filters. Selecting a point keeps
 the current zoom. With just one point and no visible era, **Fit** centers
 a week on a date-only event or six hours on an explicitly timed event.
+Minor ticks show the month and day or the time so neighboring ticks remain
+distinct in narrow groups. Major labels retain the date context.
 
 ### Writing Studio
 

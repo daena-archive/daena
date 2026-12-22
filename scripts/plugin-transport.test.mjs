@@ -195,7 +195,12 @@ await assert.rejects(mismatch.listEntities(), /plugin bootstrap response is inva
     rpcCalls.push({ method, payload });
     const reply = (result) => response(200, { rpcVersion: 1, requestId, ok: true, result });
     if (method === "text.transfer.begin") {
-      return reply({ transferId: "tx-1", url: "/__asset/tx-1/0?sessionId=session-text", maxChunkBytes: 4, expiresInMs: 60000 });
+      return reply({
+        transferId: "tx-1",
+        url: "/__asset/tx-1/0?sessionId=session-text",
+        maxChunkBytes: 4,
+        expiresInMs: 60000,
+      });
     }
     if (method === "text.transfer.commit") {
       if (commitFails) {
@@ -275,7 +280,10 @@ await assert.rejects(mismatch.listEntities(), /plugin bootstrap response is inva
   // Empty and oversized text never reach the host.
   rpcCalls.length = 0;
   await assert.rejects(transferText(client, "", putFetch), /needs text/);
-  await assert.rejects(transferText(client, "a".repeat(MAX_TEXT_TRANSFER_BYTES + 1), putFetch), /exceeds SDK transfer limit/);
+  await assert.rejects(
+    transferText(client, "a".repeat(MAX_TEXT_TRANSFER_BYTES + 1), putFetch),
+    /exceeds SDK transfer limit/,
+  );
   assert.deepEqual(rpcCalls, []);
   assert.equal(MAX_TEXT_TRANSFER_BYTES, 32 * 1024 * 1024);
 }

@@ -184,7 +184,7 @@ import { focusTabControl, watchTabStripLayout } from "$lib/shell/tab-strip-focus
 import {
   breadcrumbViewLabel,
   houseTreeTabPresentation,
-  inactiveTabTooltip,
+  inactiveTabLabels,
   shellBreadcrumbs,
   tabTitleFromBreadcrumbs,
 } from "$lib/shell/breadcrumbs";
@@ -850,7 +850,7 @@ $effect(() => {
       return; // The native dialog owns Escape, including its busy state.
     } else if (loc.aiRewriteOpen) {
       event.preventDefault();
-      loc.closeAiRewrite();
+      loc.dismissAiRewrite();
     } else if (loc.metadataDialog) {
       event.preventDefault();
       loc.metadataDialog = null;
@@ -2219,7 +2219,7 @@ function inactiveTabPresentation(tab: ShellTab) {
     location.kind === "workspace" && (location.section === "writing" || location.section === "timeline")
       ? collectionLabels[location.section].get(location.view)
       : undefined;
-  return { title, tooltip: inactiveTabTooltip(tab, title, label), icon: tab.icon };
+  return { ...inactiveTabLabels(tab, title, label), icon: tab.icon };
 }
 
 function createLabel(loc: LocationStore = focusedLocation()) {
@@ -2665,7 +2665,11 @@ function showAiIndexMessage(message: string) {
 function capturesProvider(root: string) {
   const { id, endpoint } = aiProvider;
   const generation = providerGeneration;
-  return () => generation === providerGeneration && projectInfo?.root === root && aiProvider.id === id && aiProvider.endpoint === endpoint;
+  return () =>
+    generation === providerGeneration &&
+    projectInfo?.root === root &&
+    aiProvider.id === id &&
+    aiProvider.endpoint === endpoint;
 }
 async function setProjectAiEnabled(enabled: boolean) {
   if (!projectInfo) return;
@@ -2721,9 +2725,16 @@ async function connectAiProvider() {
     aiStatus = result.status;
     aiModels = result.models;
     aiStructuredModels = result.structuredModels;
-    if (aiProvider.adapter === "anthropic-compatible" && !result.status.error &&
-        aiProvider.capabilities.includes("text.generate.structured") && !aiStructuredModels.includes(model.trim())) {
-      updateAiSetting("capabilities", aiProvider.capabilities.filter((c) => c !== "text.generate.structured"));
+    if (
+      aiProvider.adapter === "anthropic-compatible" &&
+      !result.status.error &&
+      aiProvider.capabilities.includes("text.generate.structured") &&
+      !aiStructuredModels.includes(model.trim())
+    ) {
+      updateAiSetting(
+        "capabilities",
+        aiProvider.capabilities.filter((c) => c !== "text.generate.structured"),
+      );
     }
     if (aiModels.length === 0) {
       aiModelsMessage = result.status.error ?? $ui("No models were returned.");

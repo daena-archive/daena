@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { hasRemoteConsent, remoteTarget } from "../src/lib/ai/remote.ts";
+import { hasRemoteConsent, remoteTarget, providerError } from "../src/lib/ai/remote.ts";
+
+import { promptDisplayName } from "../src/lib/ai/promptTemplates.ts";
+const legacy = [
+  { id: "a", label: "Harbor" },
+  { id: "b", label: "Harbor" },
+];
+assert.deepEqual(
+  legacy.map((item) => promptDisplayName(legacy, item)),
+  ["Harbor (1)", "Harbor (2)"],
+);
+assert.match(providerError("ai.request.start: RemoteContextDenied"), /Allow remote provider/);
+assert.match(providerError("AuthenticationFailed"), /Check the key/);
 
 const remote = { id: " custom ", endpoint: " https://example.org/v1/ " };
 const grants = [{ projectId: "p", provider: "custom", endpoint: "https://example.org/v1" }];

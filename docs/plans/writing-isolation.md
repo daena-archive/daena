@@ -53,7 +53,8 @@ token, `editable` and `placeholder`); any other load replaces it, except that te
 the shell has not received is never discarded (the editor stays and the failure is
 reported as a save error). `writing.saved` updates the revision the editor shows
 when nothing is unsent. No message was added for hiding: the leave flush has
-already run and the host cancels the hidden instance's AI requests. The webview reads
+already run. A pooled Writing instance keeps [active AI requests](../ai/AI_INTEGRATION.md#94-streaming-transport)
+until completion, cancellation or teardown. The webview reads
 document text itself with `document.list`. The host does not cap broker
 responses, but the SDK client does (256 KiB by default), so Writing raises its
 client's limit to 96 MiB (`WRITING_RPC_MAX_RESPONSE_BYTES`); only the

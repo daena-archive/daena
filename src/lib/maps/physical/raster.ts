@@ -1,3 +1,4 @@
+import { traceWind } from "./wind-lines.ts";
 import { PHYSICAL_RASTER_OVERSAMPLE, physicalGridRowForRasterRow } from "../native-vector/coordinates.ts";
 
 export type ClimateOverlayMode =
@@ -75,7 +76,7 @@ function isWindOverlay(mode: ClimateOverlayMode): boolean {
   return mode === "wind" || mode === "wind-nh-summer" || mode === "wind-nh-winter";
 }
 
-function windArrowMode(options: PhysicalRasterPaintOptions, overlay: ClimateOverlayMode): ClimateOverlayMode | null {
+function windLineMode(options: PhysicalRasterPaintOptions, overlay: ClimateOverlayMode): ClimateOverlayMode | null {
   if (isWindOverlay(overlay)) return overlay;
   if (options.windsVisible) return "wind";
   return null;
@@ -281,7 +282,7 @@ export function paintPhysicalSurface(
   const lakesVisible = options.lakesVisible ?? true;
   const climateOverlay = options.climateOverlay ?? "off";
   const fillWind = isWindOverlay(climateOverlay) ? climateOverlay : null;
-  const arrowWind = windArrowMode(options, climateOverlay);
+  const lineWind = windLineMode(options, climateOverlay);
   const canvas = document.createElement("canvas");
   canvas.width = products.width;
   canvas.height = products.height * PHYSICAL_RASTER_OVERSAMPLE;
@@ -412,8 +413,8 @@ export function paintPhysicalSurface(
     }
   }
   context.putImageData(pixels, 0, 0);
-  if (arrowWind) {
-    paintWindArrows(context, products, options, arrowWind);
+  if (lineWind) {
+    paintWindLines(context, products, options, lineWind);
   }
   if (options.volcanicSourcesVisible) {
     paintVolcanicSources(context, products, options);
@@ -429,11 +430,11 @@ function sampleWind(
   column: number,
   row: number,
 ): [number, number] {
-  const x = Math.max(0, Math.min(width - 1, column));
+  const x = ((column % width) + width) % width;
   const y = Math.max(0, Math.min(height - 1, row));
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
-  const x1 = Math.min(width - 1, x0 + 1);
+  const x1 = (x0 + 1) % width;
   const y1 = Math.min(height - 1, y0 + 1);
   const tx = x - x0;
   const ty = y - y0;
@@ -444,45 +445,30 @@ function sampleWind(
   return [lerp(lerp(a[0], b[0], tx), lerp(c[0], d[0], tx), ty), lerp(lerp(a[1], b[1], tx), lerp(c[1], d[1], tx), ty)];
 }
 
-function paintWindArrows(
+function paintWindLines(
   context: CanvasRenderingContext2D,
   products: PhysicalRasterProducts,
   options: PhysicalRasterPaintOptions,
   overlay: ClimateOverlayMode,
 ) {
-  const stepX = Math.max(2, Math.floor(products.width / 24));
-  const stepY = Math.max(2, Math.floor(products.height / 12));
-  const oversample = PHYSICAL_RASTER_OVERSAMPLE;
-  context.lineWidth = 1.4;
+  const { width, height } = products;
+  // Pixel centres are half a cell in from the edge, with physical rows
+  // starting in the south and canvas rows starting in the north.
+  const sample = (x: number, y: number) => sampleWind(options, overlay, width, height, x - 0.5, height - y - 0.5);
   context.lineCap = "round";
-  for (let row = Math.floor(stepY / 2); row < products.height; row += stepY) {
-    for (let column = Math.floor(stepX / 2); column < products.width; column += stepX) {
-      const jitter = ((column * 1103515245 + row * 12345) >>> 0) % 7;
-      const sampleCol = column + (jitter - 3) * 0.22;
-      const sampleRow = row + (((jitter * 3) % 7) - 3) * 0.22;
-      const [east, north] = sampleWind(options, overlay, products.width, products.height, sampleCol, sampleRow);
-      const speed = Math.hypot(east, north);
-      if (speed < 80) continue;
-      const [red, green, blue] = windTint(east, north);
-      const alpha = 0.58 + Math.min(0.37, speed / 2_400);
-      context.strokeStyle = `rgba(${Math.round(red)},${Math.round(green)},${Math.round(blue)},${alpha})`;
-      const length = 2.8 + Math.min(5.6, speed / 380);
-      const angle = Math.atan2(-north, east);
-      const x = sampleCol + 0.5;
-      // Wind samples use the south-origin grid, just like the raster fill.
-      const y = (products.height - sampleRow - 0.5) * oversample;
-      const dx = Math.cos(angle) * length;
-      const dy = Math.sin(angle) * length;
-      context.beginPath();
-      context.moveTo(x - dx, y - dy);
-      context.lineTo(x + dx, y + dy);
-      context.moveTo(x + dx, y + dy);
-      context.lineTo(x + dx - Math.cos(angle - 0.45) * 2.1, y + dy - Math.sin(angle - 0.45) * 2.1);
-      context.moveTo(x + dx, y + dy);
-      context.lineTo(x + dx - Math.cos(angle + 0.45) * 2.1, y + dy - Math.sin(angle + 0.45) * 2.1);
-      context.stroke();
+  context.lineJoin = "round";
+  traceWind(width, height, sample, (points, tenths) => {
+    const [x, y] = points[Math.floor(points.length / 2)];
+    const [red, green, blue] = windTint(...sample(x, y));
+    context.strokeStyle = `rgba(${Math.round(red)},${Math.round(green)},${Math.round(blue)},0.88)`;
+    context.lineWidth = tenths / 10;
+    context.beginPath();
+    context.moveTo(points[0][0], points[0][1] * PHYSICAL_RASTER_OVERSAMPLE);
+    for (let i = 1; i < points.length; i++) {
+      context.lineTo(points[i][0], points[i][1] * PHYSICAL_RASTER_OVERSAMPLE);
     }
-  }
+    context.stroke();
+  });
 }
 
 function paintVolcanicSources(

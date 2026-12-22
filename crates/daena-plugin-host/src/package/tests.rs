@@ -820,7 +820,7 @@ fn signed_local_package_survives_unrelated_pins_but_never_matches_a_catalog_down
     let state = dir.path().join("state.json");
     catalog.persist(&state).unwrap();
     let mut trust = pinned_policy(&signing_key(9), "other").trust;
-    trust.store(&root.join(TRUST_SNAPSHOT_FILE)).unwrap();
+    trust.store(root.join(TRUST_SNAPSHOT_FILE)).unwrap();
     let after = VerificationPolicy::from_install_root(&root, false).unwrap();
     let verified = verify_archive_bytes(&bytes, limits, &after).unwrap();
     assert_eq!(review_package(&verified, &after.trust), review);

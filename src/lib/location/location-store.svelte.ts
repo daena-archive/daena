@@ -28,6 +28,7 @@ import type {
   project,
 } from "$lib/project/client";
 import { aiActionRequest, instructionFor, type PromptTemplate } from "$lib/ai/promptTemplates";
+import { providerError } from "$lib/ai/remote";
 import { validateAiProposal } from "$lib/ai/proposal";
 import { reduceTextGenerationEvent } from "$lib/ai/stream";
 import { aiJsonValueSchema, coerceAiFieldValue } from "$lib/fields/values";
@@ -657,6 +658,9 @@ export class LocationStore {
   aiInstruction = $state("Rewrite this to be more vivid while preserving the meaning.");
   aiStreamText = $state("");
   aiPreviewOutput = $state("");
+  private aiGeneratedOutput = "";
+  aiReviewError = $state("");
+  aiFieldError = $state("");
   aiReviewing = $state(false);
   aiProgressMessage = $state("Preparing model…");
   aiSourceSelection = $state("");
@@ -669,6 +673,7 @@ export class LocationStore {
   aiUnlisten: (() => void) | null = null;
   aiStartCancelled = $state(false);
   aiSourceEntityId = $state<string | null>(null);
+  private aiRunUsage: typeof this.aiUsage = null;
   aiUsage = $state<{ inputTokens: number; outputTokens: number; totalTokens: number } | null>(null);
   aiFieldFillBusy = $state(false);
   aiFieldFillOpen = $state(false);
@@ -4158,6 +4163,7 @@ export class LocationStore {
     this.aiFieldFillEntityId = null;
     this.aiFieldFillLastSequence = -1;
     this.aiFieldEvidence = undefined;
+    this.aiFieldError = "";
     this.aiFieldFillStream = "";
     this.aiFieldSuggestions = {};
   };
@@ -4171,14 +4177,15 @@ export class LocationStore {
       this.clearAiFieldListener();
       this.aiFieldFillBusy = false;
       this.aiFieldFillRequestId = null;
-      this.ctx.setError(payload.error ?? "AI field suggestions failed");
+      this.aiFieldError = providerError(payload.error || "AI field suggestions failed.");
     } else if (payload.phase === "cancelled" || payload.phase === "deadline_exceeded") {
       this.clearAiFieldListener();
       this.aiFieldFillBusy = false;
       this.aiFieldFillRequestId = null;
-      if (payload.phase === "deadline_exceeded") {
-        this.ctx.setError("AI field generation reached its time limit before returning complete suggestions.");
-      }
+      this.aiFieldError =
+        payload.phase === "deadline_exceeded"
+          ? "AI field generation reached its time limit before returning complete suggestions."
+          : "Field generation was cancelled.";
     } else if (payload.phase === "completed") {
       this.clearAiFieldListener();
       this.aiFieldEvidence = payload.evidence;
@@ -4191,6 +4198,8 @@ export class LocationStore {
             { value?: unknown; values?: unknown; rationale?: unknown; confidence?: unknown }
           >;
         };
+        if (!parsed.suggestions || typeof parsed.suggestions !== "object" || Array.isArray(parsed.suggestions))
+          throw new Error("Missing field suggestions");
         const allowed = new Set(this.ctx.emptyInspectorDefinitions().map((definition) => definition.key));
         const suggestions: Record<string, AiFieldSuggestion> = {};
         for (const [key, value] of Object.entries(parsed.suggestions ?? {})) {
@@ -4220,13 +4229,8 @@ export class LocationStore {
           };
         }
         this.aiFieldSuggestions = suggestions;
-        if (Object.keys(suggestions).length === 0) {
-          this.aiFieldFillOpen = false;
-          this.ctx.setError("AI found no supported suggestions for the empty fields.");
-        }
       } catch {
-        this.aiFieldFillOpen = false;
-        this.ctx.setError("AI returned invalid field suggestions.");
+        this.aiFieldError = "AI returned invalid field suggestions. Check the model and retry.";
       }
     }
   }
@@ -4245,6 +4249,7 @@ export class LocationStore {
     this.aiFieldFillOpen = true;
     this.aiFieldFillBusy = true;
     this.aiFieldEvidence = undefined;
+    this.aiFieldError = "";
     this.aiFieldFillStream = "";
     this.aiFieldSuggestions = {};
     this.aiFieldFillLastSequence = -1;
@@ -4364,7 +4369,7 @@ export class LocationStore {
       this.clearAiFieldListener();
       this.aiFieldFillBusy = false;
       this.aiFieldFillRequestId = null;
-      this.ctx.setError(friendlyError(cause));
+      this.aiFieldError = providerError(friendlyError(cause));
     }
   }
 
@@ -4481,6 +4486,15 @@ export class LocationStore {
   }
 
   /** Passed bare to the rewrite dialog's discard and cancel buttons. */
+  dismissAiRewrite() {
+    if (this.aiBusy || this.aiTextAccepting) return;
+    if (this.aiReviewing && this.aiPreviewOutput !== this.aiGeneratedOutput) {
+      this.aiReviewError = "Your proposal has edits. Choose Discard to close without applying them.";
+      return;
+    }
+    this.closeAiRewrite();
+  }
+
   closeAiRewrite = () => {
     if (this.aiRequestId) void this.ctx.project.aiCancelText(this.aiRequestId).catch(() => {});
     this.aiTextRun++;
@@ -4498,10 +4512,12 @@ export class LocationStore {
     this.aiStreamText = "";
     this.aiEvidence = undefined;
     this.aiPartial = false;
+    this.aiReviewError = "";
+    this.aiGeneratedOutput = "";
     this.aiPreviewOutput = "";
     this.aiReviewing = false;
     this.aiProgressMessage = "Preparing model…";
-    this.aiUsage = null;
+    this.aiRunUsage = this.aiUsage = null;
     this.aiSourceSelection = "";
     this.aiSourceSelectionPlain = "";
     this.aiGenerationContext = "";
@@ -4512,7 +4528,9 @@ export class LocationStore {
   async cancelAiRewrite() {
     if (!this.aiBusy || this.aiCancelPending) return;
     if (!this.aiRequestId) {
-      this.closeAiRewrite();
+      this.aiTextRun++;
+      this.aiStartCancelled = true;
+      this.aiBusy = false;
       return;
     }
     this.aiCancelPending = true;
@@ -4528,27 +4546,31 @@ export class LocationStore {
     if (this.aiSourceEntityId !== null && this.selected?.id !== this.aiSourceEntityId) return;
     if (payload.sequence <= this.aiLastSequence) return;
     this.aiLastSequence = payload.sequence;
-    if (payload.phase === "completed" || payload.phase === "deadline_exceeded") {
-      this.aiEvidence = payload.evidence;
-      this.aiPartial = payload.phase === "deadline_exceeded";
-    }
     const nextStreamState = reduceTextGenerationEvent(
       {
         streamText: this.aiStreamText,
-        proposal: this.aiPreviewOutput,
+        proposal: "",
         progressMessage: this.aiProgressMessage,
       },
       payload,
     );
     this.aiStreamText = nextStreamState.streamText;
-    this.aiPreviewOutput = nextStreamState.proposal;
-    this.aiReviewing = Boolean(nextStreamState.proposal);
+    // Only a new result may replace a reviewed draft and its sources.
+    if (nextStreamState.proposal.trim()) {
+      this.aiUsage = this.aiRunUsage;
+      this.aiPreviewOutput = this.aiGeneratedOutput = nextStreamState.proposal;
+      this.aiReviewing = true;
+      this.aiEvidence = payload.evidence;
+      this.aiPartial = payload.phase === "deadline_exceeded";
+    } else if (payload.phase === "completed") {
+      this.aiReviewError = "The provider returned an empty proposal. Try again.";
+    }
     this.aiProgressMessage = nextStreamState.progressMessage;
     if (payload.phase === "usage" && payload.output) {
       try {
-        this.aiUsage = JSON.parse(payload.output);
+        this.aiRunUsage = JSON.parse(payload.output);
       } catch (_) {
-        this.aiUsage = null;
+        this.aiRunUsage = null;
       }
     }
     if (payload.phase === "completed") {
@@ -4562,18 +4584,15 @@ export class LocationStore {
       this.aiRequestId = null;
       this.clearAiStreamListener();
       if (payload.phase === "deadline_exceeded") {
-        this.ctx.setError(
-          this.aiPreviewOutput
-            ? "AI generation reached its time limit. The partial proposal is preserved below."
-            : "AI generation reached its time limit before producing a proposal.",
-        );
+        if (!nextStreamState.proposal.trim())
+          this.aiReviewError = "AI generation reached its time limit before producing a proposal.";
       }
     } else if (payload.phase === "failed") {
       this.aiBusy = false;
       this.aiCancelPending = false;
       this.aiRequestId = null;
       this.clearAiStreamListener();
-      this.ctx.setError(payload.error ?? "The AI provider could not generate a proposal");
+      this.aiReviewError = providerError(payload.error || "The AI provider could not generate a proposal.");
     }
   }
 
@@ -4596,16 +4615,23 @@ export class LocationStore {
     const generationContext = this.aiGenerationContext;
     if (!(await this.flushAutoSave()) || !current()) return;
     if (this.aiMode === "rewrite" && !sourceSelection.trim()) return;
+    if (
+      this.aiReviewing &&
+      (this.aiSourceBody !== this.documentBody ||
+        this.aiSourceRevision !== this.loadedDocumentRevision ||
+        this.aiSourceEntityId !== entityId ||
+        this.aiSourceProject !== root)
+    ) {
+      this.aiReviewError = "The entry changed. Discard this proposal and try again.";
+      return;
+    }
+    this.aiReviewError = "";
     this.aiSourceEntityId = this.selected.id;
     this.aiSourceProject = root ?? "";
-    this.aiUsage = null;
+    this.aiRunUsage = null;
     this.aiSourceBody = this.documentBody;
     this.aiSourceRevision = this.loadedDocumentRevision;
     this.aiStreamText = "";
-    this.aiEvidence = undefined;
-    this.aiPartial = false;
-    this.aiPreviewOutput = "";
-    this.aiReviewing = false;
     this.aiProgressMessage = "Preparing model…";
     this.aiLastSequence = -1;
     this.aiStartCancelled = false;
@@ -4652,7 +4678,7 @@ export class LocationStore {
       this.aiBusy = false;
       this.aiCancelPending = false;
       this.aiRequestId = null;
-      this.ctx.setError(friendlyError(cause));
+      this.aiReviewError = providerError(friendlyError(cause));
     }
   }
 
@@ -4669,13 +4695,16 @@ export class LocationStore {
       !this.ctx.projectDiagnostics.length &&
       this.documentBody === this.aiSourceBody &&
       this.loadedDocumentRevision === this.aiSourceRevision;
-    const stale = () =>
-      this.ctx.setError(
-        "The entry or project changed while the proposal was being prepared. Discard it and try again.",
-      );
+    const stale = () => {
+      this.aiReviewError =
+        "The entry or project changed while the proposal was being prepared. Discard it and try again.";
+    };
     if (!current()) return stale();
     const validationError = validateAiProposal(proposal);
-    if (validationError) return this.ctx.setError(validationError);
+    if (validationError) {
+      this.aiReviewError = validationError;
+      return;
+    }
 
     // A second pane can save a new revision while the preview is open.
     // Check before consuming the editor's captured selection. The save
@@ -4690,11 +4719,9 @@ export class LocationStore {
         ? this.editorRef?.insertAiTextAtRequest(proposal)
         : this.editorRef?.replaceAiTextWithMarkdown(proposal);
       if (nextMarkdown == null) {
-        this.ctx.setError(
-          generate
-            ? "The editor position is no longer available. Discard it and try again."
-            : "The selected text is no longer at the original position. Discard it and try again.",
-        );
+        this.aiReviewError = generate
+          ? "The editor position is no longer available. Discard it and try again."
+          : "The selected text is no longer at the original position. Discard it and try again.";
         return;
       }
       // Insertion already changed the editor. Preserve its dirty draft and
@@ -4704,7 +4731,7 @@ export class LocationStore {
       this.closeAiRewrite();
       await this.saveDocument();
     } catch (cause) {
-      if (run === this.aiTextRun) this.ctx.setError(friendlyError(cause));
+      if (run === this.aiTextRun) this.aiReviewError = providerError(friendlyError(cause));
     } finally {
       if (run === this.aiTextRun) this.aiTextAccepting = false;
     }

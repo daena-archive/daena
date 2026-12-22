@@ -566,8 +566,14 @@ fn line_style(layer: Layer, props: &Props, view: &View) -> ([u8; 4], f32) {
         }
         Props::Contour { index, .. } => ([110, 80, 50, 140], if *index { 1.25 } else { 0.7 }),
         Props::Empty if layer == Layer::IceEdge => ([26, 155, 189, 255], 1.5),
-        Props::Empty if layer == Layer::Currents => ([211, 246, 255, 255], 1.8),
-        Props::Empty if layer == Layer::Wind => ([237, 174, 76, 255], 1.6),
+        Props::Flow { width_tenths } => {
+            let color = if layer == Layer::Currents {
+                [211, 246, 255, 255]
+            } else {
+                [237, 174, 76, 255]
+            };
+            (color, f32::from(*width_tenths) / 10.)
+        }
         Props::Empty if layer == Layer::Lakes => ([58, 111, 150, 255], 1.),
         Props::Empty => ([28, 36, 42, 255], 1.),
     }
@@ -910,6 +916,72 @@ mod tests {
             v.storage_bytes()
         );
         let (lon, lat) = t.river_site(None).unwrap_or((0., 0.));
+        if std::env::var_os("ATLAS_FLOW").is_some() {
+            // A river site alone can return an empty current tile at
+            // every close zoom. Include open ocean and both seasons.
+            let s = t.surface();
+            let site = (0..s.cell_count() as u32).find(|&i| {
+                s.ocean(i)
+                    && !s.ice(i)
+                    && s.direction_of(i)[2].abs() < 0.5
+                    && s.ocean_current_ms(s.direction_of(i), None)
+                        .is_some_and(|[u, v]| u.hypot(v) > 0.04)
+            });
+            if let Some(cell) = site {
+                let (lat, lon) = s.cell_lat_lon_degrees(cell);
+                for z in [0, 1, 2, 5, 8, 10, 12] {
+                    let (x, y) = crate::terrain::lon_lat_to_tile(lon, lat, z);
+                    for pane in [&t, &other] {
+                        let start = Instant::now();
+                        let bytes =
+                            render_terrain_vector_tile(pane, &v, Layer::Currents, z, x, y).unwrap();
+                        println!(
+                            "marine {z} {:.3} {}",
+                            start.elapsed().as_secs_f64() * 1e3,
+                            bytes.len()
+                        );
+                    }
+                }
+                // Keep each pane's tiles alive until both have completed.
+                // Studio shares terrain and vector geometry across seasons.
+                let render_pane = |pane: &AtlasTerrain, scale, z, column, row| {
+                    let raster =
+                        render_terrain_tile_png(pane, TerrainStyle::Imagery, z, column, row, scale)
+                            .unwrap();
+                    let layers = [Layer::Wind, Layer::Currents].map(|layer| {
+                        let start = Instant::now();
+                        let bytes =
+                            render_terrain_vector_tile(pane, &v, layer, z, column, row).unwrap();
+                        println!(
+                            "pane {z} {scale} {} {:.3} {}",
+                            layer.id(),
+                            start.elapsed().as_secs_f64() * 1e3,
+                            bytes.len()
+                        );
+                        bytes
+                    });
+                    (raster, layers)
+                };
+                for z in [2, 5, 8, 10, 12] {
+                    let (x, y) = crate::terrain::lon_lat_to_tile(lon, lat, z);
+                    let pair = std::thread::scope(|scope| {
+                        let first = scope.spawn(|| render_pane(&t, 1, z, x, y));
+                        let second = render_pane(&other, 2, z, x, y);
+                        (first.join().unwrap(), second)
+                    });
+                    for (pane, (_, layers)) in [(&t, pair.0), (&other, pair.1)] {
+                        for (layer, bytes) in [Layer::Wind, Layer::Currents].into_iter().zip(layers)
+                        {
+                            assert!(
+                                bytes
+                                    == render_terrain_vector_tile(pane, &v, layer, z, x, y)
+                                        .unwrap()
+                            );
+                        }
+                    }
+                }
+            }
+        }
         for z in [2, 5, 8, 10, 12] {
             let (x, y) = crate::terrain::lon_lat_to_tile(lon, lat, z);
             for col in [x, (x + 1) % (1 << z), 0, (1 << z) - 1] {
@@ -924,7 +996,13 @@ mod tests {
                         png.len()
                     );
                 }
-                for layer in [Layer::Coastline, Layer::Rivers, Layer::Streams] {
+                for layer in [
+                    Layer::Coastline,
+                    Layer::Rivers,
+                    Layer::Streams,
+                    Layer::Wind,
+                    Layer::Currents,
+                ] {
                     let start = Instant::now();
                     let bytes = render_terrain_vector_tile(&t, &v, layer, z, col, y).unwrap();
                     println!(
@@ -946,6 +1024,10 @@ mod tests {
         for (name, mut req) in [("region", region), ("world", world)] {
             req.offset_years = offset;
             req.active_layer_ids = vec!["coastlines".into(), "rivers".into(), "graticule".into()];
+            if std::env::var_os("ATLAS_FLOW").is_some() {
+                req.active_layer_ids
+                    .extend(["wind".into(), "ocean-currents".into()]);
+            }
             if width > 512 {
                 req.active_layer_ids.push("labels".into());
             }
@@ -1526,9 +1608,13 @@ mod tests {
             let edge = export(&r).rgba;
             edges.push(base != edge);
             r.active_layer_ids.push("wind".into());
-            let arrows = export(&r);
-            assert!(arrows.rgba != edge);
-            let decoded = encode::decode_png(&arrows.png).unwrap();
+            let wind = export(&r);
+            assert!(wind.rgba != edge);
+            r.active_layer_ids.push("ocean-currents".into());
+            let lines = export(&r);
+            let currents = draw_tile(&view, &vectors, Layer::Currents, z, x, y).unwrap();
+            assert_eq!(lines.rgba != wind.rgba, !currents.is_empty());
+            let decoded = encode::decode_png(&lines.png).unwrap();
             let provenance: serde_json::Value =
                 serde_json::from_str(&decoded.comment.unwrap()).unwrap();
             assert_eq!(
@@ -1537,7 +1623,7 @@ mod tests {
             );
             if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
                 let m = month.map_or(0, u8::from);
-                std::fs::write(format!("{dir}/polar-{m}.png"), arrows.png).unwrap();
+                std::fs::write(format!("{dir}/polar-{m}.png"), lines.png).unwrap();
             }
             bases.push(base);
         }
@@ -2090,10 +2176,10 @@ mod tests {
     fn cartography_cancel_and_cache_rebuild_for_vector_documents() {
         use crate::cache::{AtlasDiskCache, CacheLookup, KIND_ARTIFACT};
         use crate::request::AtlasFormat;
-        struct Cancel;
+        struct Cancel(u32);
         impl AtlasProgress for Cancel {
             fn report(&mut self, phase: AtlasPhase, done: u32, _: u32) -> Result<(), AtlasError> {
-                if matches!(phase, AtlasPhase::Rendering) && done == 1 {
+                if matches!(phase, AtlasPhase::Rendering) && done == self.0 {
                     return Err(AtlasError::cancelled());
                 }
                 Ok(())
@@ -2110,7 +2196,12 @@ mod tests {
         let mut request = AtlasRenderRequest::spike_png(256, 128).unwrap();
         request.schema_version = TERRAIN_SELECTION_VERSION;
         request.style_id = crate::style::GEOLOGY_STYLE_ID.into();
-        request.active_layer_ids = vec!["labels".into(), "graticule".into()];
+        request.active_layer_ids = vec![
+            "labels".into(),
+            "graticule".into(),
+            "wind".into(),
+            "ocean-currents".into(),
+        ];
         for format in [AtlasFormat::Svg, AtlasFormat::Pdf] {
             request.format = format;
             let render = |progress: &mut dyn AtlasProgress| {
@@ -2129,10 +2220,14 @@ mod tests {
                     progress,
                 )
             };
-            assert_eq!(
-                render(&mut Cancel).err().unwrap().code,
-                crate::CODE_RENDER_CANCELLED
-            );
+            // This single-tile print reports once after painting the
+            // background and again after tracing the two flow layers.
+            for pass in [1, 2] {
+                assert_eq!(
+                    render(&mut Cancel(pass)).err().unwrap().code,
+                    crate::CODE_RENDER_CANCELLED
+                );
+            }
             let cold = render(&mut NoopProgress).unwrap();
             assert_eq!(cold.artifact_cache, CacheLookup::Miss);
             let warm = render(&mut NoopProgress).unwrap();

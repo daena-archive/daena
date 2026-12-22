@@ -29,8 +29,23 @@ assert.deepEqual(seen, ["Settings", "設定"]);
 unsubscribe();
 assert.equal(stored, "ja");
 const japanese = get(messages);
+const { promptDisplayName } = await import("../src/lib/ai/promptTemplates.ts");
+const { formatUi, ui } = await import("../src/lib/i18n/ui.ts");
+const { chronologyCount } = await import("../packages/modules/timeline/src/event-utils.ts");
+assert.equal(chronologyCount(0, 0), "0 件");
+assert.equal(chronologyCount(1, 0), "1 件");
+assert.equal(chronologyCount(2, 3), "配置済み 2 件 · 未配置または相対年代 3 件");
+// Writing sends the original label and ID without bundled metadata. Keep custom text verbatim.
+const prompts = [
+  { id: "rewrite", label: "Rewrite selection" },
+  { id: "custom-ja", label: "選択範囲を書き換え" },
+  { id: "custom-en", label: "Generate text" },
+];
+assert.deepEqual(
+  prompts.map((item) => promptDisplayName(prompts, item, get(ui))),
+  ["選択範囲を書き換え (1)", "選択範囲を書き換え (2)", "Generate text"],
+);
 const { manifestText, setPackageLocalizations, schemaLabels } = await import("../src/lib/i18n/manifest-copy.ts");
-const { formatUi } = await import("../src/lib/i18n/ui.ts");
 const { profileComponentCopy } = await import("../src/lib/i18n/profile-copy.ts");
 assert.equal(get(manifestText)("daena.lore", "template", "person", "Person"), "人物");
 assert.equal(get(manifestText)("daena.lore", "template", "person", "Map"), "Map");

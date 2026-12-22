@@ -1059,6 +1059,8 @@ fn closing_a_webview_session_cancels_only_that_sessions_ai_request() {
     .unwrap();
     let request_id = started["requestId"].as_str().unwrap();
     let other_id = other_started["requestId"].as_str().unwrap();
+    assert!(cancel_ai_on_suspend("other.plugin"));
+    assert!(!cancel_ai_on_suspend("daena.writing"));
     cancel_ai_requests_for_sessions(&plugins, &runtime, &["webview-session"]).unwrap();
     assert_eq!(
         wait_ai_terminal(&runtime, request_id).last().unwrap().phase,

@@ -7,6 +7,53 @@ pub(super) struct Prediction {
     pub ice: Vec<f32>,
 }
 
+/// Replay the last predictor. The published winds already include the
+/// heat response, so using them here would change the forcing.
+pub(super) fn ocean_forcing(
+    grid: &CubeSphere,
+    geo: &[Geo],
+    land: &[CoarseLand],
+    relief: &Relief<'_>,
+    planet: &PlanetSettings,
+) -> (Prediction, MonthlyWind) {
+    let rot = rotation_of(planet.rotation_hours);
+    let (maritime, _) = Maritime::annual(
+        grid,
+        geo,
+        land,
+        &rot,
+        planet.atmosphere(grid.radius_m),
+        true,
+    );
+    let mut pred = Prediction::default();
+    let mut wind = MonthlyWind::default();
+    let spin = spin_up(
+        &mut wind,
+        Some(&mut pred),
+        Some(relief),
+        grid,
+        planet,
+        geo,
+        land,
+        maritime,
+        &monthly_insolation(geo, planet),
+        &rot,
+        &ClimateOptions::published(),
+        &|| false,
+    )
+    .unwrap();
+    diagnose_circulation(
+        &spin.circulation,
+        &mut wind,
+        grid,
+        geo,
+        &pred.temperature,
+        planet.axial_tilt_deg,
+        &rot,
+    );
+    (pred, wind)
+}
+
 #[derive(Default, Clone, Copy)]
 struct Mean(f64, f64);
 
@@ -92,7 +139,7 @@ fn feedback_study() {
                 spin.years, spin.delta_k, spin.rms_k
             );
             let itcz = diagnose_circulation(
-                &spin.rings,
+                &spin.circulation,
                 &mut wind,
                 &grid,
                 &geo,
@@ -102,7 +149,7 @@ fn feedback_study() {
             );
             let mut first = MonthlyWind::default();
             diagnose_circulation(
-                &spin.rings,
+                &spin.circulation,
                 &mut first,
                 &grid,
                 &geo,
@@ -141,8 +188,19 @@ fn feedback_study() {
                         .enumerate()
                         .map(|(i, l)| l.ice_cover(ice[start + i]))
                         .collect();
-                    let (flow, _) =
-                        basin.month(&coast, &geo, winds, &pack, &areas, dt, &mut velocity);
+                    let (flow, _) = basin
+                        .month(
+                            &coast,
+                            &geo,
+                            winds,
+                            &pack,
+                            &areas,
+                            dt,
+                            &mut velocity,
+                            ocean::Transport::Published,
+                            &|| false,
+                        )
+                        .unwrap();
                     if k == 0 {
                         assert_eq!(velocity, spin.ocean_current_ms[start..start + n]);
                     }

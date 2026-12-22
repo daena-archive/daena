@@ -9,7 +9,7 @@ import { svelte, vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 // its broker interface, including the buttons rendered after terminal events.
 const root = resolve(import.meta.dirname, "..");
 const outDir = resolve(root, "node_modules/.cache/ai-writing-dialog");
-const entry = resolve(root, "scripts/ai-writing-dialog-entry.js");
+const entry = resolve(root, "scripts/ai-writing-dialog-entry.svelte.js");
 await build({
   root,
   configFile: false,
@@ -22,7 +22,7 @@ await build({
       resolveId: (id) => (id === entry ? entry : null),
       load: (id) =>
         id === entry
-          ? 'export { mount, unmount, tick } from "svelte"; export { default as Dialog } from "../packages/modules/writing/src/AiRewriteDialog.svelte";'
+          ? 'export { setDisplayLanguage } from "../src/lib/i18n/index.ts"; export const tab = $state({token:"initial"}); export { mount, unmount, tick } from "svelte"; export { default as Dialog } from "../packages/modules/writing/src/AiRewriteDialog.svelte";'
           : null,
     },
   ],
@@ -38,7 +38,9 @@ Object.assign(globalThis, { window, document: window.document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
-const { mount, unmount, tick, Dialog } = await import(pathToFileURL(resolve(outDir, "dialog.mjs")).href);
+const { mount, unmount, tick, Dialog, tab, setDisplayLanguage } = await import(
+  pathToFileURL(resolve(outDir, "dialog.mjs")).href
+);
 
 for (const phase of ["cancelled", "failed", "deadline_exceeded", "completed"]) {
   const target = document.createElement("div");
@@ -47,6 +49,9 @@ for (const phase of ["cancelled", "failed", "deadline_exceeded", "completed"]) {
   let accepted;
   let revision = "r1";
   let releases = 0;
+  let closed = false;
+  let retry = false;
+  const cancelled = Promise.withResolvers();
   const source = {
     sourceKind: "document",
     entityId: "chapter",
@@ -73,6 +78,9 @@ for (const phase of ["cancelled", "failed", "deadline_exceeded", "completed"]) {
   const dialog = mount(Dialog, {
     target,
     props: {
+      get refreshToken() {
+        return tab.token;
+      },
       providerName: "Test",
       mode: "rewrite",
       instruction: "Rewrite",
@@ -86,15 +94,22 @@ for (const phase of ["cancelled", "failed", "deadline_exceeded", "completed"]) {
         accepted = proposal;
         return null;
       },
-      onClose() {},
+      onClose() {
+        closed = true;
+      },
       rpc: {
         async call(method) {
           if (method === "ai.request.start") return { requestId: "test" };
           if (method === "ai.request.poll") {
+            if (retry) return cancelled.promise;
             return [
               { sequence: 0, phase: "delta", delta: "Partial" },
-              { sequence: 1, phase, output: text, evidence },
+              { sequence: 1, phase, output: text, evidence, error: "RemoteContextDenied" },
             ];
+          }
+          if (method === "ai.request.cancel") {
+            cancelled.resolve([{ sequence: 0, phase: "cancelled" }]);
+            return;
           }
           if (method === "entity.get") return { name: "Chapter 2" };
           if (method === "field.list")
@@ -109,6 +124,7 @@ for (const phase of ["cancelled", "failed", "deadline_exceeded", "completed"]) {
     },
   });
   const button = (label) => [...target.querySelectorAll("button")].find((el) => el.textContent.trim() === label);
+  assert.match(target.textContent, /World relationship/);
   button("Generate rewrite").click();
   await new Promise((done) => setImmediate(done));
   await tick();
@@ -138,7 +154,7 @@ for (const phase of ["cancelled", "failed", "deadline_exceeded", "completed"]) {
     await window.happyDOM.waitUntilComplete();
     await tick();
     revision = "r2";
-    button("Check again").click();
+    tab.token = phase; // The workspace sends a new token when the pooled tab returns.
     await new Promise((done) => setImmediate(done));
     await tick();
     assert.match(target.textContent, /Changed/);
@@ -155,12 +171,51 @@ for (const phase of ["cancelled", "failed", "deadline_exceeded", "completed"]) {
     assert.ok(target.querySelector(".ai-proposal-editor") === editor, "clearing text keeps the editor mounted");
     assert.ok(target.querySelector("summary"), "editing retains evidence");
     assert.ok(accept.disabled);
+    for (const list of ["- one\n- two", "Intro\n\n- one\n- two\n\nEnd"]) {
+      editor.value = list;
+      editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+      await tick();
+      assert.match(target.textContent, /block-level Markdown/);
+      assert.ok(accept.disabled);
+      assert.equal(editor.value, list);
+    }
+    const invalidDraft = editor.value;
+    setDisplayLanguage("ja");
+    await tick();
+    assert.equal(button("提案を採用"), accept);
+    assert.ok(accept.disabled);
+    assert.match(target.textContent, /ブロックレベルのMarkdown/);
+    assert.equal(target.querySelector(".ai-proposal-editor").value, invalidDraft);
+    setDisplayLanguage("en");
+    await tick();
+    assert.equal(button("Accept proposal"), accept);
     editor.value = "Edited draft";
     editor.dispatchEvent(new window.Event("input", { bubbles: true }));
     await tick();
-    accept.click();
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    await tick();
+    assert.equal(closed, false);
+    assert.match(target.textContent, /Choose Discard/);
+    retry = true;
+    button("Retry").click();
+    await new Promise((done) => setImmediate(done));
+    await tick();
+    button("Cancel").click();
+    await new Promise((done) => setImmediate(done));
+    await tick();
+    assert.equal(target.querySelector(".ai-proposal-editor").value, "Edited draft");
+    assert.ok(target.querySelector("summary"));
+    button("Accept proposal").click();
     assert.equal(accepted, "Edited draft");
+    await tick();
+    const restored = target.querySelector(".ai-proposal-editor");
+    restored.value = text;
+    restored.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await tick();
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    assert.ok(closed, "Escape still closes an untouched proposal");
   } else {
+    if (phase === "failed") assert.match(target.textContent, /Project → AI → Allow remote provider/);
     assert.equal(accept, undefined, phase);
     assert.equal(target.querySelector("summary"), null);
     assert.ok(button("Generate rewrite"), phase);

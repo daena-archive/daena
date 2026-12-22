@@ -308,21 +308,16 @@ impl CubeSphere {
     /// Reuse the same chart coordinates and weights for several unmasked
     /// fields. Across a seam the slope limiter depends on the field, so
     /// retain the full chart calculation there.
-    pub fn bilinear_sampler(&self, p: [f64; 3]) -> impl Fn(&[f32]) -> f32 + '_ {
-        let (face, fx, fy) = self.face_coords(p);
-        let quad = self.interior_quad(face, fx, fy);
-        move |field| match quad {
-            Some((cells, weights)) => {
-                let mut value = 0.;
-                let mut total = 0.;
-                for (cell, weight) in cells.into_iter().zip(weights) {
-                    if weight != 0. {
-                        value += f64::from(field[cell as usize]) * weight;
-                        total += weight;
-                    }
-                }
-                (value / total) as f32
-            }
+    pub fn bilinear_sampler(&self, p: impl Into<CubePoint>) -> impl Fn(&[f32]) -> f32 + '_ {
+        let (face, fx, fy) = p.into().coords(self.n);
+        let quad = self
+            .interior_quad(face, fx, fy)
+            .and_then(|(cells, weights)| {
+                let sample = ChartStencil::Quad { cells, weights }.positive_quad()?;
+                Some((sample, weights.into_iter().sum::<f64>()))
+            });
+        move |field| match &quad {
+            Some((sample, total)) => (sample(field) / total) as f32,
             None => self.sample_at(field, face, fx, fy),
         }
     }

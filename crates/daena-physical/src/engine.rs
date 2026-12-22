@@ -2762,11 +2762,11 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // Solving basin transport to convergence changes seasonal currents,
-        // heat redistribution, ice drift and the resulting climate products.
+        // Rotating pressure balance and ridge drag change seasonal winds,
+        // ocean stress, rainfall and the climate-dependent products.
         assert_eq!(
             digest(&derived),
-            14_226_318_299_607_784_122,
+            10_761_599_796_491_510_441,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2981,12 +2981,12 @@ mod tests {
         // (3dc177a). The earlier pins predated those changes.
         assert_eq!(hashes.elevation_mm, 17_497_752_831_855_300_235);
         assert_eq!(hashes.tectonics, 14_112_594_823_860_144_564);
-        // Converged ocean heat and ice transport affect rainfall and
-        // its downstream products even on this fixed 32-cell terrain.
-        assert_eq!(hashes.climate, 2_717_384_384_308_133_434);
-        assert_eq!(hashes.hydrology, 17_790_579_226_212_322_564);
-        assert_eq!(hashes.biome, 4_493_805_997_767_777_936);
-        assert_eq!(hashes.hazards, 18_099_705_689_963_708_411);
+        // Erosion keeps V2 terrain. The new seasonal pressure and drag
+        // balance changes rainfall and the products that depend on it.
+        assert_eq!(hashes.climate, 8_025_072_698_080_271_180);
+        assert_eq!(hashes.hydrology, 8_019_380_665_265_894_595);
+        assert_eq!(hashes.biome, 16_969_907_411_070_393_965);
+        assert_eq!(hashes.hazards, 9_881_334_918_853_546_182);
     }
 
     #[test]

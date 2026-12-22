@@ -4,10 +4,9 @@ use std::ops::Range;
 
 const BLOCK: usize = 16;
 const MAX_SWEEPS: usize = 8192;
-// Broad oceans can need more than 1,800 damped sweeps. Reserve at least
-// 6,144 ordinary sweeps for a cold retry within the same total budget.
+// Leave at least 5,632 ordinary sweeps for a cold retry.
 const FAST_SWEEPS: usize = 640;
-const DAMPED_SWEEPS: usize = 2048;
+const DAMPED_SWEEPS: usize = 2560;
 
 // Most corners have exactly four neighbours. Store these rows inline so
 // the monthly sweeps need no indirect lookup for their coefficients.
@@ -95,18 +94,21 @@ struct Change {
 }
 
 impl Change {
-    fn settled(&self) -> bool {
+    fn settled(&self, accelerated: bool) -> bool {
         // Relative L2 norms of edge transport change over a block and
         // the projected fixed-point residual. The absolute floor is
         // 1e-8 m³/s in a still basin.
-        self.delta <= self.flow * 1e-6 + 1e-16 && self.residual <= self.flow * 1e-8 + 1e-16
+        // Demand twice the accuracy on the accelerated path, where
+        // changes can briefly stall as channel limits become active.
+        let tolerance_sq = if accelerated { 2.5e-9 } else { 1e-8 };
+        self.delta <= self.flow * 1e-6 + 1e-16 && self.residual <= self.flow * tolerance_sq + 1e-16
     }
 
     fn extrapolation(&self) -> f64 {
         // Vector Aitken step. For successive changes a,b, minimize
         // |b + factor * (b-a)|. On a nearly geometric tail this removes
         // the slow mode. Refuse turns and bound overshoot on open oceans.
-        if self.dot <= 0.90 * (self.norm * self.old).sqrt() || self.settled() {
+        if self.dot <= 0.90 * (self.norm * self.old).sqrt() || self.settled(true) {
             return 0.;
         }
         let curvature = self.norm + self.old - 2. * self.dot;
@@ -226,7 +228,7 @@ impl Basin {
         // immediately. First let the jets develop from rest with the
         // original alternating update. Calibrated against cold refinement
         // at the two climate resolutions used during generation.
-        let warmup = if self.resolution == 64 { 10 } else { 3 };
+        let warmup = if self.resolution == 64 { 12 } else { 3 };
         let mut warm_residual = 0.;
         let mut accelerated = self.relaxation;
         let mut restart_at = FAST_SWEEPS / BLOCK;
@@ -280,12 +282,14 @@ impl Basin {
             } else if block == warmup + 2
                 && stats.iter().map(|s| s.residual).sum::<f64>() > warm_residual * 9.
             {
-                accelerated = 1. + 0.85 * (self.relaxation - 1.);
+                // A small reduction controls the oscillation without
+                // slowing the broad basin's long-wavelength response.
+                accelerated = 1. + 0.95 * (self.relaxation - 1.);
                 restart_at = DAMPED_SWEEPS / BLOCK;
             }
             // A reversing strait can contribute very little to a basin
             // norm. Check each face against its own wet cross-section.
-            if stats.iter().all(Change::settled)
+            if stats.iter().all(|s| s.settled(block <= restart_at))
                 && self.faces.iter().all(|f| {
                     let (i, j) = (f.start as usize, f.end as usize);
                     let limit = f64::from(f.limit);

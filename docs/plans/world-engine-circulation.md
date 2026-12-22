@@ -9,8 +9,8 @@ to reach a visual target.
 This is an implementation plan. The [current Maps contract](../maps/MAPS.md#layers-and-inspection)
 still describes arrows. Replace the standalone wind and current arrows
 with streamlines. Keep the same layers, visibility defaults, saved choices,
-season controls and point measurements. Phase A describes the implemented
-ocean balance and remaining release checks. Later phases are proposals.
+season controls and point measurements. Phases A and B describe the
+implemented seasonal balances and outstanding checks. C and D are proposals.
 
 ## Delivery order
 
@@ -98,7 +98,9 @@ ocean momentum.
   require the L2 norms of transport change over 16 sweeps and of the
   constrained update residual to be at most 0.001 and 0.0001 of the
   transport norm respectively, with an absolute floor of 10⁻⁸ m³/s
-  added in quadrature. Require each face to respect its transport limit
+  added in quadrature. Halve the residual tolerance on the accelerated
+  attempt because changes can briefly stall in a narrow strait under
+  rotating wind stress. Require each face to respect its transport limit
   and change by at most 0.5% of that limit in the block. Two isolated
   pools with known solutions test both a capped and a nearly still flow.
   Test volume closure independently.
@@ -107,8 +109,9 @@ ocean momentum.
   basin geometry and coefficients, allow boundary currents to develop
   under ordinary relaxation, then accelerate only with constrained updates.
   Extrapolate separately in basins with aligned changes. Reduce acceleration
-  when the residual triples in the first two accelerated blocks. Restart
-  from rest if still unsettled at 640 sweeps, or 2,048 with reduced
+  by 5% of the boost above ordinary relaxation when the residual triples
+  in the first two accelerated blocks. Restart
+  from rest if still unsettled at 640 sweeps, or 2,560 with reduced
   acceleration. Use only ordinary relaxation for the rest of the solve.
   Reapplying acceleration can lock a narrow channel into the wrong flow
   direction even after the changes look small.
@@ -136,21 +139,22 @@ near-zero reference norms. Refine the reference again if the final
 doubling changes transport by 0.5% or more. Check the signed transport at
 the strongest reference face to within 1% and inspect local changes in
 shallow or narrow openings. The largest basin error across the 84
-reference sectors was 0.892%. The largest local speed difference in
-the channel checks was below 0.033 m/s. These comparisons calibrate
+reference sectors with Phase B forcing was 0.6813%. The largest local speed
+difference in the channel checks was below 0.028 m/s. These comparisons calibrate
 the stopping rule on the reference worlds. Keep checking peak boundary
 currents and narrow straits separately when changing the solver.
 
-**Cost carried forward.** Rebuild the pre-A release at `a2bdb9d5` for
-B–D comparisons. On Apple M4 Pro with 12 workers and seed 831429,
-Earthlike and Shattered at 512 and 1024 and Archipelago at 512 all
-improved in median generation time. Water World at 512 needs longer
-damped solves in its broad ocean. Its median grew by 88 ms (8.0% in
-ten paired runs), above the 5% target. Keep it in the performance
-matrix and investigate further savings in broad basins. The largest
-increase in peak process resident memory across these generation cases
-was 3.13%. A single 1024 Earthlike epoch reached 1.38 GiB, so
-concurrent views still need a separate memory check.
+**Cost carried forward.** Keep the pre-A release at `a2bdb9d5` as the
+cumulative baseline and `a05dc852` as the Phase A comparison. Retain
+Earthlike and Shattered at 512 and 1024, Archipelago at 512 and Water
+World at 512 in the performance matrix. With Phase B forcing, all six
+cases met the cumulative 5% targets on Apple M4 Pro with 12 workers
+and seed 831429. Water World's broad ocean needs longer damped solves.
+Keep repeating it because its median time is sensitive to solver
+settings. Peak process resident memory grew by less than 2% against
+the pre-A baseline across the generation cases. A single 1024 Earthlike
+epoch can exceed 1.3 GiB, so concurrent views still need a separate
+memory check.
 
 - [ ] **Release checks.** Complete the [performance gates](#performance-gates)
   for live and retained allocations, concurrent desktop views and both
@@ -160,43 +164,97 @@ concurrent views still need a separate memory check.
 
 ## Phase B. Atmospheric circulation
 
-The current wind belts give both velocity components the same latitude
-profile within a belt. The thermal correction changes direction locally,
-but the model does not evolve pressure systems. Start from the existing
-seasonal heating and land distribution. Retain the belts as a control and
-test them as an initial state.
+**Current decision.** Use a [seasonal surface balance](../maps/MAPS.md#layers-and-inspection).
+The rotating belts supply the background forcing. Temperature departures
+from the zonal mean supply a regional pressure gradient. Limit the
+thermal response over open water to 5 m/s. The assumed heated layer
+is 1.5 km deep at the equator and tapers with the cosine of latitude.
+The temperature contrast fades linearly with height. A two-hour drag
+time and additional resistance across ridges describe the surface.
+These are effective parameters for regional means.
+Under fixed heating, pressure and density scale together. Surface pressure
+still influences the energy balance and wind stress on water.
 
-- [ ] **B1. Build the smallest useful rotating atmosphere.** Compare a
+**Regional forcing.** A five-cell average spans roughly 780 km near
+the centre of a face on an Earth-sized world at climate resolution 64.
+It blurs contrasts across coastal plains and narrow seas. Use the
+atmospheric mixing length of 100 km for a Gaussian average over the
+cell and its immediate neighbours, weighted by surface area and physical
+distance across face boundaries. This retains regional fronts while
+attenuating isolated cell jumps. Rotation already reduces the response
+away from the equator, so the former squared cosine taper is too strong
+for this balance.
+
+**Time and cost.** The single-layer comparison conserves column mass,
+transports momentum through shared spherical faces and treats drag and
+rotation implicitly. It tracks forcing work, drag, implicit damping and
+the net energy change in the transport step. Even one orbit at 64 cells
+per face edge exceeds the full generation allowance when projected from
+timed steps. Keep this as a release experiment. Reconsider an evolving
+layer if a cheaper treatment of fast waves passes the same tests. Defer
+two layers until a shear-sensitive process justifies the extra cost.
+
+- [x] **B1. Build the smallest useful rotating atmosphere.** Compare a
   single active layer with a two-layer prototype if vertical shear matters.
   Evolve column mass and horizontal momentum on the sphere. Derive pressure
   gradients from mass and thermal structure. Include planetary rotation,
   transport of momentum, surface drag, terrain blocking and differential
   heating. Account for each source and loss of energy. Avoid applying the
   old thermal wind correction a second time.
-- [ ] **B2. Resolve time inside a season.** Choose stable substeps from
+- [x] **B2. Resolve time in the comparison model.** Choose stable substeps from
   grid spacing, wave and flow speeds and rotation. Test a bounded implicit
   treatment of fast terms if explicit steps dominate. Use actual sector
   durations, integrate through the year boundary and compare spin-up from
   rest and from the belt solution. Compare halved timesteps at equal elapsed
   time. For unsteady states compare seasonal statistics over repeated orbits.
-- [ ] **B3. Establish causes.** Start with a resting uniform atmosphere,
+- [x] **B3. Establish causes.** Start with a resting uniform atmosphere,
   then isolate a pressure anomaly, a heated continent, a mountain range and
   an ocean planet. Check flow around highs and lows in both hemispheres,
   equatorial crossing, drag, windward uplift and lee shelter. Vary rotation,
   tilt, year length, radius, gravity and surface pressure separately. Use
   reversed and zero rotation as solver controls without expanding author inputs.
-- [ ] **B4. Connect consumers.** Publish tangent velocity means and derive
+- [x] **B4. Verify the coupled result.** Publish tangent velocity means and derive
   ocean stress from the resolved winds. Compare mean stress with stress
   computed from mean wind. Use consistent steering for maritime heat, ice
   drift, evaporation, rainfall and storm tracks. Audit the existing poleward
   moisture correction and zonal mixing for duplicate transport. Compare
   cheaper erosion passes against final-field forcing on matched terrain.
-- [ ] **B5. Choose the least costly adequate model.** Compare a pressure
+  Rebuilding from the same elevations reproduces the new climate.
+- [x] **B5. Choose the least costly adequate model.** Compare a pressure
   balance with drag, a time-evolving single layer and, only where justified,
   two layers. Use identical heating and terrain. Measure cross-mountain
   transport, seasonal wind reversal, pressure gradients and rotational flow.
   A diagnostic balance can improve regional means if transient dynamics
   exceed the budget. Keep transient weather claims out of that result.
+
+**Coupling limits.** Seasonal maritime heat, ocean stress and ice drift
+use the predictor temperatures. The same balance reads final temperatures
+for published winds, evaporation and rainfall. Stress uses the sector
+wind because the diagnostic model has no within-sector fluctuations.
+Storm tracks still use its zonal component plus beta drift. Surface wind
+alone does not establish vertical shear. Retain poleward eddy moisture
+transport and zonal heat mixing for unresolved motion. The new balance
+transports neither heat nor moisture a second time. Erosion retains the
+old correction on temporary terrain only. On the eight temporary beds
+from the four reference worlds, annual land rainfall differed from the
+full solve by less than 5% in the mean but by 8–16% in relative RMS.
+Use the full solve for published fields. Recheck local drainage before
+changing the erosion approximation.
+
+**Regional checks.** Compare neighbouring winds and the change in
+heading 150 km downwind, transporting the initial vector along a great
+circle before comparing it with the local wind. Weight by area and
+sector duration and exclude speeds below 1 m/s. Holding temperature
+fixed, the clearest gains in turning are over land and near coasts.
+Open ocean winds can still turn less than in Phase A. A larger turning
+angle alone does not justify deeper heating or weaker drag.
+
+Between 15° and 35° the west coasts gained rain and the east coasts
+lost rain in all four reference worlds. On Shattered seed 7, annual
+east coast rainfall fell from about 1,358 to 1,074 mm. Review the
+resulting biome changes before release. The share of storm tracks near
+zonal wind jumps above 2 m/s across a cell edge increased but stayed
+below 0.33% in these worlds. Recheck this on other basin shapes.
 
 **Exit.** Demonstrate that moving a thermal contrast or mountain moves the
 regional response, while uniform forcing creates no persistent grid-aligned
@@ -204,7 +262,7 @@ vortices. Bound mass drift, track energy input and dissipation, and verify
 seasonal reversal and transport under refinement. Recheck the
 [rainfall comparisons](world-engine-realism.md#rainfall-and-seasonal-circulation)
 and [storm shear questions](world-engine.md#d2-additional-hazard-fields)
-before replacing the wind used by downstream products.
+before releasing the changed downstream products.
 
 ## Phase C. Upper-ocean dynamics
 
@@ -388,6 +446,7 @@ deep-ocean circulation remain [outside the physical-world roadmap](PHYSICAL_WORL
 ```sh
 rtk cargo test -p daena-worldgen --locked --offline wind_curl_drives_a_reversible_gyre
 rtk cargo test -p daena-worldgen --locked --offline --release ocean_transport_refinement -- --ignored --nocapture
+rtk cargo test -p daena-worldgen --locked --offline --release atmospheric_orbit_study -- --ignored --nocapture
 rtk cargo test -p daena-physical --locked --offline --release generation_meets_the_time_budget -- --ignored --nocapture --test-threads=1
 rtk cargo test -p daena-atlas --locked --offline --release cartography_profile -- --ignored --nocapture
 rtk deno task check:maps:physical

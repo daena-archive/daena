@@ -4,6 +4,7 @@
 //! do not write elevation. Reductions use fixed cell and chunk order.
 //! Worker count never determines the grouping of floating-point sums.
 
+mod atmosphere;
 #[cfg(test)]
 mod feedback;
 mod ice_drift;
@@ -308,7 +309,7 @@ struct Frame {
 }
 
 struct Spinup {
-    rings: SeamRings,
+    circulation: Circulation,
     temperature: Vec<f64>,
     /// End-of-month land snow cover for the final spin-up year.
     s_land: Vec<f32>,
@@ -538,7 +539,7 @@ pub(crate) fn coarse_with(
         cancelled,
     )?;
     let itcz = diagnose_circulation(
-        &spin.rings,
+        &spin.circulation,
         &mut wind,
         &grid,
         &geo,
@@ -547,7 +548,7 @@ pub(crate) fn coarse_with(
         &rotation,
     );
 
-    drop(spin.rings);
+    drop(spin.circulation);
     let p_mm = precipitate(
         &PrecipIn {
             planet,
@@ -920,6 +921,25 @@ pub(crate) fn months_at<const N: usize>(
 ) -> [(f32, f32); N] {
     assert!(months.iter().all(|&m| m < MONTHS), "month must be in 0..12");
     assert!(cell < fine.cell_count(), "cell is outside the grid");
+    let stencil = climate_stencil(fine, &field.grid, cell);
+    // Away from shore the fine surface is at sea level with zero
+    // gradient. Both lapse and upslope corrections vanish. Point queries
+    // need neither the wind projection nor potential evaporation here.
+    if ocean[cell] == 1
+        && fine
+            .neighbors(cell as u32)
+            .iter()
+            .all(|&i| i == NONE || ocean[i as usize] == 1)
+    {
+        let n = field.grid.cell_count();
+        return months.map(|m| {
+            let plane = m * n..(m + 1) * n;
+            (
+                stencil.sample(&field.t_c[plane.clone()]) as f32,
+                stencil.sample(&field.p_mm[plane]).max(0.) as f32,
+            )
+        });
+    }
     let pos = fine.position(cell as u32);
     let (east, north) = east_north(pos);
     let gx_gy = tangent_gradient_with(
@@ -929,7 +949,6 @@ pub(crate) fn months_at<const N: usize>(
         |i| surface_height(elevation[i as usize], ocean[i as usize]),
         |index| fine.position(index),
     );
-    let stencil = climate_stencil(fine, &field.grid, cell);
     let cooling = planet
         .atmosphere(fine.radius_m)
         .cooling_k(surface_height(elevation[cell], ocean[cell]));
@@ -1458,7 +1477,14 @@ fn spin_up(
         first_steering
     };
     let refine_pack = (first_steering + final_steering) / 2;
-    let rings = SeamRings::new(grid, geo);
+    let circulation = if options.water_only {
+        Circulation::Erosion(SeamRings::new(grid, geo))
+    } else {
+        Circulation::Published {
+            filter: atmosphere::ThermalFilter::new(grid, geo),
+            balance: atmosphere::coefficients(grid, geo, land, planet),
+        }
+    };
     let mut paths = vec![maritime];
     let mixed = land.iter().any(|c| c.land_frac > 0.0) && land.iter().any(|c| c.land_frac < 1.0);
     let mut currents = Vec::new();
@@ -1539,7 +1565,7 @@ fn spin_up(
                     };
                     wind.resize(n, [0.0; 3]);
                     monthly_circulation(
-                        &rings,
+                        &circulation,
                         wind,
                         grid,
                         geo,
@@ -1866,7 +1892,7 @@ fn spin_up(
 
     let published = publish_spin(temperature, &previous_t, converged);
     Ok(Spinup {
-        rings,
+        circulation,
         temperature: published.temperature,
         s_land,
         thickness_m,
@@ -2796,10 +2822,19 @@ fn interpolate_itcz(bins: &[f64; LON_BINS], lon: f64) -> f64 {
     bins[i0 % LON_BINS] * (1.0 - frac) + bins[i1] * frac
 }
 
+enum Circulation {
+    // Temporary erosion beds keep V2's cheaper annual wetness estimate.
+    Erosion(SeamRings),
+    Published {
+        filter: atmosphere::ThermalFilter,
+        balance: Vec<atmosphere::Balance>,
+    },
+}
+
 /// Both the heat predictor and published moisture winds use the same
-/// moving thermal equator, rotation-dependent belts and thermal gradients.
+/// seasonal belts, pressure forcing and local surface response.
 fn monthly_circulation(
-    rings: &SeamRings,
+    model: &Circulation,
     wind: &mut [[f64; 3]],
     grid: &CubeSphere,
     geo: &[Geo],
@@ -2813,10 +2848,23 @@ fn monthly_circulation(
     let window = (tilt_deg + 10.0).min(rotation.phi_h_deg);
     let itcz = itcz_latitudes(geo, temperature, window, tilt_deg);
     let anomaly = zonal_anomaly(geo, temperature);
-    let smooth = rings.smooth(grid, &anomaly);
-    wind.par_iter_mut()
-        .enumerate()
-        .for_each(|(cell, out)| *out = surface_wind(grid, geo, &smooth, cell, &itcz, rotation));
+    let (smooth, balance) = match model {
+        Circulation::Erosion(rings) => (rings.smooth(grid, &anomaly), None),
+        Circulation::Published { filter, balance } => {
+            (filter.smooth(geo, &anomaly), Some(balance.as_slice()))
+        }
+    };
+    wind.par_iter_mut().enumerate().for_each(|(cell, out)| {
+        *out = surface_wind(
+            grid,
+            geo,
+            &smooth,
+            cell,
+            &itcz,
+            rotation,
+            balance.map(|cells| &cells[cell]),
+        )
+    });
     itcz
 }
 
@@ -2826,7 +2874,7 @@ type MonthlyWind = [Vec<[f64; 3]>; MONTHS];
 
 /// Re-diagnose rainfall and published winds from the final temperatures.
 fn diagnose_circulation(
-    rings: &SeamRings,
+    model: &Circulation,
     wind: &mut MonthlyWind,
     grid: &CubeSphere,
     geo: &[Geo],
@@ -2842,7 +2890,7 @@ fn diagnose_circulation(
         .zip(temperature.par_chunks(n))
         .for_each(|((out, lat), slice)| {
             out.resize(n, [0.0; 3]);
-            *lat = monthly_circulation(rings, out, grid, geo, slice, tilt_deg, rotation);
+            *lat = monthly_circulation(model, out, grid, geo, slice, tilt_deg, rotation);
         });
     itcz
 }
@@ -2946,28 +2994,25 @@ fn surface_wind(
     cell: usize,
     itcz: &[f64; LON_BINS],
     rotation: &Rotation,
+    balance: Option<&atmosphere::Balance>,
 ) -> [f64; 3] {
     let place = &geo[cell];
     let phi_itcz = interpolate_itcz(itcz, place.lon);
     let phi_p = circulation_latitude(place.lat.to_degrees(), phi_itcz);
-    let (mut zonal, mut meridional) = band_wind(phi_p, rotation.phi_h_deg, rotation.phi_f_deg);
+    let belt = band_wind(phi_p, rotation.phi_h_deg, rotation.phi_f_deg);
     let frame = Frame {
         pos: place.pos,
         east: place.east,
         north: place.north,
     };
     let (gx, gy) = tangent_gradient(grid, anomaly, cell, &frame, |nb| geo[nb as usize].pos);
-    let scale = THERMAL_SCALE * place.lat.cos().powi(2);
-    let mut thermal_u = scale * gx;
-    let mut thermal_v = scale * gy;
-    let magnitude = (thermal_u * thermal_u + thermal_v * thermal_v).sqrt();
-    if magnitude > THERMAL_CAP_MS {
-        let capped = THERMAL_CAP_MS / magnitude;
-        thermal_u *= capped;
-        thermal_v *= capped;
-    }
-    zonal += thermal_u;
-    meridional += thermal_v;
+    let (zonal, meridional) = if let Some(balance) = balance {
+        balance.wind(belt, (gx, gy))
+    } else {
+        let scale = THERMAL_SCALE * place.lat.cos().powi(2);
+        let (du, dv) = atmosphere::limit(scale * gx, scale * gy, THERMAL_CAP_MS);
+        (belt.0 + du, belt.1 + dv)
+    };
     [
         zonal * place.east[0] + meridional * place.north[0],
         zonal * place.east[1] + meridional * place.north[1],

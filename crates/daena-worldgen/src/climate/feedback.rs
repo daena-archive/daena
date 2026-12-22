@@ -92,7 +92,7 @@ fn feedback_study() {
                 spin.years, spin.delta_k, spin.rms_k
             );
             let itcz = diagnose_circulation(
-                &spin.rings,
+                &spin.circulation,
                 &mut wind,
                 &grid,
                 &geo,
@@ -102,7 +102,7 @@ fn feedback_study() {
             );
             let mut first = MonthlyWind::default();
             diagnose_circulation(
-                &spin.rings,
+                &spin.circulation,
                 &mut first,
                 &grid,
                 &geo,

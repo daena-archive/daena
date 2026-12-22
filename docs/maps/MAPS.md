@@ -792,6 +792,14 @@ Annual winds reflect both the direction and duration of seasonal winds.
 Opposing winds can produce a weak annual average even where individual
 seasons have strong winds.
 
+The large-scale wind belts shift with the seasonal temperature pattern.
+Within each belt, warm regions relative to their latitude draw air
+inward. Rotation turns that flow to the right in the north and left in
+the south. Ridges slow flow across their slopes more than along them.
+These winds describe a seasonal balance. They can turn around a warm
+continent or a mountain range, but they do not track individual weather
+systems. A uniform ocean can still have long stretches of steady wind.
+
 Each seasonal upper-ocean current estimates a steady balance between
 wind stress, rotation and drag in connected water. Land and grounded ice
 block flow. Floating ice shields the water from wind and can drift with

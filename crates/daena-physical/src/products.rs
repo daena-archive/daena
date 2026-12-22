@@ -706,8 +706,9 @@ pub(crate) fn build_view_raster(
                     let lon = -180.0 + 360.0 * (col as f64 + 0.5) / f64::from(width);
                     let direction = direction_from_lat_lon(lat, lon);
                     let source = world.grid.cell_at(direction);
-                    let sample = world.grid.bilinear_sampler(direction);
-                    let sample_coarse = coarse.bilinear_sampler(direction);
+                    let point = worldgen::CubePoint::from(direction);
+                    let sample = world.grid.bilinear_sampler(point);
+                    let sample_coarse = coarse.bilinear_sampler(point);
                     let wind_at = wind_sampler(world, direction, &sample_coarse);
                     let [summer, winter] = world.climate_months_at_point(
                         lat,

@@ -23,20 +23,22 @@ fn transport_error(b: &Basin, a: &[f64], reference: &[f64]) -> f64 {
 }
 
 #[test]
-fn broad_ocean_can_finish_damped_relaxation_before_a_cold_retry() {
-    let mut settings = WorldSettings {
-        seed: 7,
-        resolution: 128,
-        ..Preset::WaterWorld.settings()
-    };
-    settings.planet.eccentricity = 0.01671;
-    let world = generate(&settings, &mut NoProgress).unwrap();
-    assert!(world
-        .climate_field
-        .ocean_current_ms
-        .iter()
-        .flatten()
-        .all(|v| v.is_finite()));
+fn broad_ocean_converges_with_damped_relaxation_or_a_cold_retry() {
+    for seed in [7, 831_429] {
+        let mut settings = WorldSettings {
+            seed,
+            resolution: 128,
+            ..Preset::WaterWorld.settings()
+        };
+        settings.planet.eccentricity = 0.01671;
+        let world = generate(&settings, &mut NoProgress).unwrap();
+        assert!(world
+            .climate_field
+            .ocean_current_ms
+            .iter()
+            .flatten()
+            .all(|v| v.is_finite()));
+    }
 }
 
 #[test]
@@ -104,7 +106,7 @@ fn ocean_transport_refinement() {
         // Published winds already include the heat response. Recover the
         // actual predictor winds and ice used to drive the final solve.
         climate::diagnose_circulation(
-            &spin.rings,
+            &spin.circulation,
             &mut wind,
             &grid,
             &geo,

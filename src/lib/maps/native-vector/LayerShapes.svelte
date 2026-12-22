@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { Crosshair, GripVertical, Hexagon, MapPin, Pencil, Route } from "@lucide/svelte";
 import { featureName, type VectorFeature } from "./types";
 
@@ -39,7 +40,7 @@ const end = $derived(Math.min(start + pageSize, shapes.length));
 
 {#if shapes.length}
   <details bind:open={expanded}>
-    <summary>Shapes ({shapes.length})</summary>
+    <summary>{$ui("Shapes ({0})", shapes.length)}</summary>
     {#if expanded}
       {#each shapes.slice(start, end) as shape, i (shape.id)}
         {@const type = shape.geometry.type}
@@ -49,7 +50,7 @@ const end = $derived(Math.min(start + pageSize, shapes.length));
           {#if renaming === shape.id}
             <input
               use:focusName
-              aria-label={`Rename ${name}`}
+              aria-label={$ui("Rename {0}", name)}
               maxlength="256"
               value={featureName(shape) ?? ""}
               onblur={(event) => finishRename(shape.id, event.currentTarget.value)}
@@ -63,7 +64,7 @@ const end = $derived(Math.min(start + pageSize, shapes.length));
               <span
                 class="grip"
                 aria-hidden="true"
-                title="Drag to another drawing layer or select and use Move to layer"
+                title={$ui("Drag to another drawing layer or select and use Move to layer")}
                 onpointerdown={(event) => ondragshape?.(event, shape.id)}><GripVertical size={13} /></span>
             {/if}
             <button
@@ -71,31 +72,31 @@ const end = $derived(Math.min(start + pageSize, shapes.length));
               type="button"
               disabled={!visible}
               aria-pressed={selected.has(shape.id)}
-              title={visible ? name : "Show this layer to select shapes"}
+              title={visible ? name : $ui("Show this layer to select shapes")}
               onclick={(event) => onselect(shape.id, event.shiftKey)}>
               <Icon size={13} aria-hidden="true" /><span>{name}</span>
             </button>
             {#if onrename}
               <button
                 type="button"
-                aria-label={`Rename ${name}`}
-                title="Rename shape"
+                aria-label={$ui("Rename {0}", name)}
+                title={$ui("Rename shape")}
                 onclick={() => (renaming = shape.id)}><Pencil size={12} /></button>
             {/if}
             <button
               type="button"
               disabled={!visible}
-              aria-label={`Fit ${name}`}
-              title="Fit shape"
+              aria-label={$ui("Fit {0}", name)}
+              title={$ui("Fit shape")}
               onclick={() => onfit(shape.id)}><Crosshair size={13} aria-hidden="true" /></button>
           {/if}
         </div>
       {/each}
       {#if shapes.length > pageSize}
         <div class="pages">
-          <button type="button" disabled={!start} onclick={() => (offset = start - pageSize)}>Previous</button>
+          <button type="button" disabled={!start} onclick={() => (offset = start - pageSize)}>{$ui("Previous")}</button>
           {start + 1}–{end}
-          <button type="button" disabled={end === shapes.length} onclick={() => (offset = end)}>Next</button>
+          <button type="button" disabled={end === shapes.length} onclick={() => (offset = end)}>{$ui("Next")}</button>
         </div>
       {/if}
     {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import type { Snippet } from "svelte";
 import { onDestroy, tick } from "svelte";
 import { Check, ChevronDown, Pin, Plus, X } from "@lucide/svelte";
@@ -717,7 +718,7 @@ onDestroy(() => cancelDrag());
   class:focused={hasSide && focused}>
   <div
     role="tablist"
-    aria-label="Open tabs"
+    aria-label={$ui("Open tabs")}
     class="tab-list"
     tabindex="-1"
     bind:this={tabListEl}
@@ -753,8 +754,8 @@ onDestroy(() => cancelDrag());
             type="button"
             class="tab-close"
             tabindex="-1"
-            aria-label={`Close ${tab.title}`}
-            title="Close tab"
+            aria-label={$ui("Close {0}", tab.title)}
+            title={$ui("Close tab")}
             onclick={() => closeTab(tab.id)}><X size={12} strokeWidth={1.8} aria-hidden="true" /></button
           >{/if}
       </div>
@@ -763,8 +764,8 @@ onDestroy(() => cancelDrag());
   <button
     type="button"
     class="tab-new"
-    aria-label="New tab"
-    title="New tab"
+    aria-label={$ui("New tab")}
+    title={$ui("New tab")}
     disabled={tabs.length >= TAB_GROUP_LIMIT}
     onclick={newTab}>
     <Plus size={14} strokeWidth={1.8} aria-hidden="true" />
@@ -773,10 +774,10 @@ onDestroy(() => cancelDrag());
       bind:this={allTabsButton}
       type="button"
       class="tab-new tab-all"
-      aria-label="All tabs"
+      aria-label={$ui("All tabs")}
       aria-haspopup="menu"
       aria-expanded={popoverKind === "list"}
-      title="All tabs"
+      title={$ui("All tabs")}
       onclick={() => toggleTabList(allTabsButton)}
       ><ChevronDown size={14} strokeWidth={1.8} aria-hidden="true" /></button
     >{/if}
@@ -784,7 +785,7 @@ onDestroy(() => cancelDrag());
       bind:this={narrowButton}
       type="button"
       class="tab-narrow"
-      aria-label={`Tabs: ${activeTabModel.title}`}
+      aria-label={$ui("Tabs: {0}", activeTabModel.title)}
       title={activeTabModel.tooltip}
       aria-haspopup="menu"
       aria-expanded={narrow && popoverKind !== null}
@@ -807,23 +808,23 @@ onDestroy(() => cancelDrag());
     class:compact={narrow}
     role="menu"
     tabindex="-1"
-    aria-label={popoverKind === "list" ? "All tabs" : "Tab actions"}
+    aria-label={popoverKind === "list" ? $ui("All tabs") : $ui("Tab actions")}
     data-shell-popover={popoverKind === "list" ? "tab-list" : "tab-menu"}
     style={menuStyle}
     oncontextmenu={(event) => event.preventDefault()}>
     {#if popoverKind === "list"}
       {#if narrow}
-        {@render actionItem("New tab", tabs.length >= TAB_GROUP_LIMIT, onNew)}
+        {@render actionItem($ui("New tab"), tabs.length >= TAB_GROUP_LIMIT, onNew)}
         <div role="separator"></div>
       {/if}
-      <div class="tab-choices" role="group" aria-label="Open tabs">
+      <div class="tab-choices" role="group" aria-label={$ui("Open tabs")}>
         {#each tabs as tab (tab.id)}
           <button
             type="button"
             role="menuitemradio"
             tabindex="-1"
             aria-checked={tab.active}
-            aria-label={tab.pinned ? `${tab.tooltip}, pinned` : tab.tooltip}
+            aria-label={tab.pinned ? $ui("{0}, pinned", tab.tooltip) : tab.tooltip}
             title={tab.tooltip}
             oncontextmenu={(event) => openNarrowActions(event, tab.id)}
             onkeydown={(event) => openNarrowActions(event, tab.id)}
@@ -839,22 +840,22 @@ onDestroy(() => cancelDrag());
     {/if}
     {#if menuTab}
       {#if narrow}
-        <div class="action-heading" title={menuTab.tooltip}>Actions for {menuTab.title}</div>
+        <div class="action-heading" title={menuTab.tooltip}>{$ui("Actions for {0}", menuTab.title)}</div>
       {/if}
-      {@render actionItem(menuTab.pinned ? "Unpin tab" : "Pin tab", false, () => onPin(menuTab.id, !menuTab.pinned))}
-      {@render actionItem("Duplicate tab", !canDuplicate(menuTab.id), () => onDuplicate(menuTab.id))}
-      {@render actionItem("Move left", moveDisabled(-1), () => onMove(menuTab.id, menuIndex - 1))}
-      {@render actionItem("Move right", moveDisabled(1), () => onMove(menuTab.id, menuIndex + 1))}
-      {@render actionItem("Move to other side", moveSideDisabled, () => void moveFromMenu(menuTab.id))}
-      {#if hasSide}{@render actionItem("Close other side", !canCloseSide, onCloseSide)}{/if}
+      {@render actionItem(menuTab.pinned ? $ui("Unpin tab") : $ui("Pin tab"), false, () => onPin(menuTab.id, !menuTab.pinned))}
+      {@render actionItem($ui("Duplicate tab"), !canDuplicate(menuTab.id), () => onDuplicate(menuTab.id))}
+      {@render actionItem($ui("Move left"), moveDisabled(-1), () => onMove(menuTab.id, menuIndex - 1))}
+      {@render actionItem($ui("Move right"), moveDisabled(1), () => onMove(menuTab.id, menuIndex + 1))}
+      {@render actionItem($ui("Move to other side"), moveSideDisabled, () => void moveFromMenu(menuTab.id))}
+      {#if hasSide}{@render actionItem($ui("Close other side"), !canCloseSide, onCloseSide)}{/if}
       <div role="separator"></div>
-      {@render actionItem("Close tab", false, () => onClose(menuTab.id))}
-      {@render actionItem("Close other tabs", closeOthersDisabled(), () => onCloseOthers(menuTab.id))}
-      {@render actionItem("Close tabs to the right", closeRightDisabled(), () => onCloseToRight(menuTab.id))}
-      {@render actionItem("Close all tabs", closeAllDisabled(), () => onCloseAll(menuTab.id))}
+      {@render actionItem($ui("Close tab"), false, () => onClose(menuTab.id))}
+      {@render actionItem($ui("Close other tabs"), closeOthersDisabled(), () => onCloseOthers(menuTab.id))}
+      {@render actionItem($ui("Close tabs to the right"), closeRightDisabled(), () => onCloseToRight(menuTab.id))}
+      {@render actionItem($ui("Close all tabs"), closeAllDisabled(), () => onCloseAll(menuTab.id))}
       <div role="separator"></div>
     {/if}
-    {@render actionItem("Reopen closed tab", !canReopen, () => onReopen())}
+    {@render actionItem($ui("Reopen closed tab"), !canReopen, () => onReopen())}
   </div>
 {/if}
 

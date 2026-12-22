@@ -1,3 +1,4 @@
+import { localizeUi } from "../i18n/ui.ts";
 import { parseCalendarDate } from "$lib/date";
 import { buildModuleContext } from "$lib/modules/context";
 import { project } from "$lib/project/client";

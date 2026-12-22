@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { tick, untrack } from "svelte";
 import {
   ChartColumn,
@@ -228,28 +229,28 @@ $effect(() => {
 
 <div class="preview">
   {#if products}
-    <div class="toolbar" role="group" aria-label="Preview controls">
+    <div class="toolbar" role="group" aria-label={$ui("Preview controls")}>
       <div class="map-view">
         {#if !reviewing}
           <button
             type="button"
-            aria-label={expanded ? "Show settings" : "Hide settings"}
-            title={expanded ? "Show settings" : "Hide settings"}
+            aria-label={expanded ? $ui("Show settings") : $ui("Hide settings")}
+            title={expanded ? $ui("Show settings") : $ui("Hide settings")}
             onclick={() => (expanded = !expanded)}>
             {#if expanded}<PanelLeftOpen size={17} />{:else}<PanelLeftClose size={17} />{/if}
           </button>
         {/if}
         <label
-          ><span>View</span>
+          ><span>{$ui("View")}</span>
           <select disabled={busy} value={display.view} onchange={(e) => changeView("view", e.currentTarget)}>
-            {#each Object.entries(views) as [id, name]}<option value={id}>{name}</option>{/each}
+            {#each Object.entries(views) as [id, name]}<option value={id}>{$ui(name)}</option>{/each}
           </select>
         </label>
         {#if seasonal}
           <label
-            ><span>Season</span>
+            ><span>{$ui("Season")}</span>
             <select disabled={busy} value={display.season} onchange={(e) => changeView("season", e.currentTarget)}>
-              {#each Object.entries(seasons) as [id, name]}<option value={id}>{name}</option>{/each}
+              {#each Object.entries(seasons) as [id, name]}<option value={id}>{$ui(name)}</option>{/each}
             </select>
           </label>
         {/if}
@@ -260,17 +261,17 @@ $effect(() => {
           <button
             type="button"
             aria-expanded={tool === item.name}
-            title={item.name}
+            title={$ui(item.name)}
             onclick={(e) => toggleTool(item.name, e.currentTarget)}>
-            <Icon size={16} /><span>{item.name}</span>
+            <Icon size={16} /><span>{$ui(item.name)}</span>
           </button>
         {/each}
       </div>
       <div class="zoom">
-        <button type="button" aria-label="Zoom out" title="Zoom out" onclick={() => zoom(-1)}
+        <button type="button" aria-label={$ui("Zoom out")} title={$ui("Zoom out")} onclick={() => zoom(-1)}
           ><Minus size={16} /></button>
-        <button type="button" aria-label="Zoom in" title="Zoom in" onclick={() => zoom(1)}><Plus size={16} /></button>
-        <button type="button" onclick={fit} title="Fit world"><Scan size={16} />Fit world</button>
+        <button type="button" aria-label={$ui("Zoom in")} title={$ui("Zoom in")} onclick={() => zoom(1)}><Plus size={16} /></button>
+        <button type="button" onclick={fit} title={$ui("Fit world")}><Scan size={16} />{$ui("Fit world")}</button>
       </div>
     </div>
   {/if}
@@ -282,19 +283,19 @@ $effect(() => {
       bind:this={host}
       role="application"
       tabindex={products ? 0 : -1}
-      aria-label="Physical world map. Arrow keys pan. Enter inspects the centre."
+      aria-label={$ui("Physical world map. Arrow keys pan. Enter inspects the centre.")}
       onkeydown={(e) => {
         if (e.key === "Enter" && editor) inspect(editor.currentView().center);
       }}>
     </div>
     {#if !products && !busy}
-      <div class="empty">Generate a preview to explore the terrain and climate.</div>
+      <div class="empty">{$ui("Generate a preview to explore the terrain and climate.")}</div>
     {/if}
     {#if tool && products}
-      <section class="drawer" aria-label={tool}>
+      <section class="drawer" aria-label={$ui(tool)}>
         <header>
-          <h3>{tool === "Legend" ? views[display.view] : tool}</h3>
-          <button type="button" aria-label="Close panel" bind:this={dismiss} onclick={closeTool}
+          <h3>{tool === "Legend" ? $ui(views[display.view]) : $ui(tool)}</h3>
+          <button type="button" aria-label={$ui("Close panel")} bind:this={dismiss} onclick={closeTool}
             ><X size={16} /></button>
         </header>
         {#if tool === "Layers"}
@@ -304,12 +305,12 @@ $effect(() => {
                 type="checkbox"
                 checked={display[key]}
                 disabled={busy}
-                onchange={(e) => changeLayer(key, e.currentTarget)} />{overlays[key]}</label>
+                onchange={(e) => changeLayer(key, e.currentTarget)} />{$ui(overlays[key])}</label>
           {/each}
-          {#if display.view === "wind"}<p>Wind streamlines follow the selected season.</p>{/if}
-          {#if !hasInlandWater}<p>No inland water is visible at this scale.</p>{/if}
-          {#if display.view === "terrain" && !hasIce}<p>This world has no ice cover.</p>{/if}
-          {#if !products.hazards.metrics.volcanicSourceCount}<p>This world has no volcanic centres.</p>{/if}
+          {#if display.view === "wind"}<p>{$ui("Wind streamlines follow the selected season.")}</p>{/if}
+          {#if !hasInlandWater}<p>{$ui("No inland water is visible at this scale.")}</p>{/if}
+          {#if display.view === "terrain" && !hasIce}<p>{$ui("This world has no ice cover.")}</p>{/if}
+          {#if !products.hazards.metrics.volcanicSourceCount}<p>{$ui("This world has no volcanic centres.")}</p>{/if}
         {:else if tool === "Location" && reading}
           <strong>{reading.coordinates}</strong>
           <p>{reading.headline}</p>
@@ -318,62 +319,63 @@ $effect(() => {
           <MapperStats climate={products.climate} hydrology={products.hydrology} hazards={products.hazards} />
         {:else}
           {#if seasonal}<p>
-              {seasons[display.season]}{display.season !== "annual" ? " solstice" : ""}
+              {display.season !== "annual" ? $ui("{0} solstice", $ui(seasons[display.season])) : $ui(seasons[display.season])}
               {#if display.view === "precipitation"}
-                · {display.season === "annual" ? "mm per year" : "mm in the solstice month"}{/if}
+                · {display.season === "annual" ? $ui("mm per year") : $ui("mm in the solstice month")}{/if}
             </p>{/if}
           {#if ["temperature", "precipitation", "aridity", "freeze"].includes(display.view)}
-            <p>Colours show land conditions. Ocean colours show depth.</p>
+            <p>{$ui("Colours show land conditions. Ocean colours show depth.")}</p>
           {/if}
           {#if display.view === "storm" || display.view === "storm-track"}<p>
-              Relative to this world’s peak. The scale does not give event probabilities.
+              {$ui("Relative to this world’s peak. The scale does not give event probabilities.")}
             </p>{/if}
           {#if scale}
             <div class="bar" style:background={"linear-gradient(to right, " + scale[0] + ")"}></div>
-            <div class="ends"><span>{scale[1]}</span><span>{scale[2]}</span></div>
+            <div class="ends"><span>{$ui(scale[1])}</span><span>{$ui(scale[2])}</span></div>
           {/if}
           {#if display.view === "terrain"}
             <div class="bar sea"></div>
-            <div class="ends"><span>Shallows</span><span>4,000+ m deep</span></div>
-            {#if display.iceVisible && hasIce}<p><i style:background="#e8f2f8"></i>Land ice or perennial sea ice</p>
-              <p><i style:background="#94c5dc"></i>Seasonal sea ice</p>{/if}
+            <div class="ends"><span>{$ui("Shallows")}</span><span>{$ui("4,000+ m deep")}</span></div>
+            {#if display.iceVisible && hasIce}<p><i style:background="#e8f2f8"></i>{$ui("Land ice or perennial sea ice")}</p>
+              <p><i style:background="#94c5dc"></i>{$ui("Seasonal sea ice")}</p>{/if}
           {:else if display.view === "biome"}
             {#each products.climate.biomeLegend as entry}
-              <div><i style:background={entry.fill}></i>{entry.name}</div>
+              <div><i style:background={entry.fill}></i>{$ui(entry.name)}</div>
             {/each}
           {:else if display.view === "freeze"}
-            <p><i style:background="#d2e6f5"></i>Both solstices below 0 °C</p>
-            <p><i style:background="#aad2e6"></i>One solstice below 0 °C</p>
-            <p>Terrain colours remain where neither solstice freezes. See Terrain for ice cover.</p>
+            <p><i style:background="#d2e6f5"></i>{$ui("Both solstices below 0 °C")}</p>
+            <p><i style:background="#aad2e6"></i>{$ui("One solstice below 0 °C")}</p>
+            <p>{$ui("Terrain colours remain where neither solstice freezes. See Terrain for ice cover.")}</p>
           {:else if display.view === "aridity"}
-            <p>Share of evaporative demand that rainfall leaves unmet.</p>
+            <p>{$ui("Share of evaporative demand that rainfall leaves unmet.")}</p>
           {:else if display.view === "storm"}
-            <p>Potential for storm formation over warm seas. Wind shear can suppress formation.</p>
+            <p>{$ui("Potential for storm formation over warm seas. Wind shear can suppress formation.")}</p>
           {:else if display.view === "storm-track"}
-            <p>Potential paths of storms carried by prevailing winds. These patterns describe long-term conditions.</p>
+            <p>{$ui("Potential paths of storms carried by prevailing winds. These patterns describe long-term conditions.")}</p>
           {/if}
           {#if display.view !== "biome" && display.lakesVisible && hasInlandWater}<p>
-              <i style:background="#2a848a"></i>Inland water
+              <i style:background="#2a848a"></i>{$ui("Inland water")}
             </p>{/if}
           {#if display.view === "wind" || display.windsVisible}
             <p>
-              {display.view === "wind" ? "Streamlines" : "Annual streamlines"} taper downwind. Wider strokes show stronger
-              winds, with mid-width at 6 m/s.
+              {display.view === "wind"
+                ? $ui("Streamlines taper downwind. Wider strokes show stronger winds, with mid-width at 6 m/s.")
+                : $ui("Annual streamlines taper downwind. Wider strokes show stronger winds, with mid-width at 6 m/s.")}
             </p>
-            <p><i style:background="#48a8e8"></i>Westward <i style:background="#e89c30"></i>Eastward</p>
-            <p><i style:background="#40c4a8"></i>Northward <i style:background="#c460a8"></i>Southward</p>
+            <p><i style:background="#48a8e8"></i>{$ui("Westward")} <i style:background="#e89c30"></i>{$ui("Eastward")}</p>
+            <p><i style:background="#40c4a8"></i>{$ui("Northward")} <i style:background="#c460a8"></i>{$ui("Southward")}</p>
           {/if}
           {#if display.earthquakeHazardVisible || display.volcanicHazardVisible}<p>
-              Hazard percentages measure relative potential over time.
+              {$ui("Hazard percentages measure relative potential over time.")}
             </p>{/if}
           {#if display.earthquakeHazardVisible}<p>
-              <i style:background="#e24e40"></i>Earthquake potential · red deepens to 40%
+              <i style:background="#e24e40"></i>{$ui("Earthquake potential · red deepens to 40%")}
             </p>{/if}
           {#if display.volcanicHazardVisible}<p>
-              <i style:background="#ec8e30"></i>Eruption potential · amber deepens to 40%
+              <i style:background="#ec8e30"></i>{$ui("Eruption potential · amber deepens to 40%")}
             </p>{/if}
           {#if display.volcanicSourcesVisible}<p>
-              ▲ Volcanoes · red for vigorous activity, orange for moderate, grey for lower activity.
+              {$ui("▲ Volcanoes · red for vigorous activity, orange for moderate, grey for lower activity.")}
             </p>{/if}
         {/if}
       </section>
@@ -388,14 +390,14 @@ $effect(() => {
             <strong>{reading.coordinates}</strong><br />
             {reading.headline}
           </div>
-        {:else}Select a location to inspect it, or focus the map and press Enter.{/if}
+        {:else}{$ui("Select a location to inspect it, or focus the map and press Enter.")}{/if}
       </div>
       {#if point}
         <button
           type="button"
           aria-expanded={tool === "Location"}
-          onclick={(e) => toggleTool("Location", e.currentTarget)}>Details</button>
-        <button type="button" aria-label="Clear location" disabled={busy} onclick={clearLocation}
+          onclick={(e) => toggleTool("Location", e.currentTarget)}>{$ui("Details")}</button>
+        <button type="button" aria-label={$ui("Clear location")} disabled={busy} onclick={clearLocation}
           ><X size={15} /></button
         >{/if}
     </div>

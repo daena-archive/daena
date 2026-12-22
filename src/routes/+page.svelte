@@ -1,4 +1,9 @@
 <script lang="ts">
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { manifestText, schemaLabels, setPackageLocalizations } from "$lib/i18n/manifest-copy";
+import { ui } from "$lib/i18n/ui";
+import { displayLanguage, menuCatalogs, messages } from "$lib/i18n";
+import { loreFieldLabel, loreTypeLabel } from "$lib/i18n/lore-labels";
 import { remoteTarget } from "$lib/ai/remote";
 import { onMount, tick, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
@@ -179,7 +184,7 @@ import { focusTabControl, watchTabStripLayout } from "$lib/shell/tab-strip-focus
 import {
   breadcrumbViewLabel,
   houseTreeTabPresentation,
-  inactiveTabTooltip,
+  inactiveTabLabels,
   shellBreadcrumbs,
   tabTitleFromBreadcrumbs,
 } from "$lib/shell/breadcrumbs";
@@ -230,7 +235,7 @@ import {
 import { HOUSE_TYPE, PERSON_TYPE } from "$lib/houses/model.ts";
 import EntityIdentityDialog from "$lib/entity-lifecycle/EntityIdentityDialog.svelte";
 import MutationStatus from "$lib/entity-lifecycle/MutationStatus.svelte";
-import { archiveConfirmOptions, archivedToastMessage } from "$lib/entity-lifecycle/archive.ts";
+import { archiveConfirmOptions } from "$lib/entity-lifecycle/archive.ts";
 import {
   namesakeContext,
   describeNamesakes,
@@ -277,7 +282,7 @@ import {
 import { isEmptyFieldValue } from "$lib/fields/persistence";
 import { fieldDisplayValue } from "$lib/fields/values";
 import { defaultCreateFieldValue, isCreateDropdownField, isCreateValuePopulated } from "$lib/shell/create-form-values";
-import { friendlyError } from "$lib/shell/errors";
+import { friendlyError, rawErrorMessage } from "$lib/shell/errors";
 import { isMapsProviderField } from "$lib/maps/provider-fields";
 installShellEditorHost();
 setShellEntityOpener((entityId, options) => {
@@ -328,8 +333,9 @@ let ready = $state(false);
 let error = $state("");
 let projectTransitionBusy = $state(false);
 let projectTransitionMessage = $state("");
+let projectTransitionClosing = $state(false);
 function homeNewTab(): NewTab {
-  return { id: crypto.randomUUID(), location: { kind: "home" }, title: "Home", icon: { kind: "home" } };
+  return { id: crypto.randomUUID(), location: { kind: "home" }, title: $ui("Home"), icon: { kind: "home" } };
 }
 function freshShellTabs(): ShellTabsState {
   return createTabsState(homeNewTab(), "main", Date.now());
@@ -548,9 +554,25 @@ let lifecycleToast = $state<LifecycleToast | null>(null);
 let lifecycleToastHovered = $state(false);
 let lifecycleToastFocused = $state(false);
 let modules = $state<InstalledModule[]>([]);
+let installedLocalizations = $state<InstalledModule[]>([]);
+$effect(() => setPackageLocalizations(modules.length ? modules : installedLocalizations));
 let globalQuery = $state("");
 let quickOpenOpen = $state(false);
 let quickOpenSearchLoading = $state(false);
+let lastLanguageSyncKey = "";
+$effect(() => {
+  document.documentElement.lang = $displayLanguage;
+  const menu = menuCatalogs[$displayLanguage];
+  const windowTitles = Object.fromEntries(
+    modules.map(({ id, name }) => [id, { source: name, title: $manifestText(id, "module", id, name) }]),
+  );
+  const key = JSON.stringify([$displayLanguage, menu, windowTitles]);
+  if (key === lastLanguageSyncKey) return;
+  lastLanguageSyncKey = key;
+  void project.pluginLanguageSync($displayLanguage, menu, windowTitles).catch(() => {
+    if (lastLanguageSyncKey === key) lastLanguageSyncKey = "";
+  });
+});
 // At desktop zoom a stacked navigation bar can consume the entire viewport.
 // Keep the user's rail preference intact when zoom returns to normal.
 const compactWindow = new MediaQuery("(max-width: 760px) and (max-height: 600px)");
@@ -581,6 +603,7 @@ let moduleSchemaPackage = $state<{
 } | null>(null);
 let moduleSchemaBusy = $state(false);
 let moduleSchemaMessage = $state("");
+let moduleSchemaMessageIsError = $state(false);
 let moduleSchemaRevision = $state(0);
 let moduleSchemaContentRevision = $state("");
 let moduleSchemaConflict = $state(false);
@@ -680,7 +703,7 @@ function schemaReferenceEntityTypes(moduleId: string | null) {
       for (const entityType of schema.entityTypes ?? []) {
         if (seen.has(entityType.id)) continue;
         seen.add(entityType.id);
-        types.push({ id: entityType.id, name: entityType.name });
+        types.push({ id: entityType.id, name: $manifestText(dependency.id, "type", entityType.id, entityType.name) });
       }
     }
   }
@@ -861,12 +884,21 @@ function manifestForWorkspaceSection(target: WorkspaceSection): ModuleManifest |
 function sectionEntityTypeDefs(target: WorkspaceSection) {
   return (
     manifestForWorkspaceSection(target)?.schemas.flatMap((schema) =>
-      schema.entityTypes.map((entityType) => ({ id: entityType.id, name: entityType.name })),
+      schema.entityTypes.map((entityType) => ({ id: entityType.id, name: $manifestText(workspaceModuleId(target), "type", entityType.id, entityType.name) })),
     ) ?? []
   );
 }
+function builtinCollectionLabel(id: string, label: string) {
+  if (id === "events") return $ui("Events");
+  if (id === "calendars") return $ui("Calendars");
+  if (id === "manuscripts") return $ui("Manuscripts");
+  if (id === "reference") return $ui("Reference");
+  return label;
+}
 function collectionTabsFor(target: WorkspaceSection) {
-  return workspaceCollectionTabs(target, sectionEntityTypeDefs(target));
+  return workspaceCollectionTabs(target, sectionEntityTypeDefs(target)).map((tab) => ({
+    ...tab, label: builtinCollectionLabel(tab.id, tab.label),
+  }));
 }
 function activeCollectionTab(
   target: WorkspaceSection = focusedLocation().section,
@@ -877,7 +909,19 @@ function activeCollectionTab(
   return (id ? tabs.find((tab) => tab.id === id) : undefined) ?? tabs[0];
 }
 function workspaceViewNavItems(loc: LocationStore) {
-  return workspaceSectionViewNav(loc.section, sectionEntityTypeDefs(loc.section));
+  const views = workspaceSectionViewNav(loc.section, sectionEntityTypeDefs(loc.section));
+  if (loc.section === "lore") {
+    const { library, wiki, graph } = $messages.workspace;
+    const labels: Record<string, string> = { library, wiki, graph };
+    return views.map((view) => ({ ...view, label: labels[view.id] ?? view.label }));
+  }
+  if (loc.section === "houses") {
+    return views.map((view) => ({
+      ...view,
+      label: view.id === "tree" ? $messages.workspace.tree : $messages.sections.houses,
+    }));
+  }
+  return views.map((view) => ({ ...view, label: view.id === "timeline" ? $ui("Timeline") : builtinCollectionLabel(view.id, view.label) }));
 }
 function enabledWorkspaceSections() {
   return workspaceSectionOrder.filter((target) =>
@@ -946,7 +990,7 @@ function workspaceNavigationItems(): WorkspaceNavigationItem[] {
         plugin,
         key: `workspace:${plugin.id}`,
         section: target,
-        title: workspaceSectionLabel(target),
+        title: workspaceSectionLabel(target, $messages.sections),
         beta: target === "maps",
         renderer: target === "maps" && view ? "maps" : "workspace",
         ...(view ? { view } : {}),
@@ -969,7 +1013,7 @@ function loreProfileEntityTypeOptions() {
     lore?.schemas.flatMap((schema) =>
       schema.entityTypes.map((type) => ({
         id: type.id.includes(":") ? type.id : `daena.lore:${type.id}`,
-        label: type.name,
+        label: $manifestText(lore.id, "type", type.id, type.name),
       })),
     ) ?? []
   );
@@ -1021,12 +1065,12 @@ function groupedEditTypes(): Array<{ heading: string; types: string[] }> {
     const secTypes = manifest.schemas.flatMap(schemaEntityTypeIds).filter((t) => enabled.has(t));
     if (secTypes.length === 0) continue;
     secTypes.sort((a, b) => entityTypeLabel(a).localeCompare(entityTypeLabel(b)));
-    groups.push({ heading: workspaceSectionLabel(sec), types: secTypes });
+    groups.push({ heading: workspaceSectionLabel(sec, $messages.sections), types: secTypes });
     for (const t of secTypes) enabled.delete(t);
   }
   if (enabled.size > 0) {
     const remaining = [...enabled].sort((a, b) => entityTypeLabel(a).localeCompare(entityTypeLabel(b)));
-    groups.push({ heading: "Other", types: remaining });
+    groups.push({ heading: $ui("Other"), types: remaining });
   }
   return groups;
 }
@@ -1046,17 +1090,17 @@ function editTypeWarning(): string | null {
   if (from === to) return null;
   // Maps and physical events have locked provider fields
   if (from === "daena.maps:world-map" || to === "daena.maps:world-map") {
-    return "Maps store provider fields that only apply to maps. Changing away will hide map layers and source, changing into a map cannot restore them.";
+    return $ui("Maps store provider fields that only apply to maps. Changing away will hide map layers and source, changing into a map cannot restore them.");
   }
   if (from === "daena.language:language" || to === "daena.language:language") {
-    return "Languages own lexemes, phonemes and grammar records. Those records require the language type and will become read-only if the type changes.";
+    return $ui("Languages own lexemes, phonemes and grammar records. Those records require the language type and will become read-only if the type changes.");
   }
   // Generic field/relationship hiding
   const hasPopulated =
     Object.entries(loc.fields).some(([, v]) => !isEmptyFieldValue(v)) || loc.relationships.length > 0;
   if (hasPopulated)
-    return "Fields and relationships that don't apply to the new type will be hidden but preserved. You can revert the type to restore them.";
-  return "The entry will move to the collection for the new type.";
+    return $ui("Fields and relationships that don't apply to the new type will be hidden but preserved. You can revert the type to restore them.");
+  return $ui("The entry will move to the collection for the new type.");
 }
 const definitions = (loc: LocationStore = focusedLocation()) => {
   const entityType =
@@ -1097,6 +1141,15 @@ function createGroups(): CreateGroup[] {
     groups.set(option.module.id, group);
   }
   return [...groups.values()];
+}
+function templateName(option: CreateOption) {
+  return $manifestText(option.module.id, "template", option.template.id, option.template.name);
+}
+function templateDescription(option: CreateOption) {
+  const text = option.template.description;
+  if (text?.trim()) return $manifestText(option.module.id, "templateDescription", option.template.id, text);
+  const label = entityTypeLabel(option.template.entityType, "");
+  return label ? $ui("Entry type: {0}", label) : $ui("Create an entry from this template.");
 }
 function iconForCreateOption(option: CreateOption): { icon: IconRef; pluginId: string; iconColor: EntityTypeColor } {
   const entityType = option.module.schemas
@@ -1178,10 +1231,11 @@ function chronologyCreateFields(option: CreateOption | null = selectedCreateOpti
   ];
 }
 function createChronologyWarnings() {
+  const moduleId = selectedCreateOption()?.module.id;
   return chronologyWarnings(
     chronologyCreateFields()
       .filter((item) => item.field.type === "date")
-      .map((item) => ({ label: item.field.label, value: createFieldValues[item.field.key] })),
+      .map((item) => ({ label: $manifestText(moduleId, "field", item.field.key, item.field.label), value: createFieldValues[item.field.key] })),
     createEraContexts,
     calendarDefinitions,
   );
@@ -1248,7 +1302,7 @@ function clearCreateDateField(key: string) {
 }
 
 function contextFor(currentSection = loc.section): ModuleContext {
-  if (!projectInfo?.root) throw new Error("No project is open");
+  if (!projectInfo?.root) throw new Error($ui("No project is open"));
   const moduleId =
     currentSection === "lore"
       ? "daena.lore"
@@ -1283,9 +1337,9 @@ function sectionEnabled(loc: LocationStore = focusedLocation()) {
   return modules.find((module) => module.id === workspaceModuleId(loc.section))?.enabled ?? false;
 }
 
-async function closeNativePluginWebviews() {
+async function closeNativePluginWebviews(includeDetached = true) {
   try {
-    await runWebviewOperation(() => project.closeAllPluginWebviews());
+    await runWebviewOperation(() => project.closeAllPluginWebviews(includeDetached));
   } catch {
     // The webview cleanup is best effort so browser previews remain usable.
   }
@@ -1724,7 +1778,7 @@ async function confirmWritingArchive(entityId: string, loc: LocationStore = focu
     loc.entityMutation.busy
   )
     return;
-  if (!(await confirmDialog(archiveConfirmOptions(target.name)))) {
+  if (!(await confirmDialog(archiveConfirmOptions(target.name, { copy: $messages.inspector })))) {
     returnToWritingActions(loc, entityId);
     return;
   }
@@ -1733,8 +1787,10 @@ async function confirmWritingArchive(entityId: string, loc: LocationStore = focu
   await archiveSelected(loc);
 }
 
-function pluginViewLabel(item: PluginNavigationItem) {
-  return item.plugin.name === item.view.title ? item.plugin.name : `${item.plugin.name} · ${item.view.title}`;
+function pluginViewLabel(item: { plugin: { id: string; name: string }; view: { id: string; title: string } }) {
+  const name = $manifestText(item.plugin.id, "module", item.plugin.id, item.plugin.name);
+  const title = $manifestText(item.plugin.id, "view", item.view.id, item.view.title);
+  return item.plugin.name === item.view.title ? name : `${name} · ${title}`;
 }
 
 function workspaceNavigationActive(target: WorkspaceSection) {
@@ -2071,30 +2127,21 @@ function dismissTransientMenus(): boolean {
   return dismissed;
 }
 
+function projectSectionLabel(destination: ProjectSection) {
+  if (destination === "data") return $ui("Project · Data & recovery");
+  if (destination === "extensions") return $ui("Project · Extensions");
+  if (destination === "fields") return $ui("Project · Fields & Types");
+  if (destination === "ai") return $ui("Project · AI");
+  if (destination === "snapshots") return $ui("Project · Snapshots");
+  if (destination === "archive") return $ui("Project · Archive");
+  if (destination === "advanced") return $ui("Project · Advanced");
+  return $messages.workspace.project;
+}
+
 function sectionLabel(loc: LocationStore = focusedLocation()) {
-  if (loc.showSettings) {
-    if (loc.settingsSurface === "application") return "Settings";
-    if (loc.projectSection === "data") return "Project · Data & recovery";
-    if (loc.projectSection === "extensions") return "Project · Extensions";
-    if (loc.projectSection === "fields") return "Project · Fields & Types";
-    if (loc.projectSection === "ai") return "Project · AI";
-    if (loc.projectSection === "snapshots") return "Project · Snapshots";
-    if (loc.projectSection === "archive") return "Project · Archive";
-    if (loc.projectSection === "advanced") return "Project · Advanced";
-    return "Project";
-  }
-  if (loc.projectHomeOpen) return "Home";
-  return loc.section === "lore"
-    ? "Lore library"
-    : loc.section === "timeline"
-      ? "Timeline"
-      : loc.section === "writing"
-        ? "Writing Studio"
-        : loc.section === "language"
-          ? "Languages"
-          : loc.section === "houses"
-            ? "Houses"
-            : "Maps";
+  if (loc.showSettings) return loc.settingsSurface === "application" ? $messages.common.settings : projectSectionLabel(loc.projectSection);
+  if (loc.projectHomeOpen) return $messages.workspace.home;
+  return workspaceSectionLabel(loc.section, $messages.sections);
 }
 
 function currentTabPresentation(loc: LocationStore = focusedLocation()): {
@@ -2103,7 +2150,7 @@ function currentTabPresentation(loc: LocationStore = focusedLocation()): {
   icon: TabIcon;
 } {
   const tab = activeCollectionTab(loc.section, loc);
-  const tabLabel = tab?.label;
+  const tabLabel = tab ? (tab.id === "reference" ? $ui("Reference pages") : tab.label) : null;
   const owner = loc.selected ? sectionForEntityType(loc.selected.entity_type) : null;
   const entityBelongs = Boolean(loc.selected) && (!owner || owner === loc.section);
   const plugin =
@@ -2117,19 +2164,16 @@ function currentTabPresentation(loc: LocationStore = focusedLocation()): {
     entityBelongs && !loc.projectHomeOpen && !loc.showSettings && !plugin ? (loc.selected?.name ?? null) : null;
   const specs = shellBreadcrumbs({
     home: loc.projectHomeOpen && !loc.showSettings,
+    homeLabel: $messages.workspace.home,
     settingsLabel: loc.showSettings ? sectionLabel(loc) : null,
-    sectionLabel: workspaceSectionLabel(loc.section),
+    sectionLabel: workspaceSectionLabel(loc.section, $messages.sections),
     viewLabel: breadcrumbViewLabel({
       section: loc.section,
       view: loc.currentWorkspaceLocationView(),
       tabLabel,
     }),
     entityName,
-    pluginLabel: plugin
-      ? plugin.plugin.name === plugin.view.title
-        ? plugin.plugin.name
-        : `${plugin.plugin.name} · ${plugin.view.title}`
-      : null,
+    pluginLabel: plugin ? pluginViewLabel(plugin) : null,
   });
   const { title, tooltip } = tabTitleFromBreadcrumbs(specs);
   const icon: TabIcon =
@@ -2148,6 +2192,13 @@ function currentTabPresentation(loc: LocationStore = focusedLocation()): {
 }
 
 function inactiveTabTitle(tab: ShellTab): string {
+  if (tab.location.kind === "home") return $messages.workspace.home;
+  if (tab.location.kind === "project") return projectSectionLabel(tab.location.section);
+  if (tab.location.kind === "settings") return $messages.common.settings;
+  if (tab.icon.kind === "plugin") {
+    const item = pluginNavigationItemByKey(tab.icon.key);
+    if (item) return pluginViewLabel(item);
+  }
   if (tab.icon.kind !== "entity") return tab.title;
   const entityId = tab.location.kind === "workspace" || tab.location.kind === "plugin" ? tab.location.entityId : null;
   if (!entityId) return tab.title;
@@ -2168,28 +2219,34 @@ function inactiveTabPresentation(tab: ShellTab) {
     location.kind === "workspace" && (location.section === "writing" || location.section === "timeline")
       ? collectionLabels[location.section].get(location.view)
       : undefined;
-  return { title, tooltip: inactiveTabTooltip(tab, title, label), icon: tab.icon };
+  return { ...inactiveTabLabels(tab, title, label), icon: tab.icon };
 }
 
 function createLabel(loc: LocationStore = focusedLocation()) {
-  if (loc.section === "lore") return defaultCreateOption(createOptions(), loc)?.template.name.toLowerCase() ?? "entry";
-  if (loc.section === "language") return "language";
-  if (loc.section === "maps") return "map";
-  if (loc.section === "houses") return "house";
+  if (loc.section === "lore") {
+    const option = defaultCreateOption(createOptions(), loc);
+    return (option ? templateName(option) : $messages.workspace.entry).toLocaleLowerCase($displayLanguage);
+  }
+  if (loc.section === "language") return $ui("language");
+  if (loc.section === "maps") return $ui("map");
+  if (loc.section === "houses") return $ui("house");
   const tab = activeCollectionTab(loc.section, loc);
-  if (!tab) return "entry";
-  if (tab.id === "events") return "event";
-  if (tab.id === "calendars") return "calendar";
-  if (tab.id === "manuscripts") return "manuscript";
-  if (tab.id === "reference") return "reference page";
+  if (!tab) return $ui("entry");
+  if (tab.id === "events") return $ui("event");
+  if (tab.id === "calendars") return $ui("calendar");
+  if (tab.id === "manuscripts") return $ui("manuscript");
+  if (tab.id === "reference") return $ui("reference page");
   return tab.label.toLowerCase();
 }
 
-function entityTypeLabel(entityType: string | null) {
-  if (!entityType) return "Uncategorized";
-  return entityTypePresentation(entityType)?.definition.name ?? entityType;
+function entityTypeLabel(entityType: string | null, fallback?: string) {
+  if (!entityType) return $messages.workspace.uncategorized;
+  const presentation = entityTypePresentation(entityType);
+  if (!presentation) return $schemaLabels.type(entityType, fallback);
+  return presentation.pluginId === "daena.lore"
+    ? loreTypeLabel($messages.loreTypes, entityType, presentation.definition.name)
+    : $manifestText(presentation.pluginId, "type", entityType, presentation.definition.name);
 }
-
 function allEntityTypesForSection(target: WorkspaceSection) {
   return new Set(manifestForWorkspaceSection(target)?.schemas.flatMap(schemaEntityTypeIds) ?? []);
 }
@@ -2302,7 +2359,7 @@ async function switchToTab(tabId: string): Promise<boolean> {
   if (found.group.id === shellTabs.activeGroupId && found.tab.id === activeTab(shellTabs).id) return true;
   if (!shellLocationAvailable(found.tab.location)) {
     await closeShellTab(tabId);
-    error = "That tab's workspace is no longer available.";
+    error = $ui("That tab's workspace is no longer available.");
     return false;
   }
   const changed = await applyTabsChange((state) => activateTab(state, tabId, Date.now()));
@@ -2621,10 +2678,10 @@ async function setProjectAiEnabled(enabled: boolean) {
   if (!projectInfo) return;
   if (enabled) {
     const confirmed = await confirmDialog({
-      title: "Enable AI for this project?",
+      title: $ui("Enable AI for this project?"),
       message:
-        "AI features become available in this project. Requests run through the configured provider; remote providers still require per-project consent before any context leaves this machine.",
-      confirmLabel: "Enable AI",
+        $ui("AI features become available in this project. Requests run through the configured provider; remote providers still require per-project consent before any context leaves this machine."),
+      confirmLabel: $ui("Enable AI"),
     });
     if (!confirmed) return;
   }
@@ -2657,7 +2714,7 @@ async function connectAiProvider() {
   if (!root) return;
   const endpoint = aiProvider.endpoint.trim();
   if (!endpoint) {
-    aiModelsMessage = "Enter an endpoint before connecting.";
+    aiModelsMessage = $ui("Enter an endpoint before connecting.");
     return;
   }
   if (aiStatusTimer !== null) window.clearTimeout(aiStatusTimer);
@@ -2683,9 +2740,9 @@ async function connectAiProvider() {
       );
     }
     if (aiModels.length === 0) {
-      aiModelsMessage = result.status.error ?? "No models were returned.";
+      aiModelsMessage = result.status.error ?? $ui("No models were returned.");
     } else {
-      aiModelsMessage = `${aiModels.length} model${aiModels.length === 1 ? "" : "s"} available.`;
+      aiModelsMessage = $ui(aiModels.length === 1 ? "{0} model available." : "{0} models available.", aiModels.length);
       if (!aiProvider.model.trim() && aiModels.length === 1) updateAiSetting("model", aiModels[0]);
     }
   } catch (cause) {
@@ -2731,11 +2788,11 @@ async function refreshAiIndexStatus() {
 }
 async function rebuildAiIndex() {
   if (!projectInfo?.aiEnabled) {
-    showAiIndexMessage("AI is disabled for this project. Enable AI in Project first.");
+    showAiIndexMessage($ui("AI is disabled for this project. Enable AI in Project first."));
     return;
   }
   if (!aiProvider.endpoint.trim() || !aiProvider.model.trim()) {
-    showAiIndexMessage("Configure the active provider endpoint and model before building the semantic index.");
+    showAiIndexMessage($ui("Configure the active provider endpoint and model before building the semantic index."));
     return;
   }
   aiIndexBusy = true;
@@ -2753,7 +2810,7 @@ async function rebuildAiIndex() {
       message: null,
     };
     showAiIndexMessage(
-      `Indexed ${result.chunkCount} chunks (${result.embeddedCount} embedded, ${result.reusedCount} reused).`,
+      $ui(result.chunkCount === 1 ? "Indexed {0} chunk ({1} embedded, {2} reused)." : "Indexed {0} chunks ({1} embedded, {2} reused).", result.chunkCount, result.embeddedCount, result.reusedCount),
     );
   } catch (cause) {
     if (!current()) return;
@@ -2772,7 +2829,7 @@ async function cancelAiIndex() {
   try {
     await project.aiIndexCancel(root);
     if (!current()) return;
-    showAiIndexMessage("Cancellation requested.");
+    showAiIndexMessage($ui("Cancellation requested."));
   } catch (cause) {
     if (!current()) return;
     showAiIndexMessage(friendlyError(cause));
@@ -2853,8 +2910,8 @@ function themePackChoices() {
     return {
       pluginId: pack.pluginId,
       themeId: pack.themeId,
-      name: pack.name,
-      pluginName: pack.pluginName,
+      name: $manifestText(pack.pluginId, "theme", pack.themeId, pack.name),
+      pluginName: $manifestText(pack.pluginId, "module", pack.pluginId, pack.pluginName),
       accent: tokens.accent ?? fallback.accent,
       surface: tokens.surface ?? fallback.surface,
       canvas: tokens.canvas ?? fallback.canvas,
@@ -3174,41 +3231,41 @@ function statusCenterItems(): StatusCenterItem[] {
       store.documentConflict
         ? {
             id,
-            label: "Document conflict",
-            detail: `${entry} has conflicting edits. Compare or recover before continuing.`,
+            label: $ui("Document conflict"),
+            detail: $ui("{0} has conflicting edits. Compare or recover before continuing.", entry),
             tone: "danger",
-            actionLabel: "Return to draft",
+            actionLabel: $ui("Return to draft"),
             onAction: returnToDraft,
           }
         : store.saveError || store.hasPendingWritingDraft
           ? {
               id,
-              label: "Save paused",
+              label: $ui("Save paused"),
               detail: store.hasPendingWritingDraft
-                ? `${entry} has a Writing draft awaiting transfer.`
+                ? $ui("{0} has a Writing draft awaiting transfer.", entry)
                 : `${entry} — ${store.saveError}`,
               tone: "danger",
-              actionLabel: "Retry",
+              actionLabel: $ui("Retry"),
               onAction: () => {
                 returnToDraft();
                 void store.flushAutoSave();
               },
             }
           : store.isSaving
-            ? { id, label: "Saving entry", detail: store.selected.name, tone: "busy" }
+            ? { id, label: $ui("Saving entry"), detail: store.selected.name, tone: "busy" }
             : store.hasUnsavedChanges
               ? {
                   id,
-                  label: "Unsaved changes",
-                  detail: `${store.selected.name} is queued for local save.`,
+                  label: $ui("Unsaved changes"),
+                  detail: $ui("{0} is queued for local save.", store.selected.name),
                   tone: "warning",
                 }
               : {
                   id,
-                  label: "Entry saved",
+                  label: $ui("Entry saved"),
                   detail: store.savedAt
-                    ? `${entry} saved locally at ${store.savedAt}.`
-                    : `${entry} has no pending edits.`,
+                    ? $ui("{0} saved locally at {1}.", entry, store.savedAt)
+                    : $ui("{0} has no pending edits.", entry),
                   tone: "success",
                 },
     );
@@ -3219,28 +3276,28 @@ function statusCenterItems(): StatusCenterItem[] {
     sync.export_error || projectDiagnostics.length
       ? {
           id: "checkpoint",
-          label: "Checkpoint needs attention",
+          label: $ui("Checkpoint needs attention"),
           detail: sync.export_error || projectDiagnostics[0],
           tone: "danger",
-          actionLabel: "Review",
+          actionLabel: $ui("Review"),
           onAction: () => void importPortableCheckpoint(),
         }
       : sync.state === "pending"
         ? {
             id: "checkpoint",
-            label: "Checkpoint pending",
+            label: $ui("Checkpoint pending"),
             popoverOnly: true,
-            detail: `${sync.dirty_count} portable change${sync.dirty_count === 1 ? "" : "s"} waiting to be written.`,
+            detail: $ui(sync.dirty_count === 1 ? "{0} portable change waiting to be written." : "{0} portable changes waiting to be written.", sync.dirty_count),
             tone: "busy",
-            actionLabel: "Project data",
+            actionLabel: $ui("Project data"),
             onAction: () => openStatusDestination("data"),
           }
         : {
             id: "checkpoint",
-            label: "Checkpoint current",
-            detail: "Portable project files match the local project state.",
+            label: $ui("Checkpoint current"),
+            detail: $ui("Portable project files match the local project state."),
             tone: "success",
-            actionLabel: "Project data",
+            actionLabel: $ui("Project data"),
             onAction: () => openStatusDestination("data"),
           },
   );
@@ -3248,16 +3305,31 @@ function statusCenterItems(): StatusCenterItem[] {
   const conflicts = gitStatus?.unmerged_paths.length ?? 0;
   items.push({
     id: "snapshot",
-    label: conflicts ? "Snapshot conflicts" : gitStatus?.repository ? "Snapshots ready" : "Snapshots not configured",
-    detail: conflicts
-      ? `${conflicts} unresolved Git conflict${conflicts === 1 ? "" : "s"}. Review them in Snapshots.`
+    label: conflicts
+      ? $ui("Snapshot conflicts")
       : gitStatus?.repository
-        ? (gitStatus.head ? "Latest snapshot · " + gitStatus.head.slice(0, 10) + ". " : "No local snapshots yet. ") +
-          `${gitStatus.canonical_changes.length} project change${gitStatus.canonical_changes.length === 1 ? "" : "s"} outside snapshots.`
-        : "Set up project history when you are ready to preserve milestones.",
+        ? $ui("Snapshots ready")
+        : $ui("Snapshots not configured"),
+    detail: conflicts
+      ? $ui(
+          conflicts === 1
+            ? "{0} unresolved Git conflict. Review it in Snapshots."
+            : "{0} unresolved Git conflicts. Review them in Snapshots.",
+          conflicts,
+        )
+      : gitStatus?.repository
+        ? `${
+            gitStatus.head
+              ? $ui("Latest snapshot · {0}.", gitStatus.head.slice(0, 10))
+              : $ui("No local snapshots yet.")
+          } ${$ui(
+            gitStatus.canonical_changes.length === 1 ? "{0} project change outside snapshots." : "{0} project changes outside snapshots.",
+            gitStatus.canonical_changes.length,
+          )}`
+        : $ui("Set up project history when you are ready to preserve milestones."),
     tone: conflicts || gitStatus?.canonical_changes.length ? "warning" : "neutral",
     popoverOnly: !conflicts,
-    actionLabel: "Open Snapshots",
+    actionLabel: $ui("Open Snapshots"),
     onAction: () => openStatusDestination("snapshots"),
   });
 
@@ -3267,7 +3339,7 @@ function statusCenterItems(): StatusCenterItem[] {
       id: "snapshot-backup",
       ...backup,
       popoverOnly: !needsAttention,
-      actionLabel: "Review backups",
+      actionLabel: $ui("Review backups"),
       onAction: () => openStatusDestination("snapshots"),
     });
   }
@@ -3284,29 +3356,29 @@ function statusCenterItems(): StatusCenterItem[] {
     diagnostic || backgroundFailed
       ? {
           id: "background",
-          label: diagnostic ? "Project conflict" : "Background task needs attention",
-          detail: diagnostic ?? "A map save or recovery task did not complete cleanly.",
+          label: diagnostic ? $ui("Project conflict") : $ui("Background task needs attention"),
+          detail: diagnostic ?? $ui("A map save or recovery task did not complete cleanly."),
           tone: "danger",
-          actionLabel: diagnostic ? "Diagnostics" : undefined,
+          actionLabel: diagnostic ? $ui("Diagnostics") : undefined,
           onAction: diagnostic ? () => void importPortableCheckpoint() : undefined,
         }
       : backgroundBusy
         ? {
             id: "background",
-            label: "Background work in progress",
+            label: $ui("Background work in progress"),
             detail:
               projectTransitionMessage ||
               (aiIndexBusy
-                ? "Building the semantic index…"
+                ? $ui("Building the semantic index…")
                 : moduleSchemaBusy
-                  ? "Saving Fields & Types…"
-                  : "Saving map changes…"),
+                  ? $ui("Saving Fields & Types…")
+                  : $ui("Saving map changes…")),
             tone: "busy",
           }
         : {
             id: "background",
-            label: "No background work",
-            detail: "No other maintenance tasks are running.",
+            label: $ui("No background work"),
+            detail: $ui("No other maintenance tasks are running."),
             tone: "neutral",
           },
   );
@@ -3315,20 +3387,20 @@ function statusCenterItems(): StatusCenterItem[] {
 
 function statusCenterIndicator(items: StatusCenterItem[]): { tone: StatusCenterTone; summary: string } {
   const visible = items.filter((item) => !item.popoverOnly);
-  if (visible.some((item) => item.tone === "danger")) return { tone: "danger", summary: "Needs attention" };
+  if (visible.some((item) => item.tone === "danger")) return { tone: "danger", summary: $ui("Needs attention") };
   const entries = visible.filter((item) => item.id.startsWith("save-"));
   if (visible.some((item) => item.tone === "warning" && !item.id.startsWith("save-")))
-    return { tone: "warning", summary: "Needs attention" };
-  if (entries.some((item) => item.tone === "busy")) return { tone: "busy", summary: "Saving…" };
-  if (entries.some((item) => item.tone === "warning")) return { tone: "warning", summary: "Unsaved changes" };
-  if (visible.some((item) => item.tone === "busy")) return { tone: "busy", summary: "Working…" };
-  if (entries.length) return { tone: "success", summary: "Saved locally" };
-  return { tone: "neutral", summary: "Project status" };
+    return { tone: "warning", summary: $ui("Needs attention") };
+  if (entries.some((item) => item.tone === "busy")) return { tone: "busy", summary: $ui("Saving…") };
+  if (entries.some((item) => item.tone === "warning")) return { tone: "warning", summary: $ui("Unsaved changes") };
+  if (visible.some((item) => item.tone === "busy")) return { tone: "busy", summary: $ui("Working…") };
+  if (entries.length) return { tone: "success", summary: $ui("Saved locally") };
+  return { tone: "neutral", summary: $ui("Project status") };
 }
 
 async function finishOpening(info?: ProjectInfo) {
   projectInfo = info ?? (await project.info());
-  if (!projectInfo) throw new Error("The project did not return an identity");
+  if (!projectInfo) throw new Error($ui("The project did not return an identity"));
   if (projectInfo.sync.export_error) handlePortableFilesChanged(["checkpoint.json"]);
   rememberProjectTheme(projectInfo);
   applyCurrentAppearance();
@@ -3373,10 +3445,11 @@ async function finishOpening(info?: ProjectInfo) {
   }
 }
 
-async function runProjectTransition(message: string, operation: () => Promise<void>) {
+async function runProjectTransition(message: string, operation: () => Promise<void>, { closing = false } = {}) {
   if (projectTransitionBusy) return;
   projectTransitionBusy = true;
   projectTransitionMessage = message;
+  projectTransitionClosing = closing;
   error = "";
   try {
     await operation();
@@ -3386,11 +3459,12 @@ async function runProjectTransition(message: string, operation: () => Promise<vo
     closingWebviews = false;
     projectTransitionBusy = false;
     projectTransitionMessage = "";
+    projectTransitionClosing = false;
   }
 }
 
 async function openWorkspace() {
-  await runProjectTransition("Opening workspace…", async () => {
+  await runProjectTransition($ui("Opening workspace…"), async () => {
     await project.openDefault();
     await finishOpening();
   });
@@ -3476,13 +3550,13 @@ async function pickAndOpenProject(intent: "create" | "open") {
   showProjectMenu = false;
   try {
     const selection = await project.pickDirectory(
-      intent === "create" ? "Choose an empty folder for a new project" : "Open an existing project folder",
+      intent === "create" ? $messages.projectSwitcher.chooseNewFolder : $messages.projectSwitcher.chooseExistingFolder,
     );
     const path = typeof selection === "string" ? selection : null;
     if (!path) return;
     // Asked before the transition overlay opens, because the overlay hides the Language webview.
     if (!(await prepareProjectClose())) return;
-    await runProjectTransition(intent === "create" ? "Creating project…" : "Opening project…", async () => {
+    await runProjectTransition(intent === "create" ? $messages.projectSwitcher.creating : $messages.projectSwitcher.opening, async () => {
       await project.close();
       resetProjectSessionState();
       if (intent === "create") await finishOpening(await project.create(path));
@@ -3505,7 +3579,7 @@ async function openRecentProject(path: string) {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
   if (!(await prepareProjectClose())) return;
-  await runProjectTransition("Opening project…", async () => {
+  await runProjectTransition($messages.projectSwitcher.opening, async () => {
     await project.close();
     resetProjectSessionState();
     await openExistingProject(path);
@@ -3516,7 +3590,7 @@ async function closeProject() {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
   if (!(await prepareProjectClose())) return;
-  await runProjectTransition("Closing project…", async () => {
+  await runProjectTransition($messages.projectSwitcher.closing, async () => {
     await project.close();
     resetProjectSessionState();
   });
@@ -3526,9 +3600,9 @@ async function unlinkMapLocation(location: MapLocation, loc: LocationStore = foc
   if (
     !loc.selected ||
     !(await confirmDialog({
-      title: "Unlink this location?",
-      message: `${location.label || "This location"} will be unlinked from ${loc.selected.name}. The entity and map feature will remain.`,
-      confirmLabel: "Unlink",
+      title: $ui("Unlink this location?"),
+      message: $ui("{0} will be unlinked from {1}. The entity and map feature will remain.", location.label || $ui("This location"), loc.selected.name),
+      confirmLabel: $ui("Unlink"),
       danger: true,
     }))
   )
@@ -3544,11 +3618,11 @@ async function unlinkMapLocation(location: MapLocation, loc: LocationStore = foc
 async function editMapLocation(location: MapLocation, loc: LocationStore = focusedLocation()) {
   if (!loc.selected) return;
   const role = await promptDialog({
-    title: "Edit location role",
-    message: "Describe what this location represents for this entity.",
+    title: $ui("Edit location role"),
+    message: $ui("Describe what this location represents for this entity."),
     value: location.role,
-    placeholder: "e.g. Birthplace, Residence",
-    confirmLabel: "Save",
+    placeholder: $ui("e.g. Birthplace, Residence"),
+    confirmLabel: $ui("Save"),
   });
   if (role === null) return;
   const nextRole = role.trim();
@@ -3710,7 +3784,7 @@ async function openGraphEntity(payload: unknown) {
 
 function handlePortableFilesChanged(paths: string[]) {
   if (paths.length === 0) return;
-  projectDiagnostics = ["Portable files changed. Review both versions before the next checkpoint."];
+  projectDiagnostics = [$ui("Portable files changed. Review both versions before the next checkpoint.")];
 }
 
 async function createWithOption(
@@ -3737,6 +3811,7 @@ async function createWithOption(
     const fieldsForCreate: Record<string, unknown> = {};
     const relationshipsForCreate: Record<string, UUID[]> = {};
     for (const { field, required } of createFieldsFor(option)) {
+      const label = $manifestText(option.module.id, "field", field.key, field.label);
       const value = values[field.key];
       const empty =
         value === "" ||
@@ -3745,15 +3820,15 @@ async function createWithOption(
         (typeof value === "string" && value.trim() === "") ||
         (Array.isArray(value) && value.length === 0);
       if (empty) {
-        if (required) throw new Error(`${field.label} is required`);
+        if (required) throw new Error($ui("{0} is required", label));
         continue;
       }
       if (field.type === "relationship") {
-        if (!Array.isArray(value)) throw new Error(`${field.label} must contain one or more entities`);
+        if (!Array.isArray(value)) throw new Error($ui("{0} must contain one or more entities", label));
         relationshipsForCreate[field.key] = value as UUID[];
       } else if (field.type === "number") {
         const numberValue = typeof value === "number" ? value : Number(value);
-        if (!Number.isFinite(numberValue)) throw new Error(`${field.label} must be a number`);
+        if (!Number.isFinite(numberValue)) throw new Error($ui("{0} must be a number", label));
         fieldsForCreate[field.key] = numberValue;
       } else if (field.type === "date") {
         const parsed = parseCalendarDate(value);
@@ -3763,7 +3838,7 @@ async function createWithOption(
             ? !parsed.month
             : parsed.precision !== "year" && !isCompleteCalendarDate(parsed))
         )
-          throw new Error(`Complete or clear ${field.label}.`);
+          throw new Error($ui("Complete or clear {0}.", label));
         fieldsForCreate[field.key] = parsed;
       } else {
         fieldsForCreate[field.key] = value;
@@ -3790,7 +3865,7 @@ async function createWithOption(
           fields: [],
         });
       } catch (cause) {
-        openingNoteError = `${created.name} was created, but its opening note was not saved: ${friendlyError(cause)}`;
+        openingNoteError = $ui("{0} was created, but its opening note was not saved: {1}", created.name, friendlyError(cause));
       }
     }
     recordShellDeparture(departure, loc);
@@ -3909,7 +3984,7 @@ function activateCreateOption(option: CreateOption, initialName = "") {
 function openFocusedCreate(optionKey?: string, initialName = "") {
   const options = createOptions();
   if (options.length === 0) {
-    error = "Enable a module with a creation template to get started.";
+    error = $ui("Enable a module with a creation template to get started.");
     return;
   }
   const option = optionKey ? options.find((candidate) => candidate.key === optionKey) : defaultCreateOption(options);
@@ -3927,7 +4002,7 @@ function openNewManuscriptInSelected() {
   if (!loc.selected || !isManuscriptType(loc.selected.entity_type)) return;
   const key = createOptionKeyForEntityType("daena.writing:manuscript") ?? createOptionKeyForEntityType("manuscript");
   if (!key) {
-    error = "Enable Writing Studio with a Manuscript template to create manuscripts.";
+    error = $ui("Enable Writing Studio with a Manuscript template to create manuscripts.");
     return;
   }
   loc.pendingManuscriptParentId = loc.selected.id;
@@ -3945,7 +4020,7 @@ function createOptionKeyForEntityType(entityType: string) {
 function openNewPerson() {
   const key = createOptionKeyForEntityType(PERSON_TYPE);
   if (!key) {
-    error = "Enable Lore with a Person template to create people.";
+    error = $ui("Enable Lore with a Person template to create people.");
     return;
   }
   openFocusedCreate(key);
@@ -3954,7 +4029,7 @@ function openNewPerson() {
 function openNewHouse() {
   const key = createOptionKeyForEntityType(HOUSE_TYPE) ?? createOptionKeyForEntityType("house");
   if (!key) {
-    error = "Enable Houses with a House template to create houses.";
+    error = $ui("Enable Houses with a House template to create houses.");
     return;
   }
   openFocusedCreate(key);
@@ -3963,7 +4038,7 @@ function openNewHouse() {
 function openCreationMenu() {
   const options = createOptions();
   if (options.length === 0) {
-    error = "Enable a module with a creation template to get started.";
+    error = $ui("Enable a module with a creation template to get started.");
     return;
   }
   rememberCreateReturnFocus();
@@ -3979,7 +4054,7 @@ function openContextualCreate() {
   }
   const options = createOptions();
   if (options.length === 0) {
-    error = "Enable a module with a creation template to get started.";
+    error = $ui("Enable a module with a creation template to get started.");
     return;
   }
   const option = defaultCreateOption(options);
@@ -4035,7 +4110,7 @@ function isMac() {
 }
 
 function quickOpenShortcutLabel() {
-  return isMac() ? "⌘K" : "Ctrl K";
+  return isMac() ? $ui("⌘K") : $ui("Ctrl K");
 }
 
 let quickContext = $state.raw<Record<string, string>>({});
@@ -4084,8 +4159,8 @@ function quickOpenItems(): QuickOpenItem[] {
     {
       id: "destination:home",
       category: "Destinations",
-      label: "Project Home",
-      description: "Overview, workspaces, and recent activity",
+      label: $ui("Project Home"),
+      description: $ui("Overview, workspaces, and recent activity"),
       keywords: ["home", "overview"],
       action: { kind: "destination", destination: "home" },
     },
@@ -4093,7 +4168,7 @@ function quickOpenItems(): QuickOpenItem[] {
       id: `destination:${item.key}`,
       category: "Destinations",
       label: item.title,
-      description: `${workspaceDescription(item.section)} workspace`,
+      description: $ui("{0} workspace", workspaceDescription(item.section)),
       keywords: [item.section, "workspace"],
       action: { kind: "destination", destination: `navigation:${item.key}` },
     })),
@@ -4101,7 +4176,7 @@ function quickOpenItems(): QuickOpenItem[] {
       id: `destination:${item.key}`,
       category: "Destinations",
       label: pluginViewLabel(item),
-      description: "Plugin tool",
+      description: $ui("Plugin tool"),
       keywords: [item.plugin.name, item.view.title, "tool"],
       action: { kind: "destination", destination: `navigation:${item.key}` },
     })),
@@ -4111,9 +4186,9 @@ function quickOpenItems(): QuickOpenItem[] {
     return {
       id: `create:${option.key}`,
       category: "Create",
-      label: `Create ${option.template.name}`,
-      description: `${option.module.name} · open focused creation`,
-      keywords: [option.module.name, option.template.entityType, option.template.description ?? ""],
+      label: $ui("Create {0}", templateName(option)),
+      description: $ui("{0} · open focused creation", $manifestText(option.module.id, "module", option.module.id, option.module.name)),
+      keywords: [option.module.name, option.template.entityType, templateDescription(option)],
       icon: presentation.icon,
       pluginId: presentation.pluginId,
       iconColor: presentation.iconColor,
@@ -4124,8 +4199,8 @@ function quickOpenItems(): QuickOpenItem[] {
     {
       id: "command:template-gallery",
       category: "Commands",
-      label: "Browse creation templates",
-      description: "Choose from every enabled template",
+      label: $ui("Browse creation templates"),
+      description: $ui("Choose from every enabled template"),
       keywords: ["new", "create", "gallery", "template"],
       action: { kind: "command", command: "template-gallery" },
     },
@@ -4140,24 +4215,24 @@ function quickOpenItems(): QuickOpenItem[] {
     {
       id: "command:snapshots",
       category: "Commands",
-      label: "Open Snapshots",
-      description: "Review project history and checkpoint changes",
+      label: $ui("Open Snapshots"),
+      description: $ui("Review project history and checkpoint changes"),
       keywords: ["git", "history", "checkpoint"],
       action: { kind: "command", command: "snapshots" },
     },
     {
       id: "command:plugins",
       category: "Commands",
-      label: "Manage Extensions",
-      description: "Enable, disable, or inspect project extensions",
+      label: $ui("Manage Extensions"),
+      description: $ui("Enable, disable, or inspect project extensions"),
       keywords: ["extensions", "modules", "tools"],
       action: { kind: "command", command: "plugins" },
     },
     {
       id: "command:settings",
       category: "Commands",
-      label: "Open Settings",
-      description: "Application preferences",
+      label: $ui("Open Settings"),
+      description: $ui("Application preferences"),
       keywords: ["preferences", "configuration", "theme", "provider"],
       action: { kind: "command", command: "settings" },
     },
@@ -4316,7 +4391,7 @@ async function saveEntityEditDialog() {
   const loc = dialog.owner;
   const trimmed = dialog.name.trim();
   if (!trimmed) {
-    error = "Name cannot be empty.";
+    error = $ui("Name cannot be empty.");
     return;
   }
   const current = dialog.entity;
@@ -4422,11 +4497,12 @@ async function archiveEntity(
       try {
         const map = (await project.canvasMaps()).find((m) => m.id === target.id);
         if (map && (map.canvases.length || open.some((api) => api?.hasFrame?.(target.id)))) {
-          const owners = map.canvases.length ? map.canvases.join(", ") : "an unsaved canvas layout";
+          const owners = map.canvases.length ? map.canvases.join(", ") : $ui("an unsaved canvas layout");
           if (
             !(await confirmDialog(
               archiveConfirmOptions(target.name, {
-                dirtyNote: "Linked frames in " + owners + " will be unavailable until you restore this map.",
+                dirtyNote: $ui("Linked frames in {0} will be unavailable until you restore this map.", owners),
+                copy: $messages.inspector,
               }),
             ))
           )
@@ -4462,9 +4538,9 @@ async function commitArchive(target: Entity, loc: LocationStore) {
   const result = await loc.entityMutation.run(async () => {
     const loaded = await project.getEntity(target.id);
     const current = loaded && !loaded.deleted ? loaded : (entities.find((entity) => entity.id === target.id) ?? target);
-    if (!current.revision) throw new Error("The entity revision is unavailable. Reload the project and try again.");
+    if (!current.revision) throw new Error($ui("The entity revision is unavailable. Reload the project and try again."));
     if (loc.selected?.id === target.id && !locations.draftsClean([loc]))
-      throw new Error("The entry changed while archiving. Save your edits and try again.");
+      throw new Error($ui("The entry changed while archiving. Save your edits and try again."));
     await owning.entities.delete(current.id as UUID, { expectedRevision: current.revision });
     return current.name;
   }, target.name);
@@ -4488,8 +4564,8 @@ async function commitArchive(target: Entity, loc: LocationStore) {
       : undefined;
   await refreshAfterEntityMutation({ entityId: target.id, removed: true, replacement });
   showLifecycleToast({
-    message: archivedToastMessage(result.value),
-    actionLabel: ENTITY_ACTIONS.viewArchive,
+    message: $messages.inspector.archived(result.value),
+    actionLabel: $messages.inspector.viewArchive,
     onAction: () => {
       dismissLifecycleToast();
       void openProjectCenterTab("archive");
@@ -4515,7 +4591,7 @@ async function reloadEntityEditFromServer() {
   try {
     const loaded = await project.getEntity(entityEditDialog.entity.id);
     if (!loaded || loaded.deleted) {
-      error = "This entry is no longer available.";
+      error = $ui("This entry is no longer available.");
       closeEntityEditDialog();
       return;
     }
@@ -4596,24 +4672,28 @@ function relationshipMetadataSummary(relationship: Relationship, definition: Fie
       metadata = parsed as Record<string, unknown>;
     }
   } catch {
-    return "Metadata needs repair";
+    return $ui("Metadata needs repair");
   }
   const fieldByKey = new Map((definition?.metadataFields ?? []).map((field) => [field.key, field]));
-  const labels = new Map((definition?.metadataFields ?? []).map((field) => [field.key, field.label]));
+  const owner = manifestOwningRelationshipType(relationship.relationship_type, modules)?.id;
   return Object.entries(metadata)
     .filter(([, value]) => value !== undefined && value !== null && value !== "")
     .slice(0, 3)
     .map(([key, value]) => {
       const field = fieldByKey.get(key);
+      const path = relationship.relationship_type + "/" + key;
+      const label = field ? $manifestText(owner, "metadata", path, field.label) : key;
       if (field?.type === "date") {
         const parsed = parseCalendarDate(value);
         if (parsed) {
           const calendar = calendarDefinitionForId(parsed.calendar);
           const formatted = formatWithCalendar(value, calendar);
-          if (formatted !== "Undated") return `${labels.get(key) ?? key}: ${formatted}`;
+          if (formatted !== "Undated") return `${label}: ${formatted}`;
         }
       }
-      return `${labels.get(key) ?? key}: ${fieldDisplayValue(value)}`;
+      const display = (field?.type === "enum" || field?.type === "oneof") && typeof value === "string"
+        ? $manifestText(owner, "metadataOption", path, value) : fieldDisplayValue(value);
+      return `${label}: ${display}`;
     })
     .join(" · ");
 }
@@ -4739,9 +4819,12 @@ async function toggleModule(id: ModuleId) {
   if (!installed.enabled) {
     extensionTrigger = null;
     askConfirm(
-      `Enable ${installed.name}?`,
-      `Choose what ${installed.name} can do in this project. Some features may need permissions you leave unchecked.`,
-      "Enable extension",
+      $ui("Enable {0}?", $manifestText(installed.id, "module", installed.id, installed.name)),
+      $ui(
+        "Choose what {0} can do in this project. Some features may need permissions you leave unchecked.",
+        $manifestText(installed.id, "module", installed.id, installed.name),
+      ),
+      $ui("Enable extension"),
       async (granted) => {
         await project.enableModule(id, granted);
         modules = await project.listModuleManifests();
@@ -4764,6 +4847,7 @@ async function toggleModule(id: ModuleId) {
 async function loadThemePacks() {
   try {
     const view = await project.adminView();
+    installedLocalizations = view.plugins.filter((plugin) => plugin.localization);
     themePacks = collectInstalledThemePacks(view.plugins);
     applyCurrentAppearance();
   } catch {
@@ -4776,6 +4860,7 @@ async function refreshAdmin() {
   try {
     const view = await project.adminView();
     adminPlugins = view.plugins;
+    installedLocalizations = view.plugins.filter((plugin) => plugin.localization);
     missingPlugins = view.missing;
     themePacks = collectInstalledThemePacks(view.plugins);
     applyCurrentAppearance();
@@ -4929,12 +5014,14 @@ async function refreshModuleSchemaEditor(moduleId: string) {
     moduleSchemaContentRevision = editor.revision;
     schemaOverlayCache = { ...schemaOverlayCache, [moduleId]: editor.overlay };
     moduleSchemaRevision += 1;
+    moduleSchemaMessageIsError = false;
     moduleSchemaMessage = "";
     moduleSchemaConflict = false;
     moduleSchemaSaveRequestId = null;
     void refreshSchemaEntityCounts();
   } catch (cause) {
     if (token !== schemaOverlayLoadToken || schemaPluginId !== moduleId) return;
+    moduleSchemaMessageIsError = true;
     moduleSchemaMessage = friendlyError(cause);
   }
 }
@@ -4982,7 +5069,8 @@ async function reassignSchemaEntities(fromTypeId: string, toTypeId: string) {
   await refreshSchemaEntityCounts();
   for (const store of locations.all()) store.bumpCollectionRefresh();
   if (moved > 0) {
-    moduleSchemaMessage = `Reassigned ${moved} ${moved === 1 ? "entity" : "entities"} to the chosen type.`;
+    moduleSchemaMessageIsError = false;
+    moduleSchemaMessage = $ui(moved === 1 ? "Reassigned {0} entity to the chosen type." : "Reassigned {0} entities to the chosen type.", moved);
   }
 }
 function selectSchemaPlugin(moduleId: string | null) {
@@ -4990,6 +5078,7 @@ function selectSchemaPlugin(moduleId: string | null) {
     schemaPluginId = null;
     schemaPluginName = "";
     moduleSchemaPackage = null;
+    moduleSchemaMessageIsError = false;
     moduleSchemaMessage = "";
     moduleSchemaConflict = false;
     moduleSchemaContentRevision = "";
@@ -4997,6 +5086,7 @@ function selectSchemaPlugin(moduleId: string | null) {
     return;
   }
   schemaPluginId = moduleId;
+  moduleSchemaMessageIsError = false;
   moduleSchemaMessage = "";
   moduleSchemaConflict = false;
   moduleSchemaSaveRequestId = null;
@@ -5027,7 +5117,7 @@ async function previewModuleSchemaOverlay(overlay: ModuleSchemaOverlay) {
       ok: false,
       changeKind: "additive" as const,
       requiresAcknowledgement: false,
-      errors: [{ kind: "overlay", id: "overlay", message: "No plugin selected." }],
+      errors: [{ kind: "overlay", id: "overlay", message: $ui("No plugin selected.") }],
       warnings: [],
       affectedTypes: [],
       affectedFields: [],
@@ -5045,11 +5135,13 @@ async function previewModuleSchemaOverlay(overlay: ModuleSchemaOverlay) {
 
 async function saveModuleSchemaOverlay(overlay: ModuleSchemaOverlay, options?: { acknowledgeImpact?: boolean }) {
   if (!schemaPluginId) {
-    moduleSchemaMessage = "Could not save: no plugin selected.";
+    moduleSchemaMessageIsError = true;
+    moduleSchemaMessage = $ui("Could not save: no plugin selected.");
     return;
   }
   const moduleId = schemaPluginId;
   moduleSchemaBusy = true;
+  moduleSchemaMessageIsError = false;
   moduleSchemaMessage = "";
   const requestId = moduleSchemaSaveRequestId ?? crypto.randomUUID();
   moduleSchemaSaveRequestId = requestId;
@@ -5068,16 +5160,18 @@ async function saveModuleSchemaOverlay(overlay: ModuleSchemaOverlay, options?: {
     moduleSchemaConflict = false;
     moduleSchemaSaveRequestId = null;
     modules = await project.listModuleManifests();
-    moduleSchemaMessage = "Saved.";
+    moduleSchemaMessageIsError = false;
+    moduleSchemaMessage = $ui("Saved.");
     void refreshSchemaEntityCounts();
   } catch (cause) {
     if (isRevisionConflict(cause)) {
       moduleSchemaConflict = true;
       moduleSchemaMessage =
-        "Compare current vs draft, reload current values, or reapply the draft onto the current revision.";
+        $ui("Compare current vs draft, reload current values, or reapply the draft onto the current revision.");
     } else {
       moduleSchemaConflict = false;
-      moduleSchemaMessage = `Could not save: ${friendlyError(cause)}`;
+      moduleSchemaMessageIsError = true;
+      moduleSchemaMessage = $ui("Could not save: {0}", friendlyError(cause));
       // Keep request id only for revision conflicts so retries stay idempotent.
       moduleSchemaSaveRequestId = null;
     }
@@ -5151,7 +5245,7 @@ async function confirmReviewedInstall() {
     modules = await project.listModuleManifests();
     if (!plugins) return; // Keep the refresh error instead of suggesting an action from stale project state.
     const plugin = plugins.find((p) => p.id === installed.id);
-    const message = `Installed ${review.name} v${installed.version} in your profile.`;
+    const message = $ui("Installed {0} v{1} in your profile.", review.name, installed.version);
     extensionNotice = { message: plugin ? `${message} ${installationGuidance(plugin, review)}` : message };
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
@@ -5181,7 +5275,13 @@ async function confirmUpgrade() {
     await refreshAdmin();
     upgradePreview = null;
     modules = await project.listModuleManifests();
-    extensionNotice = { message: `Upgraded ${preview.entry.name} to ${preview.version}.` };
+    extensionNotice = {
+      message: $ui(
+        "Upgraded {0} to {1}.",
+        $manifestText(preview.entry.id, "module", preview.entry.id, preview.entry.name),
+        preview.version,
+      ),
+    };
   } catch (cause) {
     extensionDialogError = friendlyError(cause);
   } finally {
@@ -5228,14 +5328,24 @@ async function runConfirm() {
 }
 async function confirmRollback(plugin: PluginAdminEntry, version: string) {
   askConfirm(
-    `Roll back ${plugin.name}?`,
-    `Restore ${plugin.name} to version ${version}? This changes the code used by this project. Rollback is blocked if the update migrated project data.`,
-    "Roll back",
+    $ui("Roll back {0}?", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+    $ui(
+      "Restore {0} to version {1}? This changes the code used by this project. Rollback is blocked if the update migrated project data.",
+      $manifestText(plugin.id, "module", plugin.id, plugin.name),
+      version,
+    ),
+    $ui("Roll back"),
     async () => {
       await project.rollbackPlugin(plugin.id, version);
       await refreshAdmin();
       modules = await project.listModuleManifests();
-      extensionNotice = { message: `Rolled ${plugin.name} back to ${version}.` };
+      extensionNotice = {
+        message: $ui(
+          "Rolled {0} back to {1}.",
+          $manifestText(plugin.id, "module", plugin.id, plugin.name),
+          version,
+        ),
+      };
     },
   );
 }
@@ -5245,15 +5355,17 @@ async function confirmUninstall(plugin: PluginAdminEntry, version: string) {
     const missingProjects = await project.reviewUninstall(plugin.id, version);
     extensionDialogError = "";
     confirmAction = {
-      title: `Uninstall ${plugin.name} ${version}?`,
-      message: "This removes the code from your profile. Project data and other versions are kept.",
+      title: $ui("Uninstall {0} {1}?", $manifestText(plugin.id, "module", plugin.id, plugin.name), version),
+      message: $ui("This removes the code from your profile. Project data and other versions are kept."),
       missingProjects,
-      confirmLabel: missingProjects.length ? "Forget locations and uninstall" : "Uninstall",
+      confirmLabel: missingProjects.length ? $ui("Forget locations and uninstall") : $ui("Uninstall"),
       run: async () => {
         await project.uninstallPluginCode(plugin.id, version, missingProjects);
         await refreshAdmin();
         modules = await project.listModuleManifests();
-        extensionNotice = { message: `Uninstalled ${plugin.name} ${version}.` };
+        extensionNotice = {
+          message: $ui("Uninstalled {0} {1}.", $manifestText(plugin.id, "module", plugin.id, plugin.name), version),
+        };
       },
     };
   } catch (cause) {
@@ -5269,7 +5381,9 @@ async function retryPlugin(plugin: PluginAdminEntry) {
     modules = await project.listModuleManifests();
     await reconcileModules();
     await refreshAdmin();
-    extensionNotice = { message: `Retried ${plugin.name}.` };
+    extensionNotice = {
+      message: $ui("Retried {0}.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+    };
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
@@ -5300,9 +5414,12 @@ async function confirmDeleteData() {
 async function togglePluginEnabled(plugin: PluginAdminEntry) {
   if (!plugin.enabled) {
     askConfirm(
-      `Enable ${plugin.name}?`,
-      `Choose what ${plugin.name} can do in this project. Some features may need permissions you leave unchecked.`,
-      "Enable extension",
+      $ui("Enable {0}?", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+      $ui(
+        "Choose what {0} can do in this project. Some features may need permissions you leave unchecked.",
+        $manifestText(plugin.id, "module", plugin.id, plugin.name),
+      ),
+      $ui("Enable extension"),
       async (granted) => {
         pluginActionId = plugin.id;
         try {
@@ -5310,7 +5427,9 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
           modules = await project.listModuleManifests();
           await reconcileModules();
           await refreshAdmin();
-          extensionNotice = { message: `Enabled ${plugin.name} in this project.` };
+          extensionNotice = {
+            message: $ui("Enabled {0} in this project.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+          };
         } finally {
           pluginActionId = null;
         }
@@ -5323,7 +5442,9 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
   try {
     if (!(await disableModule(plugin.id))) return;
     await refreshAdmin();
-    extensionNotice = { message: `Disabled ${plugin.name}. Project data is kept.` };
+    extensionNotice = {
+      message: $ui("Disabled {0}. Project data is kept.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+    };
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
@@ -5332,16 +5453,21 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
 }
 async function reviewPluginCapabilities(plugin: PluginAdminEntry) {
   askConfirm(
-    `Permissions for ${plugin.name}`,
-    `Choose what ${plugin.name} can do in this project. Some features may need permissions you leave unchecked.`,
-    "Save permissions",
+    $ui("Permissions for {0}", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+    $ui(
+      "Choose what {0} can do in this project. Some features may need permissions you leave unchecked.",
+      $manifestText(plugin.id, "module", plugin.id, plugin.name),
+    ),
+    $ui("Save permissions"),
     async (granted) => {
       pluginActionId = plugin.id;
       try {
         await project.enableModule(plugin.id, granted);
         await refreshAdmin();
         modules = await project.listModuleManifests();
-        extensionNotice = { message: `Updated permissions for ${plugin.name}.` };
+        extensionNotice = {
+          message: $ui("Updated permissions for {0}.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+        };
       } finally {
         pluginActionId = null;
       }
@@ -5401,6 +5527,7 @@ function resetProjectSessionState() {
   moduleSchemaPackage = null;
   moduleSchemaOverlay = { version: 1 };
   moduleSchemaContentRevision = "";
+  moduleSchemaMessageIsError = false;
   moduleSchemaMessage = "";
   moduleSchemaConflict = false;
   moduleSchemaSaveRequestId = null;
@@ -5422,7 +5549,7 @@ async function seedExample() {
     await loadEntities();
     await ensureCalendarCache(true);
     modules = await project.listModuleManifests();
-    error = "Example world seeded.";
+    error = $ui("Example world seeded.");
   } catch (cause) {
     throw new Error(friendlyError(cause));
   }
@@ -5465,15 +5592,15 @@ async function importPortableCheckpoint() {
   } finally {
     savingDraftsForReview = false;
   }
-  await runProjectTransition("Comparing checkpoint files…", async () => {
+  await runProjectTransition($ui("Comparing checkpoint files…"), async () => {
     const review = await project.reviewCheckpoint();
     const choice = await new Promise<CheckpointChoice | null>((choose) => {
       checkpointPrompt = { review, choose };
     });
     checkpointPrompt = null;
     if (!choice) return;
-    if (!locations.draftsClean()) throw new Error("New edits arrived. Save them and review the files again.");
-    projectTransitionMessage = "Preserving both project versions…";
+    if (!locations.draftsClean()) throw new Error($ui("New edits arrived. Save them and review the files again."));
+    projectTransitionMessage = $ui("Preserving both project versions…");
     const [archive, warning] = await project.resolveCheckpoint(review.token, choice);
     projectDiagnostics = [];
     if (choice === "external") {
@@ -5487,7 +5614,7 @@ async function importPortableCheckpoint() {
   });
 }
 async function createPortableBackup() {
-  if (!(await locations.flushDrafts())) throw new Error("Save all drafts before creating a backup.");
+  if (!(await locations.flushDrafts())) throw new Error($ui("Save all drafts before creating a backup."));
   return project.backup();
 }
 async function exportMarkdownProject() {
@@ -5498,24 +5625,24 @@ async function exportMarkdownProject() {
     const destination = typeof selection === "string" ? selection : null;
     if (!destination) return;
     let output = "";
-    await runProjectTransition("Exporting Markdown…", async () => {
-      if (!(await locations.flushDrafts())) throw new Error("Save all drafts before exporting Markdown.");
+    await runProjectTransition($ui("Exporting Markdown…"), async () => {
+      if (!(await locations.flushDrafts())) throw new Error($ui("Save all drafts before exporting Markdown."));
       output = await project.exportMarkdown(destination);
     });
-    if (output) error = `Markdown export written to ${output}`;
+    if (output) error = $ui("Markdown export written to {0}", output);
   } catch (cause) {
     throw new Error(friendlyError(cause));
   }
 }
 async function createRecoveryBackup() {
-  if (!(await locations.flushDrafts())) throw new Error("Save all drafts before creating a recovery backup.");
+  if (!(await locations.flushDrafts())) throw new Error($ui("Save all drafts before creating a recovery backup."));
   return project.recoveryBackup();
 }
 async function restoreRecoveryBackup(path: string) {
   if (projectTransitionBusy) return false;
   if (!(await prepareProjectClose())) return false;
   let restored = false;
-  await runProjectTransition("Restoring recovery backup…", async () => {
+  await runProjectTransition($ui("Restoring recovery backup…"), async () => {
     const warning = await project.restoreRecoveryBackup(path);
     resetProjectSessionState();
     await finishOpening();
@@ -5656,7 +5783,7 @@ onMount(() => {
         await project.appCloseConfirm();
       } catch (cause) {
         closingWebviews = false;
-        error = `The window stayed open because closing failed: ${friendlyError(cause)}`;
+        error = $ui("The window stayed open because closing failed: {0}", friendlyError(cause));
         await keepWindowOpen();
       } finally {
         closeDecisionPending = false;
@@ -5823,12 +5950,19 @@ async function fetchCurrentSchema() {
 function adoptSchemaRevision(revision: string) {
   moduleSchemaContentRevision = revision;
   moduleSchemaConflict = false;
-  moduleSchemaMessage = "Draft kept on the current revision. Save to reapply.";
+  moduleSchemaMessage = $ui("Draft kept on the current revision. Save to reapply.");
 }
 
 // Only the shell owns navigation, project-wide settings and the webview pool.
 // Keep callbacks stable and pass changing values as reactive props.
 function locationActions(loc: LocationStore) {
+  function fieldLabel(definition: FieldDefinition) {
+    const owner = definition.relationshipType && manifestOwningRelationshipType(definition.relationshipType, modules);
+    const moduleId = owner ? owner.id : manifestForWorkspaceSection(loc.section)?.id;
+    return moduleId === "daena.lore" && namespaceForField(definition, loc) === "lore"
+      ? loreFieldLabel($messages.loreFields, definition.key, definition.label)
+      : $manifestText(moduleId, "field", definition.key, definition.label);
+  }
   function selectedCalendarId(key: string): string {
     return calendarIdForStoredDate(loc.dateForField(key), loc.dateCalendarByField[key]);
   }
@@ -6026,6 +6160,7 @@ function locationActions(loc: LocationStore) {
       backlinkRelationships,
       relationshipSourceName,
       definitionForRelationship,
+      fieldLabel,
       relationshipOtherId,
       relationshipTargetName,
       relationshipMetadataSummary,
@@ -6252,22 +6387,22 @@ function panelId(group: ShellTabGroup) {
 }
 </script>
 
-<svelte:head><title>Daena Archive</title><link rel="icon" href={logoUrl} /></svelte:head>
+<svelte:head><title>{$ui("Daena Archive")}</title><link rel="icon" href={logoUrl} /></svelte:head>
 
 <main
   class="studio-shell"
   class:writing-fullscreen={writingFullscreenShown}
   inert={finalizingClose || closingWebviews || entityEditDialog !== null}
-  aria-label="Daena Archive">
+  aria-label={$ui("Daena Archive")}>
   {#if projectTransitionBusy}
     <div class="project-transition-backdrop" role="status" aria-live="polite" aria-busy="true">
       <div class="project-transition-card">
         <span class="project-transition-spinner" aria-hidden="true"></span>
         <strong>{projectTransitionMessage}</strong>
         <small
-          >{projectTransitionMessage === "Closing project…"
-            ? "Returning to the project launcher."
-            : "Your project will be ready in a moment."}</small>
+          >{projectTransitionClosing
+            ? $messages.projectSwitcher.returningToLauncher
+            : $messages.projectSwitcher.projectWillBeReady}</small>
       </div>
     </div>
   {/if}
@@ -6276,7 +6411,7 @@ function panelId(group: ShellTabGroup) {
     isMac={isMac()}
     collapsed={railCollapsed || compactWindow.current}
     projectMenuOpen={showProjectMenu}
-    projectName={projectInfo?.name ?? "Local project"}
+    projectName={projectInfo?.name ?? $messages.workspace.localProject}
     {recentProjects}
     workspaces={workspaceNavigationItems().map((item) => ({
       key: item.key,
@@ -6288,7 +6423,7 @@ function panelId(group: ShellTabGroup) {
     tools={pluginViews().map((item) => ({
       key: item.key,
       title: pluginViewLabel(item),
-      ariaLabel: `Open ${item.plugin.name}: ${item.view.title}`,
+      ariaLabel: $ui("Open {0}", pluginViewLabel(item)),
       active: navigationActive(item),
     }))}
     homeActive={loc.projectHomeOpen && !loc.showSettings}
@@ -6441,43 +6576,43 @@ function panelId(group: ShellTabGroup) {
             {#if reversedDateRange(createFieldValues.birth, createFieldValues.death)}<p
                 role="alert"
                 class="chronology-warning">
-                Death is earlier than birth. Check these dates unless this is intentional.
+                {$ui("Death is earlier than birth. Check these dates unless this is intentional.")}
               </p>{/if}
             {#if projectDiagnostics.length}
               <div role="alert">
-                Creation is paused. Review the portable files before creating this entry.
+                {$ui("Creation is paused. Review the portable files before creating this entry.")}
                 <button
                   type="button"
                   class="quiet-button"
                   disabled={createBusy || projectTransitionBusy}
-                  onclick={() => void reviewDuringCreation()}>Review portable files</button>
+                  onclick={() => void reviewDuringCreation()}>{$ui("Review portable files")}</button>
               </div>
             {/if}
             <div class="create-dialog-heading">
               <div>
-                {#if createDialogView === "templates"}<span class="panel-kicker">CREATE</span><strong
-                    id="create-dialog-title">Choose a template</strong>
-                  <p>Start with the kind of entry you want to add to this world.</p>{:else if createOption}<button
+                {#if createDialogView === "templates"}<span class="panel-kicker">{$ui("CREATE")}</span><strong
+                    id="create-dialog-title">{$ui("Choose a template")}</strong>
+                  <p>{$ui("Start with the kind of entry you want to add to this world.")}</p>{:else if createOption}<button
                     type="button"
                     class="create-dialog-back"
                     disabled={createBusy}
-                    onclick={returnToCreationMenu}>All templates</button
-                  ><span class="panel-kicker">{createOption.module.name.toUpperCase()}</span><strong
-                    id="create-dialog-title">Create {createOption.template.name}</strong>
-                  <p>{createOption.template.description ?? `Create a new ${createOption.template.entityType}.`}</p>{/if}
+                    onclick={returnToCreationMenu}>{$ui("All templates")}</button
+                  ><span class="panel-kicker">{$manifestText(createOption.module.id, "module", createOption.module.id, createOption.module.name).toUpperCase()}</span><strong
+                    id="create-dialog-title">{$ui("Create {0}", templateName(createOption))}</strong>
+                  <p>{templateDescription(createOption)}</p>{/if}
               </div>
               <button
                 type="button"
                 class="new-form-close"
-                aria-label="Close create dialog"
+                aria-label={$ui("Close create dialog")}
                 disabled={createBusy}
                 onclick={closeCreateForm}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
             </div>
             {#if createDialogView === "templates"}<div class="create-template-gallery">
                 {#each createGroups() as group}<section class="create-template-group">
                     <div class="create-template-group-heading">
-                      <span>{group.module.name}</span><small
-                        >{group.options.length} {group.options.length === 1 ? "template" : "templates"}</small>
+                      <span>{$manifestText(group.module.id, "module", group.module.id, group.module.name)}</span><small
+                        >{group.options.length === 1 ? $ui("{0} template", 1) : $ui("{0} templates", group.options.length)}</small>
                     </div>
                     <div class="create-template-tiles">
                       {#each group.options as option}{@const optionIcon = iconForCreateOption(option)}<button
@@ -6491,24 +6626,25 @@ function panelId(group: ShellTabGroup) {
                             iconColor={optionIcon.iconColor}
                             pluginId={optionIcon.pluginId}
                             size={19}
-                            box={40} /><span class="create-template-copy"><strong>{option.template.name}</strong></span
+                            box={40} /><span class="create-template-copy"><strong>{templateName(option)}</strong></span
                           ><span class="create-template-arrow">›</span><span class="create-template-detail"
-                            ><small>{option.template.description ?? option.template.entityType}</small></span
+                            ><small>{templateDescription(option)}</small></span
                           ></button
                         >{/each}
                     </div>
                   </section>{/each}
               </div>{:else}<section class="create-form-panel">
                 {#if createOption}<label class="create-input-field" for="new-entity"
-                    ><span>Name <b>*</b></span><input
+                    ><span>{$ui("Name")} <b>*</b></span><input
                       id="new-entity"
                       required
                       bind:value={name}
-                      placeholder={`e.g. ${createOption.template.name}`}
+                      placeholder={$ui("e.g. {0}", templateName(createOption))}
                       autocomplete="off" /></label
                   >{#snippet createFieldControl(item: CreateField)}
                     <SchemaFieldInput
                       field={item.field}
+                      pluginId={createOption?.module.id}
                       required={item.required}
                       idPrefix="create"
                       class="create-input-field"
@@ -6551,12 +6687,11 @@ function panelId(group: ShellTabGroup) {
                       aria-controls="create-more-details"
                       onclick={() => (createMoreDetailsOpen = !createMoreDetailsOpen)}
                       ><span
-                        ><strong>More details</strong><small
-                          >{optionalFields.length} optional {optionalFields.length === 1
-                            ? "field"
-                            : "fields"}{createOption.template.document !== undefined
-                            ? `${optionalFields.length > 0 ? " and an " : "An "}opening note`
-                            : ""}</small
+                        ><strong>{$ui("More details")}</strong><small
+                          >{createOption.template.document !== undefined
+                            ? optionalFields.length === 0 ? $ui("Opening note") : optionalFields.length === 1
+                              ? $ui("Optional field and opening note") : $ui("{0} optional fields and an opening note", optionalFields.length)
+                            : optionalFields.length === 1 ? $ui("Optional field") : $ui("{0} optional fields", optionalFields.length)}</small
                         ></span
                       ><ChevronDown
                         size={16}
@@ -6569,18 +6704,18 @@ function panelId(group: ShellTabGroup) {
                           )}{/each}{#if createOption.template.document !== undefined}<label
                             class="create-input-field"
                             for="create-document"
-                            ><span>Opening note</span><textarea
+                            ><span>{$ui("Opening note")}</span><textarea
                               id="create-document"
                               rows="5"
                               bind:value={createDocumentBody}
-                              placeholder="Add a first note (optional)"></textarea
+                              placeholder={$ui("Add a first note (optional)")}></textarea
                             ></label
                           >{/if}
-                      </div>{/if}{/if}{:else}<div class="create-form-empty">Choose a template to begin.</div>{/if}
+                      </div>{/if}{/if}{:else}<div class="create-form-empty">{$ui("Choose a template to begin.")}</div>{/if}
               </section>{/if}
             {#if createDialogView === "form"}<div class="create-dialog-actions">
                 <button type="button" class="quiet-button" disabled={createBusy} onclick={closeCreateForm}
-                  >Cancel</button
+                  >{$ui("Cancel")}</button
                 ><button
                   class="primary-button"
                   type="submit"
@@ -6589,21 +6724,21 @@ function panelId(group: ShellTabGroup) {
                     !createOption ||
                     projectDiagnostics.length > 0 ||
                     !!chronologyRangeError(createFieldValues)}
-                  >{createBusy ? "Creating…" : `Create ${createOption?.template.name ?? "entry"}`}</button>
+                  >{createBusy ? $ui("Creating…") : $ui("Create {0}", createOption ? templateName(createOption) : $messages.workspace.entry)}</button>
               </div>{/if}
           </form>
         </div>
       </div>{/if}
     {#if showDiscardPrompt}<div class="discard-backdrop">
         <div class="discard-dialog" role="alertdialog" aria-modal="true" aria-labelledby="discard-create-title">
-          <span class="panel-kicker">UNSAVED VALUES</span>
-          <h2 id="discard-create-title">Discard this creation?</h2>
-          <p>Your entered values will be cleared. Cancel to return without losing them.</p>
+          <span class="panel-kicker">{$ui("UNSAVED VALUES")}</span>
+          <h2 id="discard-create-title">{$ui("Discard this creation?")}</h2>
+          <p>{$ui("Your entered values will be cleared. Cancel to return without losing them.")}</p>
           <div class="discard-actions">
-            <button type="button" class="quiet-button" onclick={keepCreateEditing}>Cancel</button><button
+            <button type="button" class="quiet-button" onclick={keepCreateEditing}>{$ui("Cancel")}</button><button
               type="button"
               class="primary-button"
-              onclick={discardCreateValues}>Discard</button>
+              onclick={discardCreateValues}>{$ui("Discard")}</button>
           </div>
         </div>
       </div>{/if}
@@ -6611,52 +6746,49 @@ function panelId(group: ShellTabGroup) {
       {@const review = installReview.review}
       <ExtensionDialog
         trigger={extensionTrigger}
-        title={`Do you trust the publisher of ${review.name}?`}
-        intro={`${review.publisher} · Version ${review.version}`}
+        title={$ui("Do you trust the publisher of {0}?", $manifestText(review.pluginId, "module", review.pluginId, review.name))}
+        intro={$ui("{0} · Version {1}", review.publisher, review.version)}
         busy={installing}
         cancel={closeInstallReview}
         confirm={confirmReviewedInstall}
-        confirmLabel={review.signed ? "Install extension" : "Install unsigned extension"}>
+        confirmLabel={review.signed ? $ui("Install extension") : $ui("Install unsigned extension")}>
         <p class="warning">
-          <strong>Only install extensions from publishers you trust.</strong>
+          <strong>{$ui("Only install extensions from publishers you trust.")}</strong>
           {#if review.trustStatus === "trusted-publisher"}
-            Daena verified the signature with the publisher’s registered key. This does not guarantee safety.
+            {$ui("Daena verified the signature with the publisher’s registered key. This does not guarantee safety.")}
           {:else if review.signed}
-            The signature is valid, but Daena doesn’t recognize the key and cannot confirm who signed this package.
+            {$ui("The signature is valid, but Daena doesn’t recognize the key and cannot confirm who signed this package.")}
           {:else}
-            This package is unsigned. Daena cannot verify the publisher.
+            {$ui("This package is unsigned. Daena cannot verify the publisher.")}
           {/if}
         </p>
         {#if review.hasCode}
           <p>
-            Daena runs extension code in isolation. It has no direct access to your files, system commands or the
-            internet. Daena checks requests against the permissions you grant for each project.
+            {$ui("Daena runs extension code in isolation. It has no direct access to your files, system commands or the internet. Daena checks requests against the permissions you grant for each project.")}
           </p>
         {:else}
-          <p>This package contains data only. It has no executable extension code.</p>
+          <p>{$ui("This package contains data only. It has no executable extension code.")}</p>
         {/if}
         {#if review.content.length}
-          <p>Enabling it in a project adds {new Intl.ListFormat("en").format(review.content)}.</p>
+          <p>{$ui("Enabling it in a project adds {0}.", new Intl.ListFormat($displayLanguage).format(review.content))}</p>
         {/if}
         {#if review.themes.length}
-          <p>Available themes · {review.themes.join(", ")}. Choose a theme in Appearance to apply it.</p>
+          <p>{$ui("Available themes · {0}. Choose a theme in Appearance to apply it.", review.themes.join(", "))}</p>
         {/if}
         {#if review.capabilities.length}
-          <h3>Requested access if enabled</h3>
+          <h3>{$ui("Requested access if enabled")}</h3>
           <ExtensionPermissions capabilities={review.capabilities} />
           <p>
-            A bug or misuse of this access could expose private information on screen{review.capabilities.some((c) =>
-              /write|delete/.test(c),
-            )
-              ? " or change or erase data"
-              : ""}.
+            {review.capabilities.some((c) => /write|delete/.test(c))
+              ? $ui("A bug or misuse of this access could expose private information on screen or change or erase data.")
+              : $ui("A bug or misuse of this access could expose private information on screen.")}
           </p>
-        {:else}<p>No project permissions requested.</p>{/if}
-        <p>Installation adds this version to your profile. You choose separately whether to use it in this project.</p>
+        {:else}<p>{$ui("No project permissions requested.")}</p>{/if}
+        <p>{$ui("Installation adds this version to your profile. You choose separately whether to use it in this project.")}</p>
         <details>
-          <summary>Package identity and digest</summary>
+          <summary>{$ui("Package identity and digest")}</summary>
           <p>{review.pluginId}</p>
-          {#if review.keyId}<p>Signing key · {review.keyId}</p>{/if}
+          {#if review.keyId}<p>{$ui("Signing key · {0}", review.keyId)}</p>{/if}
           <code>{review.digest}</code>
         </details>
       </ExtensionDialog>
@@ -6667,34 +6799,40 @@ function panelId(group: ShellTabGroup) {
       {@const listing = registryCatalog.find((e) => e.id === preview.entry.id && e.version === preview.version)}
       <ExtensionDialog
         trigger={extensionTrigger}
-        title={`Update ${preview.entry.name}?`}
-        intro={`${plan.fromVersion} → ${plan.toVersion} · ${plan.target.publisher} · ${plan.target.signed ? "Signed" : "Unsigned"}`}
+        title={$ui("Update {0}?", $manifestText(preview.entry.id, "module", preview.entry.id, preview.entry.name))}
+        intro={$ui(
+          "{0} → {1} · {2} · {3}",
+          plan.fromVersion,
+          plan.toVersion,
+          plan.target.publisher,
+          plan.target.signed ? $ui("Signed") : $ui("Unsigned"),
+        )}
         cancel={() => (upgradePreview = null)}
         confirm={confirmUpgrade}
         busy={upgradeBusy}
         error={extensionDialogError}
-        confirmLabel={plan.consent.requiresRenewal ? "Grant permissions and update" : "Update extension"}>
-        <h3>Release notes</h3>
-        <p>{listing?.releaseNotes || "No release notes available."}</p>
+        confirmLabel={plan.consent.requiresRenewal ? $ui("Grant permissions and update") : $ui("Update extension")}>
+        <h3>{$ui("Release notes")}</h3>
+        <p>{listing?.releaseNotes || $ui("No release notes available.")}</p>
         {#if plan.consent.added.length}
-          <h3>New permissions</h3>
+          <h3>{$ui("New permissions")}</h3>
           <ExtensionPermissions capabilities={plan.consent.added} />
         {/if}
         {#if plan.consent.removed.length}
-          <h3>Removed permissions</h3>
+          <h3>{$ui("Removed permissions")}</h3>
           <ExtensionPermissions capabilities={plan.consent.removed} />
         {/if}
-        {#if !plan.consent.added.length && !plan.consent.removed.length}<p>No permission changes.</p>{/if}
-        <h3>Project data and rollback</h3>
+        {#if !plan.consent.added.length && !plan.consent.removed.length}<p>{$ui("No permission changes.")}</p>{/if}
+        <h3>{$ui("Project data and rollback")}</h3>
         {#if plan.migrations.migrationIds.length}
-          <p>Data format {plan.migrations.from} → {plan.migrations.to}</p>
+          <p>{$ui("Data format {0} → {1}", plan.migrations.from, plan.migrations.to)}</p>
           <ul>
             {#each plan.migrations.migrationIds as id}<li>{id}</li>{/each}
           </ul>
-          <p class="warning">Daena backs up your data first. After migration, you cannot roll back the code alone.</p>
+          <p class="warning">{$ui("Daena backs up your data first. After migration, you cannot roll back the code alone.")}</p>
         {:else}
           <p>
-            No migrations required. Keep the previous version installed to allow rollback. Rollback cannot undo edits.
+            {$ui("No migrations required. Keep the previous version installed to allow rollback. Rollback cannot undo edits.")}
           </p>
         {/if}
       </ExtensionDialog>
@@ -6711,10 +6849,9 @@ function panelId(group: ShellTabGroup) {
         confirmLabel={confirmAction.confirmLabel}
         danger={!!confirmAction.missingProjects}>
         {#if confirmAction.missingProjects?.length}
-          <h3>Missing project locations</h3>
+          <h3>{$ui("Missing project locations")}</h3>
           <p>
-            These projects used this version. If a drive is disconnected, cancel and reconnect it first. If you moved or
-            deleted the projects, you can forget these locations. You may need to reinstall this version later.
+            {$ui("These projects used this version. If a drive is disconnected, cancel and reconnect it first. If you moved or deleted the projects, you can forget these locations. You may need to reinstall this version later.")}
           </p>
           <ul>
             {#each confirmAction.missingProjects as path}<li><code>{path}</code></li>{/each}
@@ -6732,24 +6869,24 @@ function panelId(group: ShellTabGroup) {
     {#if deleteTarget}
       <ExtensionDialog
         trigger={extensionTrigger}
-        title={`Delete ${deleteTarget.name} data?`}
-        intro="Daena creates a backup, then deletes this extension’s fields, records, assets and settings in this project. Local drafts are also deleted and are excluded from the backup. The extension stays installed."
+        title={$ui("Delete {0} data?", $manifestText(deleteTarget.id, "module", deleteTarget.id, deleteTarget.name))}
+        intro={$ui("Daena creates a backup, then deletes this extension’s fields, records, assets and settings in this project. Local drafts are also deleted and are excluded from the backup. The extension stays installed.")}
         cancel={() => (deleteTarget = null)}
         confirm={confirmDeleteData}
         busy={deleteBusy}
         error={extensionDialogError}
         disabled={deleteInput.trim() !== deleteTarget.id}
         danger
-        confirmLabel="Delete project data">
-        <label for="delete-extension-id">Type {deleteTarget.id} to confirm.</label>
+        confirmLabel={$ui("Delete project data")}>
+        <label for="delete-extension-id">{$ui("Type {0} to confirm.", deleteTarget.id)}</label>
         <input id="delete-extension-id" type="text" bind:value={deleteInput} disabled={deleteBusy} />
       </ExtensionDialog>
     {/if}
     {#if deleteBackupPath}
       <ExtensionDialog
         trigger={extensionTrigger}
-        title="Extension data deleted"
-        intro="To recover this project as it was before deletion, go to Project → Data & recovery → Extension backups. The backup stays in this project."
+        title={$ui("Extension data deleted")}
+        intro={$ui("To recover this project as it was before deletion, go to Project → Data & recovery → Extension backups. The backup stays in this project.")}
         cancel={() => (deleteBackupPath = "")}>
         <code>{deleteBackupPath}</code>
       </ExtensionDialog>
@@ -6787,6 +6924,7 @@ function panelId(group: ShellTabGroup) {
             {moduleSchemaPackage}
             {moduleSchemaBusy}
             {moduleSchemaMessage}
+            {moduleSchemaMessageIsError}
             {moduleSchemaRevision}
             {moduleSchemaContentRevision}
             {moduleSchemaConflict}
@@ -6829,7 +6967,7 @@ function panelId(group: ShellTabGroup) {
         <div class="group-divider">
           <PaneResizeHandle
             divider
-            label="Resize tab groups"
+            label={$ui("Resize tab groups")}
             value={splitAt}
             min={MIN_PANE_WIDTH}
             max={mainWidth - MIN_PANE_WIDTH}
@@ -6843,7 +6981,7 @@ function panelId(group: ShellTabGroup) {
         class:toast-left={shownWebviews.length > 0}
         role="alert"
         aria-live="assertive">
-        {error}<button aria-label="Dismiss" onclick={() => (error = "")}
+        {$nativeErrorText(error)}<button aria-label={$ui("Dismiss")} onclick={() => (error = "")}
           ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
       </div>{/if}
     {#if lifecycleToast}<div
@@ -6860,14 +6998,14 @@ function panelId(group: ShellTabGroup) {
           <button type="button" class="toast-action" onclick={() => lifecycleToast?.onAction?.()}
             >{lifecycleToast.actionLabel}</button>
         {/if}
-        <button aria-label="Dismiss" onclick={dismissLifecycleToast}
+        <button aria-label={$ui("Dismiss")} onclick={dismissLifecycleToast}
           ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
       </div>{/if}
   </div>
   {#if ready}<EntityHoverCard {entities} isMac={isMac()} onOpen={openHoveredEntity} />
     <button
       class="mobile-create-button"
-      aria-label={`${ENTITY_ACTIONS.new} ${createLabel()}`}
+      aria-label={$messages.workspace.newNamed(createLabel())}
       aria-expanded={showCreateForm}
       onclick={openContextualCreate}><Plus size={18} strokeWidth={1.8} aria-hidden="true" /></button
     >{/if}
@@ -6877,6 +7015,7 @@ function panelId(group: ShellTabGroup) {
   <RelationshipMetadataDialog
     relationship={dialog.relationship}
     definition={dialog.definition}
+    pluginId={manifestOwningRelationshipType(dialog.relationship.relationship_type, modules)?.id}
     {entities}
     {calendarDefinitions}
     onSave={(metadata) => saveRelationshipMetadata(dialog.relationship, metadata)}
@@ -6912,7 +7051,7 @@ function panelId(group: ShellTabGroup) {
     typeLabel={entityTypeLabel}
     workspaceLabel={(type) => {
       const owner = sectionForEntityType(type);
-      if (owner) return workspaceSectionLabel(owner);
+      if (owner) return workspaceSectionLabel(owner, $messages.sections);
       return type ? "Other" : "Uncategorized";
     }}
     warning={editTypeWarning()}

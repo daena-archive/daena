@@ -1,8 +1,10 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { Bot, Plus, Sparkles, Trash2 } from "@lucide/svelte";
 import ImageProviderSettingsCard from "$lib/ai/ImageProviderSettingsCard.svelte";
 import {
   mergePromptTemplates,
+  promptTemplateCopy,
   promptNameConflict,
   promptDisplayName,
   overlayFromTemplates,
@@ -108,9 +110,9 @@ const statusReady = $derived(Boolean(aiStatus?.available && aiStatus?.modelAvail
 const templateGroups = $derived(
   (
     [
-      { kind: "editor" as PromptKind, label: "Editor" },
-      { kind: "git" as PromptKind, label: "Snapshots" },
-      { kind: "image" as PromptKind, label: "Images" },
+      { kind: "editor" as PromptKind, label: $ui("Editor") },
+      { kind: "git" as PromptKind, label: $ui("Snapshots") },
+      { kind: "image" as PromptKind, label: $ui("Images") },
     ] as const
   )
     .map((group) => ({ ...group, items: templates.filter((template) => template.kind === group.kind) }))
@@ -140,8 +142,9 @@ function renameSelected(input: HTMLInputElement) {
     : promptNameConflict(group, label, selectedTemplate.id)
       ? duplicateName
       : "";
-  input.value = renameError ? selectedTemplate.label : label;
-  if (!renameError && label !== selectedTemplate.label) updateSelected({ label });
+  const displayed = promptTemplateCopy($ui, selectedTemplate, "label");
+  input.value = renameError ? displayed : label;
+  if (!renameError && label !== displayed && label !== selectedTemplate.label) updateSelected({ label });
 }
 
 function restoreSelected() {
@@ -195,50 +198,47 @@ function statusCopy() {
   <div class="section-heading">
     <span class="heading-icon"><Sparkles size={17} /></span>
     <div>
-      <span class="kicker">INTELLIGENCE</span>
-      <h2>AI</h2>
-      <p>Provider, models, and prompt templates for this project. Choose a saved provider or add a new connection.</p>
+      <span class="kicker">{$ui("INTELLIGENCE")}</span>
+      <h2>{$ui("AI")}</h2>
+      <p>{$ui("Provider, models, and prompt templates for this project. Choose a saved provider or add a new connection.")}</p>
     </div>
   </div>
 
   <section class="operation-card">
     <div class="split-heading">
       <div>
-        <strong>Use AI in this project</strong>
-        <p>
-          Requests run through this project's provider. Remote providers still need consent before context leaves this
-          machine.
-        </p>
+        <strong>{$ui("Use AI in this project")}</strong>
+        <p> {$ui("Requests run through this project's provider. Remote providers still need consent before context leaves this machine.")} </p>
       </div>
-      <span class:ok={enabled} class="state-pill">{enabled ? "Enabled" : "Off"}</span>
+      <span class:ok={enabled} class="state-pill">{enabled ? $ui("Enabled") : $ui("Off")}</span>
     </div>
     <div class="action-row">
       <button type="button" class={enabled ? "quiet-button" : "primary-button"} onclick={() => onToggleAi(!enabled)}>
         <Bot size={14} />
-        {enabled ? "Disable AI" : "Enable AI"}
+        {enabled ? $ui("Disable AI") : $ui("Enable AI")}
       </button>
     </div>
     {#if remote && enabled}
+      {@const remoteAccessCopy = $ui("Allow {0} at {1} to receive this project's instructions, selections, snapshot changes and retrieved text.", provider.name || provider.id, "\u0000").split("\u0000")}
       <div class="sub-operation">
         <div class="split-heading">
           <div>
-            <strong>Remote access</strong>
+            <strong>{$ui("Remote access")}</strong>
             <p>
-              Allow {provider.name || provider.id} at <bdi>{provider.endpoint}</bdi> to receive this project's
-              instructions, selections, snapshot changes and retrieved text. The selected model is
-              {provider.model || "not yet set"}.
-              {#if !messages}Building the semantic index sends eligible passages for embedding.{/if}
-              This permission excludes images. Approving another address for the same provider replaces this grant.
+              {remoteAccessCopy[0]}<bdi>{provider.endpoint}</bdi>{remoteAccessCopy[1] ?? ""}
+              {$ui("The selected model is {0}.", provider.model || $ui("not yet set"))}
+              {#if !messages}{$ui("Building the semantic index sends eligible passages for embedding.")}{/if}
+              {$ui("This permission excludes images. Approving another address for the same provider replaces this grant.")}
             </p>
           </div>
-          <span class:ok={remoteConsent} class="state-pill">{remoteConsent ? "Allowed" : "Not allowed"}</span>
+          <span class:ok={remoteConsent} class="state-pill">{remoteConsent ? $ui("Allowed") : $ui("Not allowed")}</span>
         </div>
         <div class="action-row">
           {#if remoteConsent}
-            <button type="button" class="quiet-button" onclick={() => onRemoteConsent(false)}>Revoke</button>
+            <button type="button" class="quiet-button" onclick={() => onRemoteConsent(false)}>{$ui("Revoke")}</button>
           {:else}
             <button type="button" class="quiet-button" onclick={() => onRemoteConsent(true)}
-              >Allow remote provider</button>
+              >{$ui("Allow remote provider")}</button>
           {/if}
         </div>
       </div>
@@ -250,38 +250,38 @@ function statusCopy() {
     {#if provider.endpoint}
       <div class="field-row">
         <label class="field"
-          >Chat model
+          >{$ui("Chat model")}
           <input
             value={provider.model}
             list="ai-model-options"
-            placeholder={messages ? "Enter model ID or connect to list models" : "Connect to list models"}
+            placeholder={messages ? $ui("Enter model ID or connect to list models") : $ui("Connect to list models")}
             oninput={(event) => onProviderChange("model", event.currentTarget.value)} />
         </label>
         {#if !messages}
           <label class="field"
-            >Embedding model
+            >{$ui("Embedding model")}
             <input
               value={provider.embeddingModel}
               list="ai-model-options"
-              placeholder="Leave blank to reuse chat"
+              placeholder={$ui("Leave blank to reuse chat")}
               oninput={(event) => onProviderChange("embeddingModel", event.currentTarget.value)} />
           </label>
         {/if}
       </div>
       <label class="field"
-        >Chat context window (tokens)
+        >{$ui("Chat context window (tokens)")}
         <input
           type="number"
           min="1"
           max="10000000"
           step="1"
-          placeholder="Unknown · use host limit"
+          placeholder={$ui("Unknown · use host limit")}
           value={provider.contextWindow || ""}
           onchange={(event) => {
             const input = event.currentTarget;
             if (input.reportValidity()) onProviderChange("contextWindow", input.valueAsNumber || 0);
           }} />
-        <small>Use the loaded model’s window. Changing the chat model or endpoint clears this limit.</small>
+        <small>{$ui("Use the loaded model’s window. Changing the chat model or endpoint clears this limit.")}</small>
       </label>
       <datalist id="ai-model-options">
         {#each aiModels as model}<option value={model}></option>{/each}
@@ -293,7 +293,7 @@ function statusCopy() {
               type="checkbox"
               checked={provider.capabilities.includes("text.embed")}
               onchange={(event) => toggleCapability("text.embed", event.currentTarget.checked)} />
-            Embeddings
+            {$ui("Embeddings")}
           </label>
         {/if}
         <label class="check-chip">
@@ -302,11 +302,11 @@ function statusCopy() {
             checked={nativeStructured}
             disabled={!canUseSchema}
             onchange={(event) => toggleCapability("text.generate.structured", event.currentTarget.checked)} />
-          Structured output
+          {$ui("Structured output")}
         </label>
         {#if messages && !canUseSchema}
           <p>
-            Connect to check for native structured output. Daena still validates suggestions when using a JSON prompt.
+            {$ui("Connect to check for native structured output. Daena still validates suggestions when using a JSON prompt.")}
           </p>
         {/if}
       </div>
@@ -316,7 +316,7 @@ function statusCopy() {
           class="primary-button"
           disabled={aiModelsBusy || !provider.endpoint.trim()}
           onclick={onConnect}>
-          {aiModelsBusy ? "Connecting…" : "Connect"}
+          {aiModelsBusy ? $ui("Connecting…") : $ui("Connect")}
         </button>
         {#if aiStatus || aiModelsMessage}
           <span class="status-badge" class:ok={statusReady} role="status">{statusCopy()}</span>
@@ -328,38 +328,38 @@ function statusCopy() {
   {#if enabled && messages}
     <section class="operation-card">
       <div>
-        <strong>Keyword retrieval</strong>
-        <p>Anthropic Messages uses keyword search for project context. Semantic indexing is unavailable.</p>
+        <strong>{$ui("Keyword retrieval")}</strong>
+        <p>{$ui("Anthropic Messages uses keyword search for project context. Semantic indexing is unavailable.")}</p>
         {#if aiIndexMessage}<p role="status">{aiIndexMessage}</p>{/if}
       </div>
     </section>
   {:else if enabled}
     <section class="operation-card">
       <div>
-        <strong>Semantic retrieval</strong>
+        <strong>{$ui("Semantic retrieval")}</strong>
         <label class="check-chip">
           <input
             type="checkbox"
             checked={automatic}
             disabled={!automatic && !!indexProblem}
             onchange={(event) => onProviderChange("automaticIndex", event.currentTarget.checked)} />
-          Update automatically after saves
+          {$ui("Update automatically after saves")}
         </label>
         {#if remote}
-          <p>Automatic updates send changed text to this provider and may incur charges. Remote consent is required.</p>
+          <p>{$ui("Automatic updates send changed text to this provider and may incur charges. Remote consent is required.")}</p>
         {/if}
-        {#if indexProblem}<p>{indexProblem}</p>{/if}
+        {#if indexProblem}<p>{$ui(indexProblem)}</p>{/if}
         <p role="status">
-          {aiIndexStatus?.message ?? aiIndexStatus?.state ?? "Status not checked"}{aiIndexMessage
+          {aiIndexStatus?.message ?? aiIndexStatus?.state ?? $ui("Status not checked")}{aiIndexMessage
             ? ` · ${aiIndexMessage}`
             : ""}
         </p>
       </div>
       <div class="action-row">
-        <button type="button" class="quiet-button" onclick={onAiIndexRefresh}>Refresh</button>
+        <button type="button" class="quiet-button" onclick={onAiIndexRefresh}>{$ui("Refresh")}</button>
         <button type="button" class="primary-button" disabled={updating || !!indexProblem} onclick={onAiIndexRebuild}
-          >{updating ? "Building index…" : needsRetry ? "Retry indexing" : "Build semantic index"}</button>
-        {#if updating}<button type="button" class="quiet-button" onclick={onAiIndexCancel}>Cancel</button>{/if}
+          >{updating ? $ui("Building index…") : needsRetry ? $ui("Retry indexing") : $ui("Build semantic index")}</button>
+        {#if updating}<button type="button" class="quiet-button" onclick={onAiIndexCancel}>{$ui("Cancel")}</button>{/if}
       </div>
     </section>
   {/if}
@@ -368,11 +368,11 @@ function statusCopy() {
 
   <section class="operation-card">
     <div>
-      <strong>Prompt templates</strong>
-      <p>Task instructions sent with each action. Host safety rules stay in Daena and are not editable.</p>
+      <strong>{$ui("Prompt templates")}</strong>
+      <p>{$ui("Task instructions sent with each action. Host safety rules stay in Daena and are not editable.")}</p>
     </div>
     <div class="template-layout">
-      <nav class="template-list" aria-label="Prompt templates">
+      <nav class="template-list" aria-label={$ui("Prompt templates")}>
         {#each templateGroups as group}
           <p class="list-kicker">{group.label}</p>
           {#each group.items as template}
@@ -383,8 +383,8 @@ function statusCopy() {
                 selectedTemplateId = template.id;
                 renameError = "";
               }}>
-              <span>{promptDisplayName(group.items, template)}</span>
-              {#if template.enabled === false}<small>off</small>{/if}
+              <span>{promptDisplayName(group.items, template, $ui)}</span>
+              {#if template.enabled === false}<small>{$ui("off")}</small>{/if}
             </button>
           {/each}
         {/each}
@@ -392,15 +392,14 @@ function statusCopy() {
       {#if selectedTemplate}
         <div class="template-editor">
           <label class="field"
-            >Name
-            <input value={selectedTemplate.label} onchange={(event) => renameSelected(event.currentTarget)} />
+            >{$ui("Name")}
+            <input value={promptTemplateCopy($ui, selectedTemplate, "label")} onchange={(event) => renameSelected(event.currentTarget)} />
           </label>
-          {#if renameError}<p role="alert">{renameError}</p>{/if}
+          {#if renameError}<p role="alert">{$ui(renameError)}</p>{/if}
           <label class="field"
-            >Instruction
-            <textarea
+            >{$ui("Instruction")} <textarea
               rows="7"
-              value={selectedTemplate.instruction}
+              value={promptTemplateCopy($ui, selectedTemplate, "instruction")}
               oninput={(event) => updateSelected({ instruction: event.currentTarget.value })}></textarea>
           </label>
           <div class="capability-row">
@@ -408,44 +407,40 @@ function statusCopy() {
               <input
                 type="checkbox"
                 checked={selectedTemplate.enabled !== false}
-                onchange={(event) => updateSelected({ enabled: event.currentTarget.checked })} />
-              Show in menus
-            </label>
+                onchange={(event) => updateSelected({ enabled: event.currentTarget.checked })} /> {$ui("Show in menus")} </label>
             {#if selectedTemplate.kind === "editor"}
               <label class="check-chip">
                 <input
                   type="checkbox"
                   checked={selectedTemplate.requiresSelection === true}
-                  onchange={(event) => updateSelected({ requiresSelection: event.currentTarget.checked })} />
-                Requires a selection
-              </label>
+                  onchange={(event) => updateSelected({ requiresSelection: event.currentTarget.checked })} /> {$ui("Requires a selection")} </label>
             {/if}
           </div>
           <div class="action-row">
             {#if selectedTemplate.bundled}
-              <button type="button" class="quiet-button" onclick={restoreSelected}>Restore default</button>
+              <button type="button" class="quiet-button" onclick={restoreSelected}>{$ui("Restore default")}</button>
             {:else}
-              <button type="button" class="quiet-button" onclick={removeSelected}><Trash2 size={14} /> Remove</button>
+              <button type="button" class="quiet-button" onclick={removeSelected}><Trash2 size={14} /> {$ui("Remove")}</button>
             {/if}
           </div>
         </div>
       {/if}
     </div>
     <div class="add-custom">
-      <strong>Add a template</strong>
+      <strong>{$ui("Add a template")}</strong>
       <div class="field-row">
-        <label class="field">Name <input bind:value={customLabel} placeholder="House voice" /></label>
+        <label class="field">{$ui("Name")} <input bind:value={customLabel} placeholder={$ui("House voice")} /></label>
       </div>
-      {#if duplicateCustom}<p role="alert">{duplicateName}</p>{/if}
+      {#if duplicateCustom}<p role="alert">{$ui(duplicateName)}</p>{/if}
       <label class="field"
-        >Instruction <textarea rows="3" bind:value={customInstruction} placeholder="Write in this project's voice."
+        >{$ui("Instruction")} <textarea rows="3" bind:value={customInstruction} placeholder={$ui("Write in this project's voice.")}
         ></textarea
         ></label>
       <button
         type="button"
         class="quiet-button"
         disabled={!customLabel.trim() || !customInstruction.trim() || duplicateCustom}
-        onclick={addCustom}><Plus size={14} /> Add template</button>
+        onclick={addCustom}><Plus size={14} /> {$ui("Add template")}</button>
     </div>
   </section>
 </div>

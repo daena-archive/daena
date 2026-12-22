@@ -1,3 +1,5 @@
+import { localizeUi } from "../i18n/ui.ts";
+
 // Keep project-wide writes separate from changes to an extension's own data.
 const scopes = {
   change: ["entity.write", "entity.delete", "document.write", "relationship.write"],
@@ -47,7 +49,6 @@ export function groupPermissions(capabilities: string[]) {
     return items ? [{ scope, items }] : [];
   });
 }
-
 const CAPABILITY_LABELS: Record<string, string> = {
   "entity.read": "Read entries throughout this project",
   "entity.write": "Create or edit project entries",
@@ -115,28 +116,28 @@ function prefixedLabel(capability: string, prefix: string, format: (rest: string
 
 export function capabilityLabel(capability: string) {
   const exact = CAPABILITY_LABELS[capability];
-  if (exact) return exact;
+  if (exact) return localizeUi(exact);
   return (
-    prefixedLabel(capability, "event.publish:", (type) => `Publish ${type} events`) ??
-    prefixedLabel(capability, "event.subscribe:", (type) => `Subscribe to ${type} events`) ??
-    prefixedLabel(capability, "host.surface:", (surface) => `Use the ${surface} host surface`) ??
-    prefixedLabel(capability, "service.provide:", (name) => `Provide the ${name} service`) ??
-    prefixedLabel(capability, "service.call:", (name) => `Call the ${name} service`) ??
-    prefixedLabel(capability, "network:", (origin) => `Make HTTPS requests to ${origin}`) ??
+    prefixedLabel(capability, "event.publish:", (type) => localizeUi("Publish {0} events", type)) ??
+    prefixedLabel(capability, "event.subscribe:", (type) => localizeUi("Subscribe to {0} events", type)) ??
+    prefixedLabel(capability, "host.surface:", (surface) => localizeUi("Use the {0} host surface", surface)) ??
+    prefixedLabel(capability, "service.provide:", (name) => localizeUi("Provide the {0} service", name)) ??
+    prefixedLabel(capability, "service.call:", (name) => localizeUi("Call the {0} service", name)) ??
+    prefixedLabel(capability, "network:", (origin) => localizeUi("Make HTTPS requests to {0}", origin)) ??
     capability
   );
 }
 
 export function capabilityDescription(capability: string) {
   const exact = CAPABILITY_DESCRIPTIONS[capability];
-  if (exact) return exact;
+  if (exact) return localizeUi(exact);
   return (
-    prefixedLabel(capability, "event.publish:", () => "Send notifications to other extensions in this session.") ??
-    prefixedLabel(capability, "event.subscribe:", () => "Receive notifications from Daena or other extensions.") ??
-    prefixedLabel(capability, "host.surface:", () => "Open a built-in Daena workspace.") ??
-    prefixedLabel(capability, "service.provide:", () => "Offer a service to other extensions in this project.") ??
-    prefixedLabel(capability, "service.call:", () => "Use a service provided by another extension through Daena.") ??
-    prefixedLabel(capability, "network:", (origin) => `Ask Daena to send HTTPS requests to ${origin}.`) ??
+    prefixedLabel(capability, "event.publish:", () => localizeUi("Send notifications to other extensions in this session.")) ??
+    prefixedLabel(capability, "event.subscribe:", () => localizeUi("Receive notifications from Daena or other extensions.")) ??
+    prefixedLabel(capability, "host.surface:", () => localizeUi("Open a built-in Daena workspace.")) ??
+    prefixedLabel(capability, "service.provide:", () => localizeUi("Offer a service to other extensions in this project.")) ??
+    prefixedLabel(capability, "service.call:", () => localizeUi("Use a service provided by another extension through Daena.")) ??
+    prefixedLabel(capability, "network:", (origin) => localizeUi("Ask Daena to send HTTPS requests to {0}.", origin)) ??
     capabilityLabel(capability)
   );
 }
@@ -153,8 +154,8 @@ export function runtimeTimestampLabel(timestamp: string) {
   try {
     const ms = Number(BigInt(timestamp) / 1_000_000n);
     const date = new Date(ms);
-    return Number.isFinite(ms) && ms > 0 && !Number.isNaN(date.getTime()) ? date.toLocaleString() : "Unknown";
+    return Number.isFinite(ms) && ms > 0 && !Number.isNaN(date.getTime()) ? date.toLocaleString() : localizeUi("Unknown");
   } catch {
-    return "Unknown";
+    return localizeUi("Unknown");
   }
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+import { pluginText } from "../../plugin-i18n.ts";
 import { onDestroy, onMount, untrack } from "svelte";
 import { providerError } from "../../../../src/lib/ai/remote.ts";
 import { validateAiProposal } from "../../../../src/lib/ai/proposal.ts";
@@ -71,18 +72,18 @@ const canStart = $derived(aiCanStart(mode, selectionMarkdown, instruction));
 const message = $derived(providerError(notice || run?.error || ""));
 const title = $derived(
   cancelling
-    ? "Cancelling request…"
+    ? $pluginText("Cancelling request…")
     : busy
       ? mode === "generate"
-        ? "Generating text…"
-        : "Rewriting selection…"
+        ? $pluginText("Generating text…")
+        : $pluginText("Rewriting selection…")
       : reviewing
         ? mode === "generate"
-          ? "Review generated text"
-          : "Review rewrite"
+          ? $pluginText("Review generated text")
+          : $pluginText("Review rewrite")
         : mode === "generate"
-          ? "Generate text"
-          : "Rewrite selection",
+          ? $pluginText("Generate text")
+          : $pluginText("Rewrite selection"),
 );
 
 async function start() {
@@ -196,29 +197,28 @@ onDestroy(() => {
     bind:this={panel}>
     <div class="ai-rewrite-heading">
       <div>
-        <span class="panel-kicker">{providerName || "AI provider"}</span><strong id="ai-rewrite-title">{title}</strong>
+        <span class="panel-kicker">{providerName || $pluginText("AI provider")}</span><strong id="ai-rewrite-title">{title}</strong>
       </div>
     </div>
     {#if !busy}<label class="ai-instruction"
-        >Instruction<textarea
+        >{$pluginText("Instruction")}<textarea
           rows="2"
           bind:value={instruction}
           disabled={busy}
-          placeholder={`Tell ${providerName || "the AI provider"} ${mode === "generate" ? "what to write at the cursor" : "how to rewrite the selection"}`}
+          placeholder={$pluginText(mode === "generate" ? "Tell {provider} what to write at the cursor" : "Tell {provider} how to rewrite the selection", { provider: providerName || $pluginText("the AI provider") })}
         ></textarea
         ></label
       >{/if}
     {#if !busy && !reviewing}
       <p class="muted-note">
-        Context can include this manuscript and related entries. An inline mention alone doesn’t include Lore text. Add
-        a World relationship in Details → Relationships → Writing Studio to include an entry.
+        {$pluginText("Context can include this manuscript and related entries. An inline mention alone doesn’t include Lore text. Add a World relationship in Details → Relationships → Writing Studio to include an entry.")}
       </p>
     {/if}
     <AiProposalPreview
       original={selectionPlain}
       bind:proposal
       streamText={run?.streamText ?? ""}
-      progressMessage={run?.progressMessage ?? "Preparing model…"}
+      progressMessage={run?.progressMessage ?? $pluginText("Preparing model…")}
       {busy}
       {reviewing}
       {cancelling}
@@ -228,24 +228,24 @@ onDestroy(() => {
     {#if !busy && reviewing && run?.evidence}
       <AiEvidenceInspector evidence={run.evidence} {reader} {refreshToken} />
     {/if}
-    {#if message}<p class="ai-error" role="alert">{message}</p>{/if}
+    {#if message}<p class="ai-error" role="alert">{$pluginText(message)}</p>{/if}
     {#if run?.usage}<p class="muted-note">
-        Provider usage: {run.usage.inputTokens} input + {run.usage.outputTokens} output tokens.
+        {$pluginText("Provider usage:")} {run.usage.inputTokens} {$pluginText("input +")} {run.usage.outputTokens} {$pluginText("output tokens.")}
       </p>{/if}
     {#if !busy && reviewing}<div class="ai-rewrite-actions">
         <button
           class="primary-button"
           type="button"
           disabled={accepting || !!validateAiProposal(proposal)}
-          onclick={() => void acceptProposal()}>Accept proposal</button>
+          onclick={() => void acceptProposal()}>{$pluginText("Accept proposal")}</button>
         <button class="quiet-button ai-retry-button" type="button" disabled={accepting} onclick={() => void start()}
-          >Retry</button>
-        <button class="quiet-button ai-discard-button" type="button" onclick={close}>Discard</button>
+          >{$pluginText("Retry")}</button>
+        <button class="quiet-button ai-discard-button" type="button" onclick={close}>{$pluginText("Discard")}</button>
       </div>
     {:else if !busy}<div class="ai-rewrite-actions">
         <button class="primary-button" type="button" disabled={!canStart} onclick={() => void start()}
-          >{mode === "generate" ? "Generate text" : "Generate rewrite"}</button>
-        <button class="quiet-button" type="button" onclick={close}>Cancel</button>
+          >{mode === "generate" ? $pluginText("Generate text") : $pluginText("Generate rewrite")}</button>
+        <button class="quiet-button" type="button" onclick={close}>{$pluginText("Cancel")}</button>
       </div>{/if}
   </div>
 </div>

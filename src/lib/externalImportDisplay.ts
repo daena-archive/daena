@@ -1,7 +1,18 @@
 import type { StagedObject } from "$lib/project/client";
 
-export function importCount(count: number, label: string): string {
-  return count.toLocaleString() + " " + label + (count === 1 ? "" : "s");
+export function attachmentSummary(
+  added: number,
+  reused: number,
+  formatText: (source: string, ...values: unknown[]) => string,
+): string {
+  const count = added.toLocaleString();
+  return reused
+    ? formatText(
+        added === 1 ? "{0} attachment added · {1} reused" : "{0} attachments added · {1} reused",
+        count,
+        reused.toLocaleString(),
+      )
+    : formatText(added === 1 ? "{0} attachment" : "{0} attachments", count);
 }
 
 export function displayError(cause: unknown): string {

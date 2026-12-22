@@ -1,5 +1,6 @@
 <script lang="ts">
 import { onMount } from "svelte";
+import { ui } from "$lib/i18n/ui";
 import SnapshotZoom from "./SnapshotZoom.svelte";
 import type { GitSnapshot } from "$lib/project/client";
 import { loadSnapshotMap, paint, type ReadMapAsset } from "./snapshot-map";
@@ -33,11 +34,11 @@ onMount(() => {
 </script>
 
 {#if preview === undefined}
-  <span role="status">Loading map…</span>
+  <span role="status">{$ui("Loading map…")}</span>
 {:else if preview}
   {#if !compact}
     <div class="toolbar">
-      <SnapshotZoom bind:zoom fit="Fit map" />
+      <SnapshotZoom bind:zoom fit={$ui("Fit map")} />
       {#each preview.layers as layer}
         <label
           ><input
@@ -56,11 +57,11 @@ onMount(() => {
     class="viewport"
     class:compact
     role={compact ? undefined : "region"}
-    aria-label={compact ? undefined : "Scrollable historical map"}
+    aria-label={compact ? undefined : $ui("Scrollable historical map")}
     tabindex={compact ? undefined : 0}>
     <svg
       role="img"
-      aria-label="Historical map preview"
+      aria-label={$ui("Historical map preview")}
       viewBox={"0 0 " + preview.width + " " + preview.height}
       style:max-width={compact ? undefined : (44 * zoom * preview.width) / preview.height + "vh"}
       style:width={zoom * 100 + "%"}>
@@ -147,17 +148,17 @@ onMount(() => {
     </svg>
   </div>
   {#if compact}
-    {#if preview.warnings.length || failedImage || preview.limited}<small>Partial preview</small>{/if}
+    {#if preview.warnings.length || failedImage || preview.limited}<small>{$ui("Partial preview")}</small>{/if}
   {:else}
-    {#if preview.physical}<small>Saved terrain and drawings · Relief view</small>{/if}
-    {#each preview.warnings as warning}<p role="status">{warning}</p>{/each}
-    {#if failedImage}<p role="status">A saved image could not be displayed.</p>{/if}
+    {#if preview.physical}<small>{$ui("Saved terrain and drawings · Relief view")}</small>{/if}
+    {#each preview.warnings as warning}<p role="status">{$ui(warning)}</p>{/each}
+    {#if failedImage}<p role="status">{$ui("A saved image could not be displayed.")}</p>{/if}
   {/if}
 {:else}
   <span
     >{compact
-      ? "Preview unavailable"
-      : "This map cannot be previewed. Its stored data and attachments are still available below."}</span>
+      ? $ui("Preview unavailable")
+      : $ui("This map cannot be previewed. Its stored data and attachments are still available below.")}</span>
 {/if}
 
 <style>

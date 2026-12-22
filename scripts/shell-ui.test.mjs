@@ -125,8 +125,8 @@ const paneControls = locationView.slice(
 );
 assert.equal(paneControls.match(/<(PanelLeft|PanelRight|LayoutGrid) size=\{15\}[^>]*\/>\s*<\/button>/g)?.length, 3);
 assert.match(paneControls, /aria-label=\{listLabel\}/);
-assert.match(paneControls, /aria-label="Details"/);
-assert.match(paneControls, /aria-label="Layout"/);
+assert.match(paneControls, /aria-label=\{\$messages\.inspector\.title\}/);
+assert.match(paneControls, /aria-label=\{\$ui\("Layout"\)\}/);
 for (const command of ["Focus document", "Browse list only", "Restore layout"]) {
   assert.ok(paneControls.includes(command));
 }
@@ -182,8 +182,8 @@ const settings = components.get("src/lib/SettingsView.svelte");
 assert.doesNotMatch(settings, /> Plugins<\/button>|> Snapshots<\/button>|> Schema<\/button>/);
 
 const projectCenter = components.get("src/lib/ProjectCenter.svelte");
-for (const section of ["Overview", "Data &amp; recovery", "Extensions", "Fields &amp; Types", "AI", "Snapshots"])
-  assert.match(projectCenter, new RegExp(`> ${section}`), `Project Center includes ${section}`);
+for (const section of ["Overview", "Data & recovery", "Extensions", "Fields & Types", "AI", "Snapshots"])
+  assert.ok(projectCenter.includes(`$ui("${section}")`), `Project Center includes ${section}`);
 // Developer fixtures are allowed but must stay gated in Advanced > details.raw-controls
 assert.match(projectCenter, /<details[^>]*class="raw-controls"[^>]*>/);
 assert.match(projectCenter, /Developer fixtures/);
@@ -194,17 +194,20 @@ assert.match(quickOpen, /role="combobox"/);
 assert.match(quickOpen, /aria-activedescendant/);
 assert.match(quickOpen, /trapModalTab/);
 assert.match(quickOpen, /onSelect\(item, "side"\)/);
-assert.match(quickOpen, /isMac \? "Option\+Enter" : "Alt\+Enter"/);
+assert.match(quickOpen, /isMac \? \$ui\("Option\+Enter"\) : \$ui\("Alt\+Enter"\)/);
 
 const resizeHandle = components.get("src/lib/shell/PaneResizeHandle.svelte");
 assert.match(resizeHandle, /ArrowLeft|ArrowRight/);
 assert.match(resizeHandle, /onpointerdown/);
 
 const projectSwitcher = components.get("src/lib/shell/ProjectSwitcher.svelte");
-assert.match(projectSwitcher, />New project</);
-assert.match(projectSwitcher, />Open folder</);
-assert.match(projectSwitcher, /Projects live in a folder on disk/);
-assert.doesNotMatch(projectSwitcher, /Open project folder/);
+assert.match(projectSwitcher, /\$messages\.projectSwitcher\.create/);
+assert.match(projectSwitcher, /\$messages\.projectSwitcher\.open\}/);
+assert.match(projectSwitcher, /\$messages\.projectSwitcher\.hint/);
+const english = await read("src/lib/i18n/en.ts");
+assert.match(english, /create: "New project"/);
+assert.match(english, /open: "Open folder"/);
+assert.match(english, /hint: "Projects live in a folder on disk\."/);
 
 const statusCenter = components.get("src/lib/shell/StatusCenter.svelte");
 assert.match(statusCenter, /aria-live="polite"/);
@@ -234,18 +237,18 @@ assert.match(tabStrip, /aria-controls=\{panelId\}/);
 assert.match(tabStrip, /onClose/, "TabStrip closes a tab");
 assert.match(tabStrip, /onNew/, "TabStrip opens a new tab");
 assert.match(tabStrip, /class="tab-new"[\s\S]*?disabled=\{tabs.length >= TAB_GROUP_LIMIT\}/);
-assert.match(tabStrip, /actionItem\("New tab", tabs.length >= TAB_GROUP_LIMIT, onNew\)/);
-assert.match(tabStrip, /"Duplicate tab", !canDuplicate\(menuTab.id\), \(\) => onDuplicate\(menuTab.id\)/);
+assert.match(tabStrip, /actionItem\(\$ui\("New tab"\), tabs\.length >= TAB_GROUP_LIMIT, onNew\)/);
+assert.match(tabStrip, /\$ui\("Duplicate tab"\), !canDuplicate\(menuTab\.id\), \(\) => onDuplicate\(menuTab\.id\)/);
 assert.match(tabStrip, /narrow && popoverKind === "list" \? activeTabId : menuTabId/);
 assert.match(shell, /onDuplicate=\{\(id\) => void duplicateShellTab\(id\)\}/);
 assert.match(tabStrip, /"Close all tabs"/, "the tab menu closes every unpinned tab");
 assert.match(tabStrip, /onCloseAll/, "TabStrip reports Close all tabs to the shell");
-assert.match(tabStrip, /aria-label=\{`Close \$\{/, "a tab's close button names the tab");
+assert.match(tabStrip, /aria-label=\{\$ui\("Close \{0\}", tab\.title\)\}/, "a tab's close button names the tab");
 assert.match(tabStrip, /role="presentation"/, "the tab pill is not a nested button");
 assert.match(tabStrip, /role="menu"/);
 assert.match(tabStrip, /data-shell-popover=\{popoverKind === "list" \? "tab-list" : "tab-menu"\}/);
 assert.match(tabStrip, /menuitemradio/);
-assert.match(tabStrip, /aria-label=\{popoverKind === "list" \? "All tabs" : "Tab actions"\}/);
+assert.match(tabStrip, /aria-label=\{popoverKind === "list" \? \$ui\("All tabs"\) : \$ui\("Tab actions"\)\}/);
 assert.match(tabStrip, /ContextMenu/);
 assert.match(tabStrip, /F10/);
 assert.match(tabStrip, /shiftKey/);
@@ -290,7 +293,7 @@ for (const name of [
 assert.match(shell, /await locations\.entryRemoved\(/);
 assert.match(shell, /canReopen=\{locations\.canReopen\(group\)\}/);
 const vocabulary = await read("src/lib/entity-lifecycle/vocabulary.ts");
-assert.match(vocabulary, /openInNewTab: "Open in new tab"/);
+assert.match(vocabulary, /get openInNewTab\(\)\s*\{\s*return localizeUi\("Open in new tab"\)/);
 
 const rowActions = components.get("src/lib/entity-lifecycle/EntityRowActions.svelte");
 assert.match(rowActions, /ENTITY_ACTIONS\.openInNewTab/, "the row menu offers Open in new tab");

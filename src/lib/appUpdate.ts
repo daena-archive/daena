@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { en } from "./i18n/en.ts";
 import type { UpdateChannelPreference } from "./project/types";
 
 export type { UpdateChannelPreference };
@@ -39,13 +40,15 @@ export function cacheUpdateChannelPreference(
   }
 }
 
-export function formatUpdateMessage(result: AppUpdateCheck): string {
+export function formatUpdateMessage(
+  result: AppUpdateCheck,
+  copy: Pick<typeof en.settings, "updateAvailable" | "upToDate" | "beta" | "alpha" | "stable" | "preview"> = en.settings,
+): string {
   if (result.newer) {
     const preview = result.latestPrerelease && !result.latest.split("+")[0].includes("-");
-    return `Update available: ${result.latest}${preview ? " (preview)" : ""}`;
+    return copy.updateAvailable(result.latest, preview ? copy.preview : null);
   }
-  const channelSuffix = result.releaseChannel === "stable" ? "" : `, ${result.releaseChannel} channel`;
-  return `You're up to date (${result.current}${channelSuffix})`;
+  return copy.upToDate(result.current, result.releaseChannel === "stable" ? null : copy[result.releaseChannel]);
 }
 
 export async function openDownloadPage(url = DOWNLOAD_PAGE): Promise<void> {

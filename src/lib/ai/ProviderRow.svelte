@@ -1,4 +1,6 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { providerError } from "./remote";
 import { onMount } from "svelte";
 import { Cloud, Cpu } from "@lucide/svelte";
@@ -56,13 +58,18 @@ async function key(action: KeyAction) {
 async function test() {
   const request = ++generation;
   pending = true;
-  message = "Checking model list…";
+  message = $ui("Checking model list…");
   try {
     const result = await project.aiTestConnection(connection);
     if (request !== generation) return;
     message = result.status.error
       ? providerError(result.status.error)
-      : `Connected · ${result.models.length} models listed. Generation was not tested.`;
+      : $ui(
+          result.models.length === 1
+            ? "Connected · {0} model listed. Generation was not tested."
+            : "Connected · {0} models listed. Generation was not tested.",
+          result.models.length,
+        );
   } catch (cause) {
     if (request === generation) message = String(cause);
   } finally {
@@ -75,59 +82,67 @@ async function test() {
   <div class="row">
     {#if remote}<Cloud size={16} />{:else}<Cpu size={16} />{/if}
     <strong>{connection.name}</strong>
-    {#if selected}<span class="selected-label">In use</span>{/if}
-    <span class="status">{remote ? status : "Local"}</span>
+    {#if selected}<span class="selected-label">{$ui("In use")}</span>{/if}
+    <span class="status">{remote ? $ui(status) : $ui("Local")}</span>
   </div>
   <bdi>{connection.endpoint}</bdi>
-  {#if connection.adapter === "anthropic-compatible"}<span>Anthropic Messages · Keyword search</span>{/if}
+  {#if connection.adapter === "anthropic-compatible"}<span>{$ui("Anthropic Messages · Keyword search")}</span>{/if}
   {#if confirmation}
     <div class="notice">
       {#if confirmation === "import"}
-        Import DAENA_REMOTE_API_KEY once for this address?
+        {$ui("Import DAENA_REMOTE_API_KEY once for this address?")}
       {:else}
-        {confirmation === "replace" ? "Replace" : "Remove"} this key on this computer?
+        {confirmation === "replace"
+          ? $ui("Replace this key on this computer?")
+          : $ui("Remove this key on this computer?")}
         {#if projects.length}
-          This affects the following projects and stops any active work using the key.
+          {$ui("This affects the following projects and stops any active work using the key.")}
           <ul>
             {#each projects as root}<li>{root}</li>{/each}
           </ul>
         {/if}
       {/if}
       <div class="row">
-        <button type="button" onclick={() => confirmation && void key(confirmation)}>Confirm {confirmation}</button>
-        <button type="button" onclick={() => (confirmation = null)}>Cancel</button>
+        <button type="button" onclick={() => confirmation && void key(confirmation)}>
+          {confirmation === "import"
+            ? $ui("Confirm import")
+            : confirmation === "replace"
+              ? $ui("Confirm replace")
+              : $ui("Confirm remove")}
+        </button>
+        <button type="button" onclick={() => (confirmation = null)}>{$ui("Cancel")}</button>
       </div>
     </div>
   {:else}
     <div class="row">
       {#if onSelect && !selected}
         <button type="button" class="use" disabled={busy} onclick={() => void onSelect?.(connection)}
-          >Use in project</button>
+          >{$ui("Use in project")}</button>
       {/if}
       {#if remote}
         {#if status === "Key saved"}
-          <button type="button" disabled={pending} onclick={() => (confirmation = "replace")}>Replace key</button>
-          <button type="button" disabled={pending} onclick={() => (confirmation = "remove")}>Remove key</button>
+          <button type="button" disabled={pending} onclick={() => (confirmation = "replace")}>{$ui("Replace key")}</button>
+          <button type="button" disabled={pending} onclick={() => (confirmation = "remove")}>{$ui("Remove key")}</button>
         {:else if status === "No key"}
-          <button type="button" disabled={pending} onclick={() => void key("add")}>Add key</button>
+          <button type="button" disabled={pending} onclick={() => void key("add")}>{$ui("Add key")}</button>
         {/if}
         {#if status === "Store unavailable" || message}
-          <button type="button" disabled={pending} onclick={() => void key("status")}>Refresh key status</button>
+          <button type="button" disabled={pending} onclick={() => void key("status")}>{$ui("Refresh key status")}</button>
         {/if}
       {/if}
       {#if !selected}
-        <button type="button" disabled={pending} onclick={() => void test()}>Test connection</button>
+        <button type="button" disabled={pending} onclick={() => void test()}>{$ui("Test connection")}</button>
       {/if}
       {#if remote && status === "No key"}
         <details>
-          <summary>Advanced</summary>
+          <summary>{$ui("Advanced")}</summary>
           <button type="button" disabled={pending} onclick={() => (confirmation = "import")}
-            >Import environment key</button>
+            >{$ui("Import environment key")}</button>
         </details>
       {/if}
     </div>
   {/if}
-  {#if message}<span role="status">{message}</span>{/if}
+  {#if message}<span role="status">{$nativeErrorText(message)}</span>{/if}
 </article>
 
 <style>

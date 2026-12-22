@@ -1,4 +1,6 @@
 <script lang="ts">
+import { displayLanguage } from "$lib/i18n";
+import { ui } from "$lib/i18n/ui";
 import { RotateCcw } from "@lucide/svelte";
 import { EPOCH_MAX, EPOCH_MIN, EPOCH_STEP, clampEpoch, parseEpochYears } from "./epoch-utils";
 
@@ -19,10 +21,10 @@ let invalid = $state(false);
 const year = $derived(preview ?? value);
 const label = $derived(
   year === 0
-    ? "Reference epoch"
-    : Math.abs(year).toLocaleString("en-US") +
-        (Math.abs(year) === 1 ? " year " : " years ") +
-        (year < 0 ? "before epoch" : "after epoch"),
+    ? $ui("Reference epoch")
+    : year < 0
+      ? $ui(Math.abs(year) === 1 ? "{0} year before epoch" : "{0} years before epoch", Math.abs(year).toLocaleString($displayLanguage))
+      : $ui(Math.abs(year) === 1 ? "{0} year after epoch" : "{0} years after epoch", Math.abs(year).toLocaleString($displayLanguage)),
 );
 
 function commit(next: number) {
@@ -58,7 +60,7 @@ function enterYear(field: HTMLInputElement) {
     preview = null;
   }} />
 
-<div class="epoch" role="group" aria-label="World epoch">
+<div class="epoch" role="group" aria-label={$ui("World epoch")}>
   <div class="readout">
     <strong>{label}</strong>
     <input
@@ -66,8 +68,8 @@ function enterYear(field: HTMLInputElement) {
       class="year"
       autocomplete="off"
       spellcheck="false"
-      aria-label="Years from epoch"
-      title="Signed years from the reference epoch"
+      aria-label={$ui("Years from epoch")}
+      title={$ui("Signed years from the reference epoch")}
       value={year}
       {disabled}
       onchange={(event) => enterYear(event.currentTarget)}
@@ -83,8 +85,8 @@ function enterYear(field: HTMLInputElement) {
       }} />
     <button
       type="button"
-      aria-label="Reset to reference epoch"
-      title="Reset to reference epoch"
+      aria-label={$ui("Reset to reference epoch")}
+      title={$ui("Reset to reference epoch")}
       disabled={disabled || (!year && !invalid)}
       onclick={() => commit(0)}><RotateCcw size={14} /></button>
   </div>
@@ -94,8 +96,8 @@ function enterYear(field: HTMLInputElement) {
       min={EPOCH_MIN}
       max={EPOCH_MAX}
       step="1"
-      aria-label="Epoch offset"
-      title="Arrow keys move 10 years. Hold Shift for 1,000 years."
+      aria-label={$ui("Epoch offset")}
+      title={$ui("Arrow keys move 10 years. Hold Shift for 1,000 years.")}
       aria-valuetext={label}
       value={year}
       {disabled}
@@ -125,7 +127,7 @@ function enterYear(field: HTMLInputElement) {
       }} />
     <div class="ticks" aria-hidden="true"><span>−100k</span><span>0</span><span>+100k</span></div>
   </div>
-  {#if invalid}<small role="alert">Enter a whole year from −100,000 to +100,000.</small>{/if}
+  {#if invalid}<small role="alert">{$ui("Enter a whole year from −100,000 to +100,000.")}</small>{/if}
 </div>
 
 <style>

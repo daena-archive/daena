@@ -1,4 +1,7 @@
 <script lang="ts">
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { manifestText, schemaLabels } from "$lib/i18n/manifest-copy";
+import { ui } from "$lib/i18n/ui";
 import ImportReviewList from "./ImportReviewList.svelte";
 import ImportReport from "./ImportReport.svelte";
 import { reviewRows, reviewLookup, type BulkChange } from "./externalImportReview";
@@ -30,7 +33,7 @@ import {
   type ImportFieldChoice,
 } from "$lib/externalImport";
 import {
-  importCount,
+  attachmentSummary,
   displayError,
   previewValue,
   relationshipSources,
@@ -161,6 +164,7 @@ function inspectIssue(issue: ImportValidationIssue) {
 
 const importerKeyOf = (importer: ExternalImporterDescriptor) => `${importer.pluginId ?? ""}:${importer.id}`;
 const activeImporter = () => importers.find((importer) => importerKeyOf(importer) === importerKey) ?? null;
+const selectedImporter = $derived(activeImporter());
 const importerSupports = (kind: "file" | "folder") => activeImporter()?.sourceKinds.includes(kind) ?? false;
 const selectedObject = (): StagedObject | null => {
   const item = inspectedItem;
@@ -439,7 +443,7 @@ function applyStatus(next: ExternalImportAnalysisStatus) {
     return;
   status = next;
   if (next.state === "ready") void preparePreview();
-  if (next.state === "failed") error = next.error ? displayError(next.error) : "Analysis failed.";
+  if (next.state === "failed") error = next.error ? displayError(next.error) : $ui("Analysis failed.");
 }
 
 async function pollStatus() {
@@ -591,58 +595,58 @@ onMount(() => {
     onkeydown={(event) => event.stopPropagation()}>
     <header class="import-header">
       <div>
-        <span class="kicker">PROJECT IMPORT{sourceName ? "  /  " + sourceName : ""}</span>
-        <h2 id="external-import-title">{phase}</h2>
+        <span class="kicker">{sourceName ? $ui("PROJECT IMPORT  /  {0}", sourceName) : $ui("PROJECT IMPORT")}</span>
+        <h2 id="external-import-title">{$ui(phase)}</h2>
         {#if !status}<p>
-            Choose an importer and a source. You can review everything before it changes your project.
+            {$ui("Choose an importer and a source. You can review everything before it changes your project.")}
           </p>{/if}
       </div>
       {#if status?.result && !report}
         {@const stats = status.result.summary}
         <small class="source-stats">
-          {importCount(stats.folder_count, "folder")} · {importCount(stats.warning_count, "warning")} · {importCount(
-            stats.error_count,
-            "error",
-          )}</small>
+          {$ui(stats.folder_count === 1 ? "{0} folder" : "{0} folders", stats.folder_count.toLocaleString())} ·
+          {$ui(stats.warning_count === 1 ? "{0} warning" : "{0} warnings", stats.warning_count.toLocaleString())} ·
+          {$ui(stats.error_count === 1 ? "{0} error" : "{0} errors", stats.error_count.toLocaleString())}
+        </small>
       {/if}
       <button
         class="icon-button"
         type="button"
         disabled={busy || committing}
-        aria-label="Close import"
+        aria-label={$ui("Close import")}
         onclick={() => void closeDialog()}>
         <X size={17} strokeWidth={1.8} />
       </button>
     </header>
 
-    {#if error}<p class="message error-message" role="alert">{error}</p>{/if}
+    {#if error}<p class="message error-message" role="alert">{$nativeErrorText(error)}</p>{/if}
 
     {#if !status}
-      <section class="source-step" aria-label="Choose import source">
+      <section class="source-step" aria-label={$ui("Choose import source")}>
         <label>
-          <span>Importer</span>
+          <span>{$ui("Importer")}</span>
           <select bind:value={importerKey} disabled={busy || importers.length === 0} onchange={normalizeSourceKind}>
             {#each importers as importer (importerKeyOf(importer))}
-              <option value={importerKeyOf(importer)}>{importer.name}</option>
+              <option value={importerKeyOf(importer)}>{importer.pluginId ? $manifestText(importer.pluginId, "importer", importer.id, importer.name) : $ui(importer.name)}</option>
             {/each}
           </select>
-          {#if activeImporter()}<small>{activeImporter()!.description}</small>{/if}
+          {#if selectedImporter}<small>{selectedImporter.pluginId ? $manifestText(selectedImporter.pluginId, "importerDescription", selectedImporter.id, selectedImporter.description) : $ui(selectedImporter.description)}</small>{/if}
         </label>
         <fieldset>
-          <legend>Source</legend>
+          <legend>{$ui("Source")}</legend>
           <div class="source-kinds">
             <label class:active={sourceKind === "folder" && importerSupports("folder")}>
               <input type="radio" bind:group={sourceKind} value="folder" disabled={!importerSupports("folder")} />
               <FolderOpen size={19} strokeWidth={1.7} /><span
-                ><strong>Folder</strong><small>Include supported files in subfolders</small></span>
+                ><strong>{$ui("Folder")}</strong><small>{$ui("Include supported files in subfolders")}</small></span>
             </label>
             <label class:active={sourceKind === "file" && importerSupports("file")}>
               <input type="radio" bind:group={sourceKind} value="file" disabled={!importerSupports("file")} />
               <FileText size={19} strokeWidth={1.7} /><span
-                ><strong>Single file</strong><small
+                ><strong>{$ui("Single file")}</strong><small
                   >{activeImporter()
                     ?.extensions.map((ext) => "." + ext)
-                    .join(", ") || "Choose a supported file"}</small
+                    .join(", ") || $ui("Choose a supported file")}</small
                 ></span>
             </label>
           </div>
@@ -652,54 +656,54 @@ onMount(() => {
           type="button"
           disabled={busy || !activeImporter() || !importerSupports(sourceKind)}
           onclick={chooseAndAnalyze}>
-          {busy ? "Opening…" : `Choose ${sourceKind}`}
+          {busy ? $ui("Opening…") : $ui("Choose {0}", $ui(sourceKind))}
         </button>
       </section>
     {:else if status.state === "queued" || status.state === "analyzing"}
       <section class="analysis-step" aria-live="polite" aria-busy="true">
         <LoaderCircle class="spinner" size={28} strokeWidth={1.7} />
         <div>
-          <h3>{status.state === "queued" ? "Waiting to start" : "Reading " + sourceName}</h3>
-          <p>Building a preview. Cancelling discards this analysis and leaves the project unchanged.</p>
+          <h3>{status.state === "queued" ? $ui("Waiting to start") : $ui("Reading {0}", sourceName)}</h3>
+          <p>{$ui("Building a preview. Cancelling discards this analysis and leaves the project unchanged.")}</p>
         </div>
         <div class="progress-grid">
-          <div><strong>{status.processedEntries}</strong><span>Entries inspected</span></div>
-          <div><strong>{status.stagedObjectCount}</strong><span>Documents staged</span></div>
-          <div><strong>{status.unsupportedCount}</strong><span>Unsupported</span></div>
-          <div><strong>{Math.round(status.sourceBytes / 1024).toLocaleString()}</strong><span>KB read</span></div>
+          <div><strong>{status.processedEntries}</strong><span>{$ui("Entries inspected")}</span></div>
+          <div><strong>{status.stagedObjectCount}</strong><span>{$ui("Documents staged")}</span></div>
+          <div><strong>{status.unsupportedCount}</strong><span>{$ui("Unsupported")}</span></div>
+          <div><strong>{Math.round(status.sourceBytes / 1024).toLocaleString()}</strong><span>{$ui("KB read")}</span></div>
         </div>
         {#if status.currentSourcePath}<p class="current-path">{status.currentSourcePath}</p>{/if}
         <button class="secondary-button" type="button" disabled={busy} onclick={cancelAnalysis}
-          >{busy ? "Cancelling…" : "Cancel analysis"}</button>
+          >{busy ? $ui("Cancelling…") : $ui("Cancel analysis")}</button>
       </section>
     {:else if status.state === "cancelled" || status.state === "failed"}
       <section class="empty-step">
         <AlertTriangle size={28} strokeWidth={1.6} />
-        <h3>{status.state === "cancelled" ? "Analysis cancelled" : "Could not analyze this source"}</h3>
-        <p>No project content was changed.</p>
-        <button class="primary-button" type="button" onclick={startOver}>Choose another source</button>
+        <h3>{status.state === "cancelled" ? $ui("Analysis cancelled") : $ui("Could not analyze this source")}</h3>
+        <p>{$ui("No project content was changed.")}</p>
+        <button class="primary-button" type="button" onclick={startOver}>{$ui("Choose another source")}</button>
       </section>
     {:else if report}
       <ImportReport {report} {entityName} />
     {:else if status.result}
       {@const summary = status.result.summary}
       <div class="preview-shell" class:confirming={confirmCommit}>
-        <section class="summary-row" aria-label="Analysis summary">
-          <div><strong>{summary.document_count}</strong><span>Documents</span></div>
-          <div><strong>{summary.asset_count}</strong><span>Attachments</span></div>
-          <div><strong>{summary.unsupported_count}</strong><span>Unsupported</span></div>
+        <section class="summary-row" aria-label={$ui("Analysis summary")}>
+          <div><strong>{summary.document_count}</strong><span>{$ui("Documents")}</span></div>
+          <div><strong>{summary.asset_count}</strong><span>{$ui("Attachments")}</span></div>
+          <div><strong>{summary.unsupported_count}</strong><span>{$ui("Unsupported")}</span></div>
           <div class:needs-attention={summary.unresolved_link_count > 0}>
-            <strong>{summary.unresolved_link_count} / {summary.link_count}</strong><span>Unresolved links</span>
+            <strong>{summary.unresolved_link_count} / {summary.link_count}</strong><span>{$ui("Unresolved links")}</span>
           </div>
           <div class:needs-attention={counts.duplicates > 0}>
-            <strong>{index ? counts.duplicates : "—"}</strong><span>Open duplicates</span>
+            <strong>{index ? counts.duplicates : "—"}</strong><span>{$ui("Open duplicates")}</span>
           </div>
           <div class:needs-attention={counts.needsType > 0}>
-            <strong>{index && !planLoading ? counts.needsType : "—"}</strong><span>Needs a type</span>
+            <strong>{index && !planLoading ? counts.needsType : "—"}</strong><span>{$ui("Needs a type")}</span>
           </div>
         </section>
         {#if !catalog.entityTypes.length}
-          <p class="message error-message">Enable a module that provides entity types to create new entities.</p>
+          <p class="message error-message">{$ui("Enable a module that provides entity types to create new entities.")}</p>
         {/if}
         {#if plan?.issues.length}<div class="message warning-message" role="status">
             <AlertTriangle size={15} /><span>{plan.issues[0].message}</span>
@@ -709,32 +713,29 @@ onMount(() => {
             <div>
               <strong
                 >{validation.errorCount
-                  ? validation.errorCount + " blocking " + (validation.errorCount === 1 ? "issue" : "issues")
+                  ? $ui(validation.errorCount === 1 ? "{0} blocking issue" : "{0} blocking issues", validation.errorCount)
                   : confirmCommit
-                    ? "Apply these changes together?"
-                    : "Plan validated"}</strong>
+                    ? $ui("Apply these changes together?")
+                    : $ui("Plan validated")}</strong>
               {#if !validation.errorCount}
-                <span
-                  >{validation.createCount} create · {validation.mapCount} map to existing · {validation.skipCount} skip ·
-                  {importCount(
-                    validation.assetCount,
-                    "attachment",
-                  )}{#if validation.reusedAssetCount}{" added · "}{validation.reusedAssetCount} reused{/if} · {importCount(
-                    validation.relationshipCount,
-                    "relationship",
-                  )} · {importCount(validation.warningCount, "warning")}</span>
+                <span>
+                  {$ui("{0} create · {1} map to existing · {2} skip", validation.createCount, validation.mapCount, validation.skipCount)} ·
+                  {attachmentSummary(validation.assetCount, validation.reusedAssetCount, $ui)} ·
+                  {$ui(validation.relationshipCount === 1 ? "{0} relationship" : "{0} relationships", validation.relationshipCount.toLocaleString())} ·
+                  {$ui(validation.warningCount === 1 ? "{0} warning" : "{0} warnings", validation.warningCount.toLocaleString())}
+                </span>
               {/if}
             </div>
             {#if validation.issues.length}
               {#key issueOffset}
-                <ul aria-label="Validation issues">
+                <ul aria-label={$ui("Validation issues")}>
                   {#each issuePage as issue}
                     {@const target = lookup.locate(issue)}
                     <li class={issue.severity}>
                       {#if target}<button type="button" disabled={committing} onclick={() => inspectIssue(issue)}
                           >{target.path || target.title}</button>
                       {:else if issue.sourcePath}<strong>{issue.sourcePath}</strong>{/if}
-                      <span title={issue.code}>{issue.message}</span>
+                      <span title={issue.code}>{$nativeErrorText(issue.message)}</span>
                       {#if issue.existingEntityId}<strong> · {entityName(issue.existingEntityId)}</strong>{/if}
                     </li>
                   {/each}
@@ -743,27 +744,31 @@ onMount(() => {
               {#if validation.issues.length > issuePageSize}
                 <div class="issue-pages">
                   <button type="button" disabled={!issueOffset} onclick={() => (issueOffset -= issuePageSize)}
-                    >Previous issues</button>
-                  <span>{issueOffset + 1}–{issueOffset + issuePage.length} of {validation.issues.length}</span>
+                    >{$ui("Previous issues")}</button>
+                  <span>{$ui("{0}–{1} of {2}", issueOffset + 1, issueOffset + issuePage.length, validation.issues.length)}</span>
                   <button
                     type="button"
                     disabled={issueOffset + issuePageSize >= validation.issues.length}
-                    onclick={() => (issueOffset += issuePageSize)}>Next issues</button>
+                    onclick={() => (issueOffset += issuePageSize)}>{$ui("Next issues")}</button>
                 </div>
               {/if}
             {/if}
             {#if confirmCommit && validation.validationId}
               <div class="commit-confirmation">
-                <strong>Import from {sourceName}</strong>
-                <span>Daena saves these changes in a single transaction. Your source files stay untouched.</span>
+                <strong>{$ui("Import from {0}", sourceName)}</strong>
+                <span>{$ui("Daena saves these changes in a single transaction. Your source files stay untouched.")}</span>
                 {#if validation.mapCount}<span
-                    >Mapped items add source information, attachments and selected relationships. Their text and fields
-                    will not replace existing content.</span
+                    >{$ui("Mapped items add source information, attachments and selected relationships. Their text and fields will not replace existing content.")}</span
                   >{/if}
                 {#if validation.warningCount}
                   <label
                     ><input type="checkbox" disabled={committing} bind:checked={acknowledgeWarnings} />
-                    I reviewed and accept the {importCount(validation.warningCount, "warning")}.</label>
+                    {$ui(
+                      validation.warningCount === 1
+                        ? "I reviewed and accept the {0} warning."
+                        : "I reviewed and accept the {0} warnings.",
+                      validation.warningCount,
+                    )}</label>
                 {/if}
                 <button
                   type="button"
@@ -771,7 +776,7 @@ onMount(() => {
                   onclick={() => {
                     confirmCommit = false;
                     acknowledgeWarnings = false;
-                  }}>Back to mapping</button>
+                  }}>{$ui("Back to mapping")}</button>
               </div>
             {/if}
           </section>
@@ -789,18 +794,18 @@ onMount(() => {
             class="item-inspector"
             bind:this={inspector}
             tabindex="-1"
-            aria-label="Selected staged item"
+            aria-label={$ui("Selected staged item")}
             aria-busy={previewLoading}>
             {#if previewLoading || (!index && planLoading)}
               <div class="empty-inspector" role="status">
-                <LoaderCircle class="spinner" size={20} />{index ? "Loading item…" : "Preparing preview…"}
+                <LoaderCircle class="spinner" size={20} />{index ? $ui("Loading item…") : $ui("Preparing preview…")}
               </div>
             {:else if !index || (!inspectedItem && error)}
               <div class="empty-inspector">
                 <button
                   type="button"
                   class="secondary-button"
-                  onclick={() => (index ? inspect(selectedOffset) : preparePreview())}>Retry preview</button>
+                  onclick={() => (index ? inspect(selectedOffset) : preparePreview())}>{$ui("Retry preview")}</button>
               </div>
             {:else if inspectedItem?.kind === "object"}
               {@const object = selectedObject()!}
@@ -808,7 +813,7 @@ onMount(() => {
               {@const selectedTarget = existingTargetId(object)}
               <div class="inspector-heading">
                 <div>
-                  <span class="kicker">DOCUMENT</span>
+                  <span class="kicker">{$ui("DOCUMENT")}</span>
                   <h3>{object.title}</h3>
                   <small>{object.source_path}</small>
                 </div>
@@ -832,29 +837,29 @@ onMount(() => {
               {/if}
               <div class="decision-card">
                 <label>
-                  <span>Import action</span>
+                  <span>{$ui("Import action")}</span>
                   <select
                     value={decisions[object.id]?.kind ?? ""}
                     onchange={(event) => {
                       setObjectAction(object, event.currentTarget.value as ImportObjectDecision["kind"] | "");
                     }}>
-                    <option value="">{matches.length ? "Choose an action" : "Create (default)"}</option>
-                    <option value="create">Create new entity</option>
-                    <option value="skip">Skip this item</option>
-                    <option value="map_to_existing" disabled={!liveEntities.length}>Map to existing entity</option>
+                    <option value="">{matches.length ? $ui("Choose an action") : $ui("Create (default)")}</option>
+                    <option value="create">{$ui("Create new entity")}</option>
+                    <option value="skip">{$ui("Skip this item")}</option>
+                    <option value="map_to_existing" disabled={!liveEntities.length}>{$ui("Map to existing entity")}</option>
                   </select>
                 </label>
                 {#if objectDecision(object).kind === "map_to_existing"}
                   <label>
-                    <span>Find an existing entity</span>
-                    <input type="search" placeholder="Name, type or ID" bind:value={targetSearch} />
+                    <span>{$ui("Find an existing entity")}</span>
+                    <input type="search" placeholder={$ui("Name, type or ID")} bind:value={targetSearch} />
                   </label>
                   <label class="full">
-                    <span>Existing entity</span>
+                    <span>{$ui("Existing entity")}</span>
                     <select
                       value={selectedTarget}
                       onchange={(event) => setExistingTarget(object, event.currentTarget.value)}>
-                      <option value="" disabled>Choose an entity</option>
+                      <option value="" disabled>{$ui("Choose an entity")}</option>
                       {#if selectedTarget && !targetMatches.slice(0, 100).some((e) => e.id === selectedTarget)}
                         <option value={selectedTarget}>{entityName(selectedTarget)}</option>
                       {/if}
@@ -863,19 +868,18 @@ onMount(() => {
                       {/each}
                     </select>
                     {#if targetMatches.length > 100}<small
-                        >Showing 100 of {targetMatches.length}. Narrow the search to find more.</small>
-                    {:else if !targetMatches.length}<small>No matching entities</small>{/if}
+                        >{$ui("Showing 100 of {0}. Narrow the search to find more.", targetMatches.length)}</small>
+                    {:else if !targetMatches.length}<small>{$ui("No matching entities")}</small>{/if}
                   </label>
                   <p class="full">
-                    Keeps the existing name, body and fields. Adds source information, attachments and any mapped
-                    relationships. The source text will not be imported.
+                    {$ui("Keeps the existing name, body and fields. Adds source information, attachments and any mapped relationships. The source text will not be imported.")}
                   </p>
                 {:else if objectDecision(object).kind === "skip"}
-                  <p>This document and its attachments will be skipped. Links to it won’t create relationships.</p>
+                  <p>{$ui("This document and its attachments will be skipped. Links to it won’t create relationships.")}</p>
                 {:else if matches.length && !decisions[object.id]}
-                  <p>Choose whether to create a new copy, skip this document or use an existing entity.</p>
+                  <p>{$ui("Choose whether to create a new copy, skip this document or use an existing entity.")}</p>
                 {:else}
-                  <p>Creates a separate entity with this document and its mapped fields.</p>
+                  <p>{$ui("Creates a separate entity with this document and its mapped fields.")}</p>
                 {/if}
               </div>
               {@const creating = objectDecision(object).kind === "create"}
@@ -884,24 +888,27 @@ onMount(() => {
                 <div class="mapping-card">
                   <div class="mapping-heading">
                     <div>
-                      <span class="kicker">MAPPING</span><strong
+                      <span class="kicker">{$ui("MAPPING")}</span><strong
                         >{!creating
-                          ? "Relationships for " + entityName(selectedTarget)
+                          ? $ui("Relationships for {0}", entityName(selectedTarget))
                           : planLoading
-                            ? "Updating candidate plan…"
-                            : typeNames.get(effectiveEntityType(object)) ||
-                              effectiveEntityType(object) ||
-                              "Needs a type"}</strong>
+                            ? $ui("Updating candidate plan…")
+                            : effectiveEntityType(object)
+                              ? $schemaLabels.type(
+                                  effectiveEntityType(object),
+                                  typeNames.get(effectiveEntityType(object)),
+                                )
+                              : $ui("Needs a type")}</strong>
                     </div>
                     {#if creating && !planLoading && effectiveEntityType(object)}<CircleCheck
                         size={17}
                         strokeWidth={1.8} />{/if}
                   </div>
-                  <div class="scope-tabs" role="group" aria-label="Mapping override scope">
+                  <div class="scope-tabs" role="group" aria-label={$ui("Mapping override scope")}>
                     <button
                       class:active={mappingScope === "global"}
                       type="button"
-                      onclick={() => (mappingScope = "global")}>All items</button>
+                      onclick={() => (mappingScope = "global")}>{$ui("All items")}</button>
                     <button
                       class:active={mappingScope === "category"}
                       type="button"
@@ -909,14 +916,14 @@ onMount(() => {
                       onclick={() => {
                         mappingCategory = mappingCategory || selectedCategories()[0] || "";
                         mappingScope = "category";
-                      }}>Category</button>
+                      }}>{$ui("Category")}</button>
                     <button
                       class:active={mappingScope === "folder"}
                       type="button"
                       disabled={!selectedFolder()}
-                      onclick={() => (mappingScope = "folder")}>Folder</button>
+                      onclick={() => (mappingScope = "folder")}>{$ui("Folder")}</button>
                     <button class:active={mappingScope === "item"} type="button" onclick={() => (mappingScope = "item")}
-                      >This item</button>
+                      >{$ui("This item")}</button>
                   </div>
                   <small
                     >{mappingScope === "global"
@@ -928,7 +935,7 @@ onMount(() => {
                           : "Category mappings override global choices. Folder and item mappings take priority."}</small>
                   {#if mappingScope === "category" && selectedCategories().length > 0}
                     <label>
-                      <span>Source category</span>
+                      <span>{$ui("Source category")}</span>
                       <select bind:value={mappingCategory}>
                         {#each selectedCategories() as category}<option value={category}>{category}</option>{/each}
                       </select>
@@ -936,23 +943,26 @@ onMount(() => {
                   {/if}
                   {#if creating}
                     <label
-                      ><span>Entity type</span><select
+                      ><span>{$ui("Entity type")}</span><select
                         value={currentDecision().entityType ?? ""}
                         onchange={(event) => setEntityType(event.currentTarget.value)}>
                         <option value=""
-                          >{mappingScope === "global" ? "Choose a type" : "Inherit broader mapping"}</option>
+                          >{mappingScope === "global" ? $ui("Choose a type") : $ui("Inherit broader mapping")}</option>
                         {#each catalog.entityTypes as choice}<option value={choice.id}
-                            >{choice.moduleName} · {choice.label}</option
+                            >{$manifestText(choice.moduleId, "module", choice.moduleId, choice.moduleName)} · {$manifestText(choice.moduleId, "type", choice.id, choice.label)}</option
                           >{/each}
                       </select></label>
                     {#each object.mapping_hints ?? [] as hint}
                       {#if hint.kind === "entity_type" && typeof hint.suggested_value === "string"}
-                        <small>Source suggests {hint.suggested_value}{hint.reason ? " · " + hint.reason : ""}</small>
+                        <small
+                          >{hint.reason
+                            ? $ui("Source suggests {0} · {1}", hint.suggested_value, hint.reason)
+                            : $ui("Source suggests {0}", hint.suggested_value)}</small>
                       {/if}
                     {/each}
                     {#if Object.keys(object.fields ?? {}).length > 0}
                       <div class="mapping-fields">
-                        <span>Source fields</span>{#each Object.keys(object.fields ?? {}).sort() as sourceKey}<label
+                        <span>{$ui("Source fields")}</span>{#each Object.keys(object.fields ?? {}).sort() as sourceKey}<label
                             ><span class="source-field"
                               ><code>{sourceKey}</code><small>{previewValue(object.fields?.[sourceKey])}</small></span
                             ><select
@@ -960,10 +970,10 @@ onMount(() => {
                               onchange={(event) => setFieldMapping(sourceKey, event.currentTarget.value)}
                               ><option value=""
                                 >{mappingScope === "global"
-                                  ? "Preserve as unmapped metadata"
-                                  : "Inherit broader mapping"}</option
+                                  ? $ui("Preserve as unmapped metadata")
+                                  : $ui("Inherit broader mapping")}</option
                               >{#each fieldsForEntity(effectiveEntityType(object)) as choice}<option value={choice.id}
-                                  >{choice.moduleName} · {choice.label}</option
+                                  >{$manifestText(choice.moduleId, "module", choice.moduleId, choice.moduleName)} · {$manifestText(choice.moduleId, "field", choice.key, choice.label)}</option
                                 >{/each}</select
                             ></label
                           >{/each}
@@ -972,10 +982,9 @@ onMount(() => {
                   {/if}
                   {#if linkKinds.length}
                     <div class="mapping-fields">
-                      <span>Resolved source links</span>
+                      <span>{$ui("Resolved source links")}</span>
                       <small
-                        >Choices match the known types of this document and its linked targets. Skipped targets are
-                        excluded.</small>
+                        >{$ui("Choices match the known types of this document and its linked targets. Skipped targets are excluded.")}</small>
                       {#each linkKinds as sourceKey}
                         {@const choices = relationshipsFor(object, sourceKey)}
                         {@const selected = currentDecision().relationshipMappings?.[sourceKey] ?? ""}
@@ -988,47 +997,47 @@ onMount(() => {
                             onchange={(event) => setFieldMapping(sourceKey, event.currentTarget.value, true)}>
                             <option value=""
                               >{mappingScope === "global"
-                                ? "Do not create relationships"
-                                : "Inherit broader mapping"}</option>
-                            {#if incompatible}<option value={selected} disabled>{selected} · Check mapping</option>{/if}
+                                ? $ui("Do not create relationships")
+                                : $ui("Inherit broader mapping")}</option>
+                            {#if incompatible}<option value={selected} disabled>{$ui("{0} · Check mapping", selected)}</option>{/if}
                             {#each choices as choice}<option value={choice.id}
-                                >{choice.moduleName} · {choice.label}</option
+                                >{$manifestText(choice.moduleId, "module", choice.moduleId, choice.moduleName)} · {$manifestText(choice.moduleId, "field", choice.key, choice.label)}</option
                               >{/each}
                           </select>
                         </label>
                         {#if !planLoading && incompatible}
-                          <small>Check the selected relationship against this document’s current targets.</small>
+                          <small>{$ui("Check the selected relationship against this document’s current targets.")}</small>
                         {:else if !planLoading && !choices.length}
-                          <small>No compatible relationship is available for these links.</small>
+                          <small>{$ui("No compatible relationship is available for these links.")}</small>
                         {/if}
                       {/each}
                     </div>
                   {/if}
                   {#if mappingScope === "folder" && selectedFolder()}<small
-                      >Overrides items under <code>{selectedFolder()}</code>.</small
+                      >{$ui("Overrides items under")} <code>{selectedFolder()}</code>.</small
                     >{/if}
                   {#if mappingScope === "category" && mappingCategory}<small
-                      >Overrides items tagged with source category <code>{mappingCategory}</code>.</small
+                      >{$ui("Overrides items tagged with source category")} <code>{mappingCategory}</code>.</small
                     >{/if}
                 </div>
               {/if}
               {#if (object.aliases?.length ?? 0) > 0 || (object.tags?.length ?? 0) > 0 || Object.keys(object.metadata ?? {}).length > 0}
                 <div class="source-context">
-                  <span class="kicker">SOURCE CONTEXT</span>
-                  {#if object.aliases?.length}<p><strong>Aliases</strong>{object.aliases.join(", ")}</p>{/if}
-                  {#if object.tags?.length}<p><strong>Tags / categories</strong>{object.tags.join(", ")}</p>{/if}
+                  <span class="kicker">{$ui("SOURCE CONTEXT")}</span>
+                  {#if object.aliases?.length}<p><strong>{$ui("Aliases")}</strong>{object.aliases.join(", ")}</p>{/if}
+                  {#if object.tags?.length}<p><strong>{$ui("Tags / categories")}</strong>{object.tags.join(", ")}</p>{/if}
                   {#each Object.entries(object.metadata ?? {}).sort( ([left], [right]) => left.localeCompare(right) ) as [key, value]}
                     <p><strong>{key}</strong>{previewValue(value)}</p>
                   {/each}
                 </div>
               {/if}
               <div class="document-preview">
-                <span class="kicker">SOURCE PREVIEW</span>
-                <pre>{object.body?.body ?? "No document body."}</pre>
+                <span class="kicker">{$ui("SOURCE PREVIEW")}</span>
+                <pre>{object.body?.body ?? $ui("No document body.")}</pre>
               </div>
               {#if (object.links ?? []).length}
                 <div class="diagnostics">
-                  <span class="kicker">DISCOVERED LINKS</span>
+                  <span class="kicker">{$ui("DISCOVERED LINKS")}</span>
                   {#each object.links ?? [] as link}
                     <p class={link.resolution === "missing" ? "error" : ""}>
                       <strong>{link.kind}</strong>{link.target} · {link.resolution}
@@ -1051,18 +1060,18 @@ onMount(() => {
                 </div>
               {/if}
               {#if object.diagnostics?.length}<div class="diagnostics">
-                  <span class="kicker">DIAGNOSTICS</span>{#each object.diagnostics as diagnostic}<p
+                  <span class="kicker">{$ui("DIAGNOSTICS")}</span>{#each object.diagnostics as diagnostic}<p
                       class={diagnostic.severity}>
-                      <strong>{diagnostic.code}</strong>{diagnostic.message}
+                      <strong>{diagnostic.code}</strong>{$nativeErrorText(diagnostic.message)}
                     </p>{/each}
                 </div>{/if}
               {#if Object.keys(object.raw_source_data ?? {}).length > 0}<details>
-                  <summary>Raw source data</summary>
+                  <summary>{$ui("Raw source data")}</summary>
                   <pre>{JSON.stringify(object.raw_source_data, null, 2)}</pre>
                 </details>{/if}
             {:else if inspectedItem?.kind === "unsupported"}
               <div class="unsupported-detail">
-                <AlertTriangle size={24} strokeWidth={1.7} /><span class="kicker">UNSUPPORTED SOURCE DATA</span>
+                <AlertTriangle size={24} strokeWidth={1.7} /><span class="kicker">{$ui("UNSUPPORTED SOURCE DATA")}</span>
                 <h3>{inspectedItem.value.source_path}</h3>
                 <p>{inspectedItem.value.reason}</p>
                 <pre>{JSON.stringify(inspectedItem.value.raw_metadata ?? {}, null, 2)}</pre>
@@ -1075,11 +1084,10 @@ onMount(() => {
               </div>
             {:else if inspectedItem?.kind === "asset"}
               <div class="unsupported-detail">
-                <FileText size={24} strokeWidth={1.7} /><span class="kicker">ASSET</span>
+                <FileText size={24} strokeWidth={1.7} /><span class="kicker">{$ui("ASSET")}</span>
                 <h3>{inspectedItem.value.filename}</h3>
                 <p>
-                  {inspectedItem.value.source_path} · {inspectedItem.value.size.toLocaleString()} bytes ·
-                  {inspectedItem.value.mime_type ?? "unknown media type"}
+                  {$ui("{0} · {1} bytes · {2}", inspectedItem.value.source_path, inspectedItem.value.size.toLocaleString(), inspectedItem.value.mime_type ?? $ui("unknown media type"))}
                 </p>
                 {#if inspectedItem.value.owner_object_id}
                   {@const owner = lookup.objects.get(inspectedItem.value.owner_object_id)}
@@ -1089,10 +1097,10 @@ onMount(() => {
                       onclick={() => {
                         reviewList?.reveal(owner.offset);
                         void inspect(owner.offset, true);
-                      }}>View owner · {owner.path}</button
+                      }}>{$ui("View owner · {0}", owner.path)}</button
                     >{/if}
-                {:else}<p>Unreferenced attachment. This file will be skipped.</p>{/if}
-                {#each inspectedItem.value.diagnostics ?? [] as diagnostic}<p>{diagnostic.message}</p>{/each}
+                {:else}<p>{$ui("Unreferenced attachment. This file will be skipped.")}</p>{/if}
+                {#each inspectedItem.value.diagnostics ?? [] as diagnostic}<p>{$nativeErrorText(diagnostic.message)}</p>{/each}
                 <pre>{JSON.stringify(
                     {
                       contentHash: inspectedItem.value.content_hash,
@@ -1103,7 +1111,7 @@ onMount(() => {
                     2,
                   )}</pre>
               </div>
-            {:else}<div class="empty-inspector">Select an item to inspect it.</div>{/if}
+            {:else}<div class="empty-inspector">{$ui("Select an item to inspect it.")}</div>{/if}
           </section>
         </div>
       </div>
@@ -1113,47 +1121,48 @@ onMount(() => {
       <div>
         <strong
           >{report
-            ? "Import committed"
+            ? $ui("Import committed")
             : committing
-              ? "Saving changes…"
+              ? $ui("Saving changes…")
               : counts.pending
-                ? importCount(counts.pending, "missing target selection")
-                : "No project changes yet"}</strong>
+                ? $ui(counts.pending === 1 ? "{0} missing target selection" : "{0} missing target selections", counts.pending.toLocaleString())
+                : $ui("No project changes yet")}</strong>
         <span
           >{report
-            ? `Request ${report.requestId.slice(0, 12)}`
+            ? $ui("Request {0}", report.requestId.slice(0, 12))
             : index
-              ? `${counts.create} create · ${counts.map_to_existing} map · ${counts.skip} skip` +
-                (counts.duplicates ? " · " + counts.duplicates + " undecided" : "")
-              : "Preview before importing"}</span>
+              ? counts.duplicates
+                ? $ui("{0} create · {1} map · {2} skip · {3} undecided", counts.create, counts.map_to_existing, counts.skip, counts.duplicates)
+                : $ui("{0} create · {1} map · {2} skip", counts.create, counts.map_to_existing, counts.skip)
+              : $ui("Preview before importing")}</span>
       </div>
       <div>
         {#if status?.state === "ready" && !report}
           <button class="secondary-button" type="button" disabled={validating || committing || busy} onclick={startOver}
-            >Start over</button>
+            >{$ui("Start over")}</button>
           <button
             class={validation?.validationId ? "secondary-button" : "primary-button"}
             type="button"
             disabled={validating || committing || busy || !index || counts.pending > 0 || !plan?.objects.length}
-            onclick={validatePlan}>{validating ? "Validating…" : "Validate plan"}</button>
+            onclick={validatePlan}>{validating ? $ui("Validating…") : $ui("Validate plan")}</button>
           {#if validation?.validationId && validation.errorCount === 0 && !confirmCommit}
-            <button class="primary-button" type="button" onclick={() => (confirmCommit = true)}>Review commit</button>
+            <button class="primary-button" type="button" onclick={() => (confirmCommit = true)}>{$ui("Review commit")}</button>
           {:else if validation?.validationId && validation.errorCount === 0 && confirmCommit}
             <button
               class="primary-button"
               type="button"
               disabled={committing || (validation.warningCount > 0 && !acknowledgeWarnings)}
-              onclick={commitPlan}>{committing ? "Committing…" : "Commit import"}</button>
+              onclick={commitPlan}>{committing ? $ui("Committing…") : $ui("Commit import")}</button>
           {/if}
         {/if}
         {#if report}<button class="secondary-button" type="button" disabled={committing} onclick={startOver}
-            >Import another source</button
+            >{$ui("Import another source")}</button
           >{/if}
         <button
           class={report ? "primary-button" : "secondary-button"}
           type="button"
           disabled={committing || busy}
-          onclick={() => void closeDialog()}>Close</button>
+          onclick={() => void closeDialog()}>{$ui("Close")}</button>
       </div>
     </footer>
   </div>

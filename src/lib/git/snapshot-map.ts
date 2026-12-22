@@ -1,3 +1,4 @@
+import { localizeUi } from "$lib/i18n/ui";
 import {
   IMAGE_MAX_RASTER_LAYERS,
   MAP_ENTITY_TYPE,
@@ -121,7 +122,7 @@ export async function loadSnapshotMap(
     definitions.push({
       id: BASE_LAYER_ID,
       kind: "vector",
-      name: "Base geography",
+      name: localizeUi("Base geography"),
       order: -1,
       defaultVisible: true,
       locked: true,

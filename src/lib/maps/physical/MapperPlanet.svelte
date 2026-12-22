@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { tick } from "svelte";
 import { ChevronDown, Orbit, Sun, Scaling, Waves } from "@lucide/svelte";
 import { planetLabels } from "./mapper";
@@ -77,39 +78,39 @@ export function focusError() {
 
 <div class="planet-settings" bind:this={root}>
   <label class="preset"
-    >Planet preset
+    >{$ui("Planet preset")}
     <select
       bind:this={presetField}
       value={draft.replacement ?? draft.values.preset}
       disabled={busy || !!draft.replacement}
       onchange={(event) => selectPreset(event.currentTarget.value as PlanetaryPreset)}>
       {#each Object.entries(planetLabels) as [value, label]}
-        <option {value}>{label}</option>
+        <option {value}>{$ui(label)}</option>
       {/each}
     </select>
   </label>
   {#if draft.replacement}
-    <div class="confirm" role="group" aria-label="Replace planet settings">
-      <p>Replace all planet settings with {planetLabels[draft.replacement]}? Custom values will be lost.</p>
-      <button type="button" bind:this={confirmButton} onclick={() => resolvePreset(false)}>Keep edits</button>
-      <button type="button" onclick={() => resolvePreset(true)}>Apply preset</button>
+    <div class="confirm" role="group" aria-label={$ui("Replace planet settings")}>
+      <p>{$ui("Replace all planet settings with {0}? Custom values will be lost.", $ui(planetLabels[draft.replacement]))}</p>
+      <button type="button" bind:this={confirmButton} onclick={() => resolvePreset(false)}>{$ui("Keep edits")}</button>
+      <button type="button" onclick={() => resolvePreset(true)}>{$ui("Apply preset")}</button>
     </div>
   {/if}
   <dl class="readouts">
     <div>
-      <dt>Gravity</dt>
+      <dt>{$ui("Gravity")}</dt>
       <dd>{readouts.gravity}</dd>
     </div>
     <div>
-      <dt>Sunlight</dt>
+      <dt>{$ui("Sunlight")}</dt>
       <dd>{readouts.sunlight}</dd>
     </div>
     <div>
-      <dt>Earth days/yr</dt>
+      <dt>{$ui("Earth days/yr")}</dt>
       <dd>{readouts.year == null ? "—" : compact(readouts.year)}</dd>
     </div>
   </dl>
-  <p class="hint">Sunlight is relative to Earth at the mean orbital distance.</p>
+  <p class="hint">{$ui("Sunlight is relative to Earth at the mean orbital distance.")}</p>
   <div class="groups">
     {#each groups as group}
       {@const Icon = group.icon}
@@ -123,17 +124,17 @@ export function focusError() {
         <summary class:invalid={!!errorLabel}>
           <Icon size={18} aria-hidden="true" />
           <span
-            >{group.title}
-            <small>{errorLabel ? "Check " + errorLabel.toLowerCase() : readouts.summaries[group.key]}</small>
+            >{$ui(group.title)}
+            <small>{errorLabel ? $ui("Check {0}", $ui(errorLabel).toLowerCase()) : readouts.summaries[group.key]}</small>
           </span>
           <ChevronDown size={16} aria-hidden="true" />
         </summary>
-        <fieldset disabled={busy || !!draft.replacement} aria-label={group.title}>
+        <fieldset disabled={busy || !!draft.replacement} aria-label={$ui(group.title)}>
           {#each group.fields as field}
             {@const error = errors[field.key]}
             <label>
               <span
-                >{field.label}
+                >{$ui(field.label)}
                 {#if field.unit}<small>({field.unit})</small>{/if}</span>
               <input
                 type="number"
@@ -150,7 +151,7 @@ export function focusError() {
           {/each}
           {#if group.key === "day"}
             <label>
-              <span>Year length <small>(Earth days)</small></span>
+              <span>{$ui("Year length")} <small>({$ui("Earth days")})</small></span>
               <input
                 type="number"
                 step="any"
@@ -164,19 +165,17 @@ export function focusError() {
               {#if errors.year}<span class="error" id={id + "year-error"}>{errors.year}</span>{/if}
             </label>
             <p class="hint" id={id + "year"}>
-              {#if readouts.local != null}About {compact(readouts.local)} local days per year.
-              {/if}Setting the year adjusts orbital distance for this star’s mass.
+              {#if readouts.local != null}{$ui("About {0} local days per year. Setting the year adjusts orbital distance for this star’s mass.", compact(readouts.local))}{:else}{$ui("Setting the year adjusts orbital distance for this star’s mass.")}{/if}
             </p>
           {:else if group.key === "star"}
             <p class="hint">
-              Distance and star mass set the year. Eccentricity runs from 0 for a circle to 0.6 for an elongated orbit.
+              {$ui("Distance and star mass set the year. Eccentricity runs from 0 for a circle to 0.6 for an elongated orbit.")}
             </p>
           {:else if group.key === "size"}
-            <p class="hint">Surface gravity at this radius and density is {readouts.gravity}.</p>
+            <p class="hint">{$ui("Surface gravity at this radius and density is {0}.", readouts.gravity)}</p>
           {:else}
             <p class="hint">
-              Reflectivity is saved with the planet. The climate model currently calculates reflection from surface
-              conditions.
+              {$ui("Reflectivity is saved with the planet. The climate model currently calculates reflection from surface conditions.")}
             </p>
           {/if}
         </fieldset>

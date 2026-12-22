@@ -1,4 +1,6 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
+import { messages } from "$lib/i18n";
 import { X } from "@lucide/svelte";
 import CalendarPicker from "$lib/CalendarPicker.svelte";
 import {
@@ -70,10 +72,10 @@ let maxDay = $derived(
 let dateError = $derived.by(() => {
   const year = draftParts.year ?? parts?.year;
   if (year === undefined && (displayMonth !== undefined || displayDay !== undefined))
-    return "Enter a year to save this date.";
-  if (displayDay !== undefined && displayMonth === undefined) return "Enter a month to save the day.";
+    return $ui("Enter a year to save this date.");
+  if (displayDay !== undefined && displayMonth === undefined) return $ui("Enter a month to save the day.");
   if (calendar && !calendar.allowNegativeYears && year !== undefined && year < (calendar.startingYear ?? 1))
-    return `Choose year ${calendar.startingYear ?? 1} or later on this calendar.`;
+    return $ui("Choose year {0} or later on this calendar.", calendar.startingYear ?? 1);
   return "";
 });
 let invalidDay = $derived(
@@ -85,7 +87,7 @@ let invalidDay = $derived(
 let canTime = $derived(parts?.day !== undefined && !invalidDay && !dateError);
 $effect(() => {
   onInvalidChange?.(invalidDay || !!dateError);
-  yearInput?.setCustomValidity(dateError || (invalidDay ? "Check the day of the month." : ""));
+  yearInput?.setCustomValidity(dateError || (invalidDay ? $ui("Check the day of the month.") : ""));
 });
 
 // Discard deferred picks whenever the value is replaced from the outside.
@@ -167,36 +169,37 @@ function removeTime() {
   {/if}
   <div class="date-fields" class:has-custom-months={months.length > 0}>
     <label
-      >Year<input
+      >{$messages.date.year}<input
         type="number"
         bind:this={yearInput}
-        aria-label={`${label} year`}
+        aria-label={$messages.date.part(label, $messages.date.year)}
         value={draftParts.year ?? parts?.year ?? (rawDate as any)?.year ?? ""}
         onchange={(e) =>
           updatePart("year", (e.currentTarget as HTMLInputElement).value, Number.MIN_SAFE_INTEGER)} /></label>
     {#if months.length > 0}
       <label
-        >Month<select
-          aria-label={`${label} month`}
+        >{$messages.date.month}<select
+          aria-label={$messages.date.part(label, $messages.date.month)}
           value={displayMonth ?? ""}
           onchange={(e) => updatePart("month", (e.currentTarget as HTMLSelectElement).value, 1, months.length)}
-          ><option value="">Month</option>{#each months as month, i}<option value={i + 1}>{month.name}</option
+          ><option value="">{$messages.date.month}</option>{#each months as month, i}<option value={i + 1}
+              >{month.name}</option
             >{/each}</select
         ></label>
     {:else}
       <label
-        >Month<input
+        >{$messages.date.month}<input
           type="number"
-          aria-label={`${label} month`}
+          aria-label={$messages.date.part(label, $messages.date.month)}
           min="1"
           max="12"
           value={displayMonth ?? (rawDate as any)?.month ?? ""}
           onchange={(e) => updatePart("month", (e.currentTarget as HTMLInputElement).value, 1, 12)} /></label>
     {/if}
     <label
-      >Day<input
+      >{$messages.date.day}<input
         type="number"
-        aria-label={`${label} day`}
+        aria-label={$messages.date.part(label, $messages.date.day)}
         min="1"
         max={maxDay}
         aria-invalid={invalidDay}
@@ -208,13 +211,13 @@ function removeTime() {
     <div class="date-time-row">
       <div class="date-time-fields">
         <label
-          >Hour<input
+          >{$messages.date.hour}<input
             type="number"
-            aria-label={`${label} hour`}
+            aria-label={$messages.date.part(label, $messages.date.hour)}
             min="0"
             max={maxHour}
             value={rawDate?.hour ?? ""}
-            placeholder="HH"
+            placeholder={$ui("HH")}
             onchange={(e) => {
               const v = (e.currentTarget as HTMLInputElement).value;
               if (!v.trim()) {
@@ -234,13 +237,13 @@ function removeTime() {
             }} /></label>
         <span class="date-time-sep">:</span>
         <label
-          >Minute<input
+          >{$messages.date.minute}<input
             type="number"
-            aria-label={`${label} minute`}
+            aria-label={$messages.date.part(label, $messages.date.minute)}
             min="0"
             max="59"
             value={rawDate?.minute ?? ""}
-            placeholder="MM"
+            placeholder={$ui("MM")}
             onchange={(e) => {
               const v = (e.currentTarget as HTMLInputElement).value;
               if (!v.trim() && rawDate?.hour === undefined) return;
@@ -249,13 +252,13 @@ function removeTime() {
             }} /></label>
         <span class="date-time-sep">:</span>
         <label
-          >Second<input
+          >{$messages.date.second}<input
             type="number"
-            aria-label={`${label} second`}
+            aria-label={$messages.date.part(label, $messages.date.second)}
             min="0"
             max="59"
             value={rawDate?.second ?? ""}
-            placeholder="SS"
+            placeholder={$ui("SS")}
             onchange={(e) => {
               const v = (e.currentTarget as HTMLInputElement).value;
               const s = v.trim() ? Math.max(0, Math.min(59, Math.floor(Number(v)))) : 0;
@@ -267,7 +270,7 @@ function removeTime() {
               } as any);
             }} /></label>
       </div>
-      <button type="button" class="date-time-remove" aria-label="Remove time" onclick={removeTime}
+      <button type="button" class="date-time-remove" aria-label={$messages.date.removeTime} onclick={removeTime}
         ><X size={14} strokeWidth={1.8} aria-hidden="true" /></button>
     </div>
   {:else}
@@ -275,19 +278,19 @@ function removeTime() {
       type="button"
       class="date-time-add"
       disabled={!canTime}
-      title={!canTime ? "Enter a full date first" : undefined}
+      title={!canTime ? $ui("Enter a full date first") : undefined}
       onclick={() => {
         timeDraftOpen = true;
-      }}>Add time</button>
+      }}>{$messages.date.addTime}</button>
   {/if}
   <div class="date-editor-footer">
-    {#if dateError}<small role="alert">{dateError}</small>{:else if invalidDay}
-      <small role="alert">Enter a day from 1 to {maxDay}. This change has not been saved.</small>
+    {#if dateError}<small role="alert">{$ui(dateError)}</small>{:else if invalidDay}
+      <small role="alert">{$ui("Enter a day from 1 to {0}. This change has not been saved.", maxDay)}</small>
     {:else}
       <small class="date-preview"
         >{rawDate ? (calendar ? formatWithCalendar(value, calendar) : formatCalendarDate(rawDate)) : ""}</small
       >{/if}
-    <button type="button" class="date-clear" onclick={onClear}>Clear date</button>
+    <button type="button" class="date-clear" onclick={onClear}>{$messages.date.clear}</button>
   </div>
 </div>
 

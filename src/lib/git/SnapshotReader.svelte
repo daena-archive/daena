@@ -5,6 +5,8 @@ import type { ReadMapAsset } from "./snapshot-map";
 import { onMount, tick } from "svelte";
 import { ArrowLeft, BookOpen, LockKeyhole, Search } from "@lucide/svelte";
 import { project, type GitLogEntry, type GitSnapshot } from "$lib/project/client";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { ui } from "$lib/i18n/ui";
 import { friendly, snapshotDateLabel } from "./snapshot-helpers";
 
 let {
@@ -120,17 +122,17 @@ onMount(() => {
   }}>
   <header>
     <div>
-      <span class="eyebrow"><LockKeyhole size={13} /> Read-only snapshot</span>
-      <h2 id="reader-title">{entry.subject || "Untitled snapshot"}</h2>
+      <span class="eyebrow"><LockKeyhole size={13} /> {$ui("Read-only snapshot")}</span>
+      <h2 id="reader-title">{entry.subject || $ui("Untitled snapshot")}</h2>
       <small>{snapshotDateLabel(entry.date)} · {entry.author}</small>
     </div>
-    <button class="quiet-button" onclick={close}><ArrowLeft size={15} />Return to live project</button>
+    <button class="quiet-button" onclick={close}><ArrowLeft size={15} />{$ui("Return to live project")}</button>
   </header>
   {#if error}
     <div role="alert" class="notice">
-      <h3>This snapshot could not open as a project</h3>
-      <p>{error}</p>
-      <p>Your live project is unchanged. Return to history and use Review changes to inspect the individual files.</p>
+      <h3>{$ui("This snapshot could not open as a project")}</h3>
+      <p>{$nativeErrorText(error)}</p>
+      <p>{$ui("Your live project is unchanged. Return to history and use Review changes to inspect the individual files.")}</p>
     </div>
   {:else if result && data}
     <div class="layout">
@@ -138,31 +140,35 @@ onMount(() => {
         <label
           ><Search size={15} /><input
             type="search"
-            placeholder="Search this snapshot"
-            aria-label="Search this snapshot"
+            placeholder={$ui("Search this snapshot")}
+            aria-label={$ui("Search this snapshot")}
             bind:value={query} /></label>
-        <nav aria-label="Snapshot entries">
+        <nav aria-label={$ui("Snapshot entries")}>
           <button aria-current={!selected} onclick={() => void navigate("")}
             ><BookOpen size={15} />{result.name}</button>
           {#each matches as item (item.id)}
             <button aria-current={selected === item.id} onclick={() => void navigate(item.id)}>
-              {item.name}{item.deleted ? " (archived)" : ""}
+              {item.deleted ? $ui("{0} (archived)", item.name) : item.name}
             </button>
           {:else}
-            <p>{term ? "No matching entries" : "No entries"}</p>
+            <p>{term ? $ui("No matching entries") : $ui("No entries")}</p>
           {/each}
         </nav>
       </aside>
       <article bind:this={content} tabindex="-1">
         {#if current}
           <span class="eyebrow"
-            >{isMap ? "Map" : isCanvas ? "Map canvas" : (current.entity_type ?? "Entry")}{current.deleted
-              ? " · Archived"
-              : ""}</span>
+            >{isMap
+              ? $ui(current.deleted ? "Map · Archived" : "Map")
+              : isCanvas
+                ? $ui(current.deleted ? "Map canvas · Archived" : "Map canvas")
+                : current.deleted
+                  ? $ui("{0} · Archived", current.entity_type ?? $ui("Entry"))
+                  : (current.entity_type ?? $ui("Entry"))}</span>
           <h2>{current.name}</h2>
           {#if parentCanvas}
             <button class="quiet-button back" onclick={() => void navigate(parentCanvas)}
-              ><ArrowLeft size={14} />Back to {byId.get(parentCanvas)?.name}</button>
+              ><ArrowLeft size={14} />{$ui("Back to {0}", byId.get(parentCanvas)?.name)}</button>
           {/if}
           {#if isMap || isCanvas}
             {#key selected}
@@ -196,16 +202,16 @@ onMount(() => {
           {@const stored = fields.filter((f) => (isMap || isCanvas) && f.namespace === "maps")}
           {@const other = fields.filter((f) => !stored.includes(f))}
           {#if other.length}
-            <h3>Fields</h3>
+            <h3>{$ui("Fields")}</h3>
             {@render fieldList(other)}
           {/if}
           {#if stored.length}
             {#key selected}
-              <details class="stored"><summary>View stored data</summary>{@render fieldList(stored)}</details>
+              <details class="stored"><summary>{$ui("View stored data")}</summary>{@render fieldList(stored)}</details>
             {/key}
           {/if}
           {#if links.length}
-            <h3>Relationships</h3>
+            <h3>{$ui("Relationships")}</h3>
             {#each links as relationship}
               {@const outgoing = relationship.source_id === selected}
               {@const id = outgoing ? relationship.target_id : relationship.source_id}
@@ -214,37 +220,36 @@ onMount(() => {
                 {outgoing ? "→" : "←"}
                 {#if byId.has(id)}
                   <button class="link" onclick={() => void navigate(id)}>{byId.get(id)?.name}</button>
-                {:else}Missing entry{/if}
+                {:else}{$ui("Missing entry")}{/if}
               </p>
             {/each}
           {/if}
         {:else}
-          <span class="eyebrow">Project overview</span>
+          <span class="eyebrow">{$ui("Project overview")}</span>
           <h2>{result.name}</h2>
           <div class="counts">
-            <div><strong>{entries.length}</strong> Entries</div>
-            <div><strong>{documents.size}</strong> Documents</div>
-            <div><strong>{data.assets.length}</strong> Attachments</div>
+            <div><strong>{entries.length}</strong> {$ui("Entries")}</div>
+            <div><strong>{documents.size}</strong> {$ui("Documents")}</div>
+            <div><strong>{data.assets.length}</strong> {$ui("Attachments")}</div>
           </div>
           <p>
-            Choose an entry or search its name and writing. This view includes unchanged entries as they were saved in
-            this snapshot.
+            {$ui("Choose an entry or search its name and writing. This view includes unchanged entries as they were saved in this snapshot.")}
           </p>
         {/if}
         {#if files.length}
-          <h3>Attachments</h3>
+          <h3>{$ui("Attachments")}</h3>
           {#each files as file}
             <figure>
-              <figcaption>{file.filename} · {file.size.toLocaleString()} bytes</figcaption>
+              <figcaption>{$ui(file.size === 1 ? "{0} · {1} byte" : "{0} · {1} bytes", file.filename, file.size.toLocaleString())}</figcaption>
               {#if result.images[file.path]}
                 <img src={result.images[file.path]} alt={file.filename} loading="lazy" />
               {/if}
-              <details><summary>Stored file details</summary><code>{file.path}<br />{file.content_hash}</code></details>
+              <details><summary>{$ui("Stored file details")}</summary><code>{file.path}<br />{file.content_hash}</code></details>
             </figure>
           {/each}
         {/if}
         {#if records.length}
-          <h3>Module records</h3>
+          <h3>{$ui("Module records")}</h3>
           {#each records as record}
             <details>
               <summary>{record.module_id} · {record.collection} · {record.id}</summary>
@@ -255,7 +260,7 @@ onMount(() => {
       </article>
     </div>
   {:else}
-    <p class="notice" role="status">Reading and validating snapshot files…</p>
+    <p class="notice" role="status">{$ui("Reading and validating snapshot files…")}</p>
   {/if}
 </dialog>
 

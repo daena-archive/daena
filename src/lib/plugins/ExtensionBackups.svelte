@@ -2,6 +2,8 @@
 import { onMount } from "svelte";
 import { CopyPlus, FolderOpen, History, RefreshCw } from "@lucide/svelte";
 import { project } from "$lib/project/client";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { ui } from "$lib/i18n/ui";
 import type { PluginAdminEntry, PluginBackup } from "$lib/project/types";
 
 let {
@@ -25,7 +27,9 @@ const busy = $derived(disabled || !!pending);
 function label(entry: PluginBackup) {
   const name = adminPlugins?.find((plugin) => plugin.id === entry.module_id)?.name ?? entry.module_id;
   const date = new Date(Number(entry.created_at) / 1_000_000).toLocaleString();
-  const reason = entry.to_package_version ? `Before update to ${entry.to_package_version}` : "Before data deletion";
+  const reason = entry.to_package_version
+    ? $ui("Before update to {0}", entry.to_package_version)
+    : $ui("Before data deletion");
   return `${date} · ${name} · ${reason}`;
 }
 
@@ -38,7 +42,7 @@ async function load() {
     selectedId = rows[0]?.id ?? "";
     copy = "";
   } catch (cause) {
-    error = `Could not list extension backups. ${String(cause)}`;
+    error = $ui("Could not list extension backups. {0}", $nativeErrorText(String(cause)));
   } finally {
     pending = null;
   }
@@ -52,7 +56,7 @@ async function restore() {
   try {
     copy = await project.restorePluginBackupCopy(selected.id);
   } catch (cause) {
-    error = `Could not restore this backup. Your current project is unchanged. ${String(cause)}`;
+    error = $ui("Could not restore this backup. Your current project is unchanged. {0}", $nativeErrorText(String(cause)));
   } finally {
     pending = null;
   }
@@ -65,29 +69,28 @@ async function openCopy() {
   try {
     await onOpenRecoveredProject(copy);
   } catch (cause) {
-    error = `Could not open the recovered project. ${String(cause)}`;
+    error = $ui("Could not open the recovered project. {0}", $nativeErrorText(String(cause)));
   } finally {
     pending = null;
   }
 }
 </script>
 
-<section aria-label="Extension backups">
+<section aria-label={$ui("Extension backups")}>
   <header>
-    <h3><History size={16} aria-hidden="true" /> Extension backups</h3>
-    <button type="button" disabled={busy} onclick={load} aria-label="Refresh extension backups">
-      <RefreshCw size={14} aria-hidden="true" /> Refresh
+    <h3><History size={16} aria-hidden="true" /> {$ui("Extension backups")}</h3>
+    <button type="button" disabled={busy} onclick={load} aria-label={$ui("Refresh extension backups")}>
+      <RefreshCw size={14} aria-hidden="true" /> {$ui("Refresh")}
     </button>
   </header>
   {#if pending === "loading"}
-    <p role="status">Loading extension backups…</p>
+    <p role="status">{$ui("Loading extension backups…")}</p>
   {:else if backups.length}
     <p>
-      Recover the whole project as it was before an extension update or data deletion. Daena creates a separate folder
-      beside this project. Your current work stays here.
+      {$ui("Recover the whole project as it was before an extension update or data deletion. Daena creates a separate folder beside this project. Your current work stays here.")}
     </p>
     <label>
-      Backup to recover
+      {$ui("Backup to recover")}
       <select
         bind:value={selectedId}
         disabled={busy}
@@ -102,27 +105,28 @@ async function openCopy() {
     </label>
     {#if selected}
       <p class="detail">
-        {selected.module_id}{selected.from_package_version ? ` · v${selected.from_package_version}` : ""}
-        · Data version {selected.data_version}
+        {selected.from_package_version
+          ? $ui("{0} · v{1} · Data version {2}", selected.module_id, selected.from_package_version, selected.data_version)
+          : $ui("{0} · Data version {1}", selected.module_id, selected.data_version)}
       </p>
     {/if}
-    <p>The copy uses current project settings. Extension permissions and local drafts stay behind.</p>
+    <p>{$ui("The copy uses current project settings. Extension permissions and local drafts stay behind.")}</p>
     {#if copy}
       <div role="status">
-        <strong>Recovered project created</strong>
+        <strong>{$ui("Recovered project created")}</strong>
         <p>{copy}</p>
       </div>
       <button class="action" type="button" disabled={busy} onclick={openCopy}>
-        <FolderOpen size={15} aria-hidden="true" /> Open recovered project
+        <FolderOpen size={15} aria-hidden="true" /> {$ui("Open recovered project")}
       </button>
     {:else}
       <button class="action" type="button" disabled={busy || !selected} onclick={restore}>
-        <CopyPlus size={15} aria-hidden="true" /> Restore as new project
+        <CopyPlus size={15} aria-hidden="true" /> {$ui("Restore as new project")}
       </button>
-      {#if pending === "restoring"}<p role="status">Verifying the backup and copying attachments…</p>{/if}
+      {#if pending === "restoring"}<p role="status">{$ui("Verifying the backup and copying attachments…")}</p>{/if}
     {/if}
   {:else if !error}
-    <p>No extension backups yet. Daena creates one before updating an extension or deleting its data.</p>
+    <p>{$ui("No extension backups yet. Daena creates one before updating an extension or deleting its data.")}</p>
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
 </section>

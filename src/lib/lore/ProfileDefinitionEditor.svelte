@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { tick, untrack } from "svelte";
 import { confirmDialog } from "$lib/dialogs.svelte";
 import {
@@ -74,9 +75,9 @@ async function changeKind(nextKind: ProfileComponentKind) {
   const id = field.id;
   if (
     !(await confirmDialog({
-      title: "Change field kind?",
-      message: "This resets the field settings and default. You can undo it before saving.",
-      confirmLabel: "Change kind",
+      title: $ui("Change field kind?"),
+      message: $ui("This resets the field settings and default. You can undo it before saving."),
+      confirmLabel: $ui("Change kind"),
     })) ||
     field?.id !== id
   )
@@ -141,42 +142,42 @@ async function insertRef(id: string) {
 
 <div class="tools">
   <label
-    >New field kind<select
-      aria-label="New field kind"
+    >{$ui("New field kind")}<select
+      aria-label={$ui("New field kind")}
       value={kind}
       onchange={(e) => (kind = e.currentTarget.value as ProfileComponentKind)}>
-      {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{k}</option>{/each}
+      {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{$ui(k)}</option>{/each}
     </select></label>
-  <button type="button" onclick={() => add()}>Add field</button>
-  <button type="button" disabled={!undo.length} onclick={revert}>Undo</button>
+  <button type="button" onclick={() => add()}>{$ui("Add field")}</button>
+  <button type="button" disabled={!undo.length} onclick={revert}>{$ui("Undo")}</button>
   <label
-    >Point pool<input
+    >{$ui("Point pool")}<input
       type="number"
       min="0"
       step="any"
-      aria-label="Point pool"
+      aria-label={$ui("Point pool")}
       value={doc.allocation?.pool ?? ""}
-      placeholder="Optional"
+      placeholder={$ui("Optional")}
       oninput={(e) => {
         const pool = numeric(e.currentTarget);
         commit({ ...doc, allocation: pool === undefined ? undefined : { pool } });
       }} /></label>
-  <span>{allocationSpent(doc)} assigned</span>
+  <span>{$ui("{0} assigned", allocationSpent(doc))}</span>
 </div>
 <div class="definition">
   <aside>
-    <input aria-label="Search fields" type="search" placeholder="Search fields" bind:value={query} />
+    <input aria-label={$ui("Search fields")} type="search" placeholder={$ui("Search fields")} bind:value={query} />
     {#each PROFILE_COMPONENT_KINDS as k}
       {@const group = matches.filter((c) => c.kind === k)}
       {#if group.length}
-        <h4>{PROFILE_KIND_LABELS[k]}</h4>
+        <h4>{$ui(PROFILE_KIND_LABELS[k])}</h4>
         {#each group as c (c.id)}
           <button type="button" aria-pressed={c.id === selected} onclick={() => (selected = c.id)}
-            >{c.name || "Unnamed"}{c.hidden ? " · Hidden" : ""}</button>
+            >{c.name || $ui("Unnamed")}{c.hidden ? $ui(" · Hidden") : ""}</button>
         {/each}
       {/if}
     {/each}
-    {#if !matches.length}<p>No fields</p>{/if}
+    {#if !matches.length}<p>{$ui("No fields")}</p>{/if}
   </aside>
   <section>
     {#if field}
@@ -194,37 +195,37 @@ async function insertRef(id: string) {
                 .slice(0, index)
                 .map((c) => c.kind)
                 .lastIndexOf(field.kind) - index,
-            )}>Move up</button>
+            )}>{$ui("Move up")}</button>
         <button
           type="button"
           disabled={!doc.components.slice(index + 1).some((c) => c.kind === field.kind)}
           onclick={() => move(doc.components.slice(index + 1).findIndex((c) => c.kind === field.kind) + 1)}
-          >Move down</button>
-        <button type="button" onclick={() => add(true)}>Duplicate field</button>
+          >{$ui("Move down")}</button>
+        <button type="button" onclick={() => add(true)}>{$ui("Duplicate field")}</button>
         <button type="button" onclick={() => patch({ hidden: field.hidden ? undefined : true })}
-          >{field.hidden ? "Show field" : "Hide field"}</button>
-        <button type="button" onclick={remove} disabled={refs.protected}>Remove field</button>
+          >{field.hidden ? $ui("Show field") : $ui("Hide field")}</button>
+        <button type="button" onclick={remove} disabled={refs.protected}>{$ui("Remove field")}</button>
       </div>
       {#if refs.protected}<p>
-          {#if refs.formulas.length}Used in {refs.formulas.join(", ")}.
+          {#if refs.formulas.length}{$ui("Used in {0}.", refs.formulas.join(", "))}{" "}
           {/if}
-          {#if refs.entries.length}Recorded in {refs.entries.length} {refs.entries.length === 1 ? "entry" : "entries"}.
+          {#if refs.entries.length}{$ui(refs.entries.length === 1 ? "Recorded in {0} entry." : "Recorded in {0} entries.", refs.entries.length)}{" "}
           {/if}
-          {#if changes.some((c) => c.invalid)}Some history could not be read.
+          {#if changes.some((c) => c.invalid)}{$ui("Some history could not be read.")}{" "}
           {/if}
-          Hide this field to preserve references.
+          {$ui("Hide this field to preserve references.")}
         </p>{/if}
       <label
-        >Field name<input
+        >{$ui("Field name")}<input
           bind:this={nameInput}
-          aria-label="Field name"
+          aria-label={$ui("Field name")}
           maxlength="80"
           value={field.name}
           oninput={(e) => patch({ name: e.currentTarget.value })} /></label>
       {#if !original}
         <label
-          >Field kind<select
-            aria-label="Field kind"
+          >{$ui("Field kind")}<select
+            aria-label={$ui("Field kind")}
             value={field.kind}
             disabled={refs.protected}
             onchange={(event) => {
@@ -232,16 +233,16 @@ async function insertRef(id: string) {
               event.currentTarget.value = field.kind;
               void changeKind(kind);
             }}>
-            {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{k}</option>{/each}
+            {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{$ui(k)}</option>{/each}
           </select></label>
       {/if}
-      <small>{field.kind} · {field.id}</small>
+      <small>{$ui(field.kind)} · {field.id}</small>
       {#if numericValue}
         <div class="tools">
           {#each ["min", "max"] as bound}
             <label
-              >{bound === "min" ? "Minimum" : "Maximum"}<input
-                aria-label={bound === "min" ? "Minimum" : "Maximum"}
+              >{bound === "min" ? $ui("Minimum") : $ui("Maximum")}<input
+                aria-label={bound === "min" ? $ui("Minimum") : $ui("Maximum")}
                 disabled={locked}
                 type="number"
                 step="any"
@@ -249,7 +250,7 @@ async function insertRef(id: string) {
                 oninput={(e) => patch({ [bound]: numeric(e.currentTarget) })} /></label>
           {/each}
           <label
-            >Unit<input
+            >{$ui("Unit")}<input
               disabled={locked ||
                 (original?.components.some((c) => c.id === field.id) && field.value.type === "resource")}
               value={field.unit ?? (field.value.type === "resource" ? (field.value.unit ?? "") : "")}
@@ -262,57 +263,57 @@ async function insertRef(id: string) {
         </div>
       {/if}
       {#if ranked}
-        <strong>Scale · lowest first</strong>
+        <strong>{$ui("Scale · lowest first")}</strong>
         {#each field.scale ?? [] as option, i}
           <div class="tools">
             <input
-              aria-label={"Rank " + (i + 1)}
+              aria-label={$ui("Rank {0}", i + 1)}
               disabled={locked}
               value={option}
               oninput={(e) => rank(i, e.currentTarget.value)} />
             <button
               type="button"
-              aria-label={"Raise " + option}
+              aria-label={$ui("Raise {0}", option)}
               disabled={locked || i === (field.scale?.length ?? 0) - 1}
               onclick={() => rank(i, undefined, 1)}>↓</button>
             <button
               type="button"
-              aria-label={"Lower " + option}
+              aria-label={$ui("Lower {0}", option)}
               disabled={locked || i === 0}
               onclick={() => rank(i, undefined, -1)}>↑</button>
-            <button type="button" disabled={locked} onclick={() => rank(i)}>Remove rank</button>
+            <button type="button" disabled={locked} onclick={() => rank(i)}>{$ui("Remove rank")}</button>
           </div>
         {/each}
-        <button type="button" disabled={locked} onclick={() => rank(field.scale?.length ?? 0, "")}>Add rank</button>
+        <button type="button" disabled={locked} onclick={() => rank(field.scale?.length ?? 0, "")}>{$ui("Add rank")}</button>
       {/if}
       {#if field.kind === "derived"}
         {@const fixed = !!changes.length && original?.components.some((c) => c.id === selected)}
         <label
-          >Formula<input
-            aria-label="Formula"
+          >{$ui("Formula")}<input
+            aria-label={$ui("Formula")}
             bind:this={formulaInput}
             disabled={fixed}
             value={field.formula ?? ""}
             oninput={(e) => patch({ formula: e.currentTarget.value })} /></label>
         <select
-          aria-label="Insert field"
+          aria-label={$ui("Insert field")}
           disabled={fixed}
           onchange={(e) => {
             void insertRef(e.currentTarget.value);
             e.currentTarget.value = "";
           }}>
-          <option value="">Insert field by name…</option>
+          <option value="">{$ui("Insert field by name…")}</option>
           {#each doc.components.filter((c) => c.id !== selected && c.value.type !== "text") as c}<option value={c.id}
               >{c.name}</option
             >{/each}
         </select>
-        <small>Use field IDs in braces. Supports min, max, avg, floor and round.</small>
+        <small>{$ui("Use field IDs in braces. Supports min, max, avg, floor and round.")}</small>
         <output
-          >Result · {formatProfileValue(field, computed.get(field.id)) || "—"}{missing.length
-            ? " · Missing " + missing.join(", ")
+          >{$ui("Result · {0}", formatProfileValue(field, computed.get(field.id)) || "—")}{missing.length
+            ? $ui(" · Missing {0}", missing.join(", "))
             : ""}</output>
       {:else if !original}
-        <strong>Starting default</strong>
+        <strong>{$ui("Starting default")}</strong>
         {#key field.id}
           <ProfileValueEditor
             profile={{ schemaVersion: 1, components: [field] }}
@@ -322,30 +323,30 @@ async function insertRef(id: string) {
       {/if}
       {#if original}
         <label
-          >Author pin<select
-            aria-label="Author pin"
+          >{$ui("Author pin")}<select
+            aria-label={$ui("Author pin")}
             value={field.pin?.kind ?? ""}
             onchange={(e) => {
               const kind = e.currentTarget.value;
               patch({ pin: kind === "strength" || kind === "weakness" ? { kind, note: field.pin?.note } : undefined });
             }}>
-            <option value="">No pin</option><option value="strength">Strength</option><option value="weakness"
-              >Weakness</option>
+            <option value="">{$ui("No pin")}</option><option value="strength">{$ui("Strength")}</option><option value="weakness"
+              >{$ui("Weakness")}</option>
           </select></label>
         {#if field.pin}
           <label
-            >Author note<input
-              aria-label="Author note"
+            >{$ui("Author note")}<input
+              aria-label={$ui("Author note")}
               value={field.pin.note ?? ""}
-              placeholder="Optional context"
+              placeholder={$ui("Optional context")}
               oninput={(e) => patch({ pin: { kind: field.pin!.kind, note: e.currentTarget.value } })} /></label>
-          <small>Shown at every date on this Profile only. The pin is independent of score rules.</small>
+          <small>{$ui("Shown at every date on this Profile only. The pin is independent of score rules.")}</small>
         {/if}
       {/if}
       {#if field.bands || (field.kind !== "derived" && field.kind !== "resource" && (field.value.type === "rank" || field.value.type === "number") && low != null && high != null && low < high)}
         <label
-          >Highlight rules<select
-            aria-label="Highlight rules"
+          >{$ui("Highlight rules")}<select
+            aria-label={$ui("Highlight rules")}
             value={field.bands?.direction ?? ""}
             onchange={(e) => {
               const direction = e.currentTarget.value as "higher" | "lower";
@@ -355,8 +356,8 @@ async function insertRef(id: string) {
                   : undefined,
               });
             }}>
-            <option value="">Neutral</option><option value="higher">Higher is better</option><option value="lower"
-              >Lower is better</option>
+            <option value="">{$ui("Neutral")}</option><option value="higher">{$ui("Higher is better")}</option><option value="lower"
+              >{$ui("Lower is better")}</option>
           </select></label>
         {#if field.bands}
           {@const bands = field.bands}
@@ -364,8 +365,8 @@ async function insertRef(id: string) {
             {#each ["low", "high"] as key}
               {@const threshold = key === "low" ? bands.low : bands.high}
               <label
-                >{key === "low" ? "At or below" : "At or above"}<input
-                  aria-label={key === "low" ? "Low threshold" : "High threshold"}
+                >{key === "low" ? $ui("At or below") : $ui("At or above")}<input
+                  aria-label={key === "low" ? $ui("Low threshold") : $ui("High threshold")}
                   type="number"
                   step={ranked ? "1" : "any"}
                   value={threshold}
@@ -373,19 +374,19 @@ async function insertRef(id: string) {
                 <small
                   >{ranked ? (field.scale?.[threshold - 1] ?? "—") : threshold} · {(key === "high") ===
                   (bands.direction === "higher")
-                    ? "Strength"
-                    : "Weakness"}</small
+                    ? $ui("Strength")
+                    : $ui("Weakness")}</small
                 ></label>
             {/each}
           </div>
-          <span>Sample · {profileHighlight(field) ?? "Neutral"}</span>
+          <span>{$ui("Sample · {0}", profileHighlight(field) ? $ui(profileHighlight(field)!) : $ui("Neutral"))}</span>
         {/if}
       {/if}
-    {:else}<p>Add a field to begin.</p>{/if}
+    {:else}<p>{$ui("Add a field to begin.")}</p>{/if}
   </section>
 </div>
 {#each errors as problem}<p role="alert">{problem}</p>{/each}
-<details><summary>Live Profile preview</summary><ProfileCard profile={doc} /></details>
+<details><summary>{$ui("Live Profile preview")}</summary><ProfileCard profile={doc} /></details>
 
 <style>
 .definition {

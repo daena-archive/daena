@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { onMount } from "svelte";
 import { formatCalendarDate, type CalendarDate } from "$lib/date";
 import { CalendarDays, Pin, Pencil } from "@lucide/svelte";
@@ -32,24 +33,24 @@ const steps = $derived(history.filter((s) => showLater || !s.later));
 const plot = $derived(progressPlot(item, steps));
 const rule = $derived(highlightExplanation(item));
 const labels = $derived([
-  { date: "Start", reading: item.start },
+  { date: $ui("Start"), reading: item.start },
   ...steps.map((s) => ({ date: formatCalendarDate(s.row.date), reading: s.after })),
 ]);
 </script>
 
-<section aria-label={item.field.name + " progression"}>
+<section aria-label={$ui("{0} progression", item.field.name)}>
   <header>
     <div>
       <h4>{item.field.name}</h4>
-      <p>Starting value · {item.start.text}</p>
+      <p>{$ui("Starting value · {0}", item.start.text)}</p>
     </div>
     <strong class="score">{item.now.text}</strong>
   </header>
-  {#if item.scale?.ranks}<p>Ranks · {item.scale.ranks.join(" → ")}</p>{/if}
+  {#if item.scale?.ranks}<p>{$ui("Ranks · {0}", item.scale.ranks.join(" → "))}</p>{/if}
   {#if rule}<p>{rule}</p>{/if}
   {#if item.field.pin}
     <p class="note">
-      <Pin size={13} aria-hidden="true" /> Author pin · {item.field.pin.kind} · All dates{item.field.pin.note
+      <Pin size={13} aria-hidden="true" /> {$ui("Author pin · {0} · All dates", $ui(item.field.pin.kind))}{item.field.pin.note
         ? " — " + item.field.pin.note
         : ""}
     </p>
@@ -57,12 +58,12 @@ const labels = $derived([
   {#if oncustomize}
     <button type="button" onclick={() => oncustomize?.(item.field.id)}
       ><Pencil size={13} aria-hidden="true" />
-      {item.scale && item.field.kind !== "derived" ? "Edit pin and rules" : "Edit author pin"}</button>
+      {item.scale && item.field.kind !== "derived" ? $ui("Edit pin and rules") : $ui("Edit author pin")}</button>
   {/if}
   <div class="tools">
-    <h5>Progression</h5>
+    <h5>{$ui("Progression")}</h5>
     {#if history.some((s) => s.later)}
-      <label><input type="checkbox" bind:checked={showLater} />Show later entries</label>
+      <label><input type="checkbox" bind:checked={showLater} />{$ui("Show later entries")}</label>
     {/if}
   </div>
   {#if plot}
@@ -78,7 +79,7 @@ const labels = $derived([
         class="scroll"
         bind:this={scroller}
         role="region"
-        aria-label="Progression chart, ordered by entry. Values listed below."
+        aria-label={$ui("Progression chart, ordered by entry. Values listed below.")}
         tabindex="0">
         <div class="plot" style:min-width={labels.length * 76 + "px"} aria-hidden="true">
           <div class="grid">
@@ -103,43 +104,36 @@ const labels = $derived([
       </div>
     </div>
     <small
-      >Each step represents one entry, regardless of elapsed time.{showLater
-        ? " Dashed steps mark later entries."
-        : ""}</small>
+      >{showLater
+        ? $ui("Each step represents one entry, regardless of elapsed time. Dashed steps mark later entries.")
+        : $ui("Each step represents one entry, regardless of elapsed time.")}</small>
   {/if}
   {#if steps.length}
     <ol>
       {#each steps as step (step.row.change.id)}
         {@const event = step.row.change.value.eventId}
-        {@const source = event ? (names.get(event) ?? "Timeline event") : "Manual"}
+        {@const source = event ? (names.get(event) ?? $ui("Timeline event")) : $ui("Manual")}
         <li>
           <div class="transition">
             <span
               ><CalendarDays size={13} aria-hidden="true" />
               {formatCalendarDate(step.row.date)} · {step.row.date.calendar}
-              {#if step.later}<b> · Later</b>{/if}
+              {#if step.later}<b> · {$ui("Later")}</b>{/if}
             </span>
             <strong>{step.before.text} → {step.after.text}</strong>
           </div>
           <div class="source">
             {#if onentry}<button
                 type="button"
-                aria-label={"Edit " +
-                  source +
-                  " entry on " +
-                  formatCalendarDate(step.row.date) +
-                  " · " +
-                  step.before.text +
-                  " to " +
-                  step.after.text}
-                onclick={() => onentry?.(step.row)}>{source} · Edit entry</button
+                aria-label={$ui("Edit {0} entry on {1} · {2} to {3}", source, formatCalendarDate(step.row.date), step.before.text, step.after.text)}
+                onclick={() => onentry?.(step.row)}>{$ui("{0} · Edit entry", source)}</button
               >{:else}<b>{source}</b>{/if}
             {#if step.row.change.value.reason}<span>{step.row.change.value.reason}</span>{/if}
           </div>
         </li>
       {/each}
     </ol>
-  {:else}<p>No changes to this field in this view.</p>{/if}
+  {:else}<p>{$ui("No changes to this field in this view.")}</p>{/if}
 </section>
 
 <style>

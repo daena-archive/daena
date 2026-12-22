@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { GitSnapshot } from "$lib/project/client";
+import { ui } from "$lib/i18n/ui";
 import { snapshotFrames, type ReadMapAsset } from "./snapshot-map";
 import SnapshotMap from "./SnapshotMap.svelte";
 import SnapshotZoom from "./SnapshotZoom.svelte";
@@ -48,16 +49,16 @@ const queued: ReadMapAsset = (mapId, assetId, signal) => {
 </script>
 
 {#if !frames}
-  <p>This canvas layout cannot be previewed. Its stored data is available below.</p>
+  <p>{$ui("This canvas layout cannot be previewed. Its stored data is available below.")}</p>
 {:else if !bounds}
-  <p>This canvas has no frames.</p>
+  <p>{$ui("This canvas has no frames.")}</p>
 {:else}
   <div class="controls">
-    <SnapshotZoom bind:zoom fit="Fit canvas" />
-    <span>Choose a frame to open its saved map.</span>
+    <SnapshotZoom bind:zoom fit={$ui("Fit canvas")} />
+    <span>{$ui("Choose a frame to open its saved map.")}</span>
   </div>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling while zoomed.) -->
-  <div class="viewport" role="region" aria-label="Historical canvas" tabindex="0">
+  <div class="viewport" role="region" aria-label={$ui("Historical canvas")} tabindex="0">
     <div
       class="board"
       style:aspect-ratio={bounds.width / bounds.height}
@@ -66,7 +67,7 @@ const queued: ReadMapAsset = (mapId, assetId, signal) => {
         <button
           class="frame"
           disabled={!frame.name}
-          aria-label={frame.name ? "Open " + frame.name : "Missing map"}
+          aria-label={frame.name ? $ui("Open {0}", frame.name) : $ui("Missing map")}
           onclick={() => open(frame.mapId)}
           style:left={(100 * (frame.x - bounds.left)) / bounds.width + "%"}
           style:top={(100 * (frame.y - bounds.top)) / bounds.height + "%"}
@@ -75,15 +76,15 @@ const queued: ReadMapAsset = (mapId, assetId, signal) => {
           {#if frame.name}
             <SnapshotMap {result} id={frame.mapId} read={queued} compact />
           {/if}
-          <span>{frame.name ?? "Missing map"}</span>
+          <span>{frame.name ?? $ui("Missing map")}</span>
         </button>
       {/each}
     </div>
   </div>
-  <div class="controls" aria-label="Canvas frames" role="group">
+  <div class="controls" aria-label={$ui("Canvas frames")} role="group">
     {#each frames as frame}
       <button class="quiet-button" disabled={!frame.name} onclick={() => open(frame.mapId)}
-        >{frame.name ?? "Missing map"}</button>
+        >{frame.name ?? $ui("Missing map")}</button>
     {/each}
   </div>
 {/if}

@@ -22,10 +22,11 @@ await build({
       resolveId: (id) => (id === entry ? entry : null),
       load: (id) =>
         id === entry
-          ? 'export const tab = $state({token:"initial"}); export { mount, unmount, tick } from "svelte"; export { default as Dialog } from "../packages/modules/writing/src/AiRewriteDialog.svelte";'
+          ? 'export { setDisplayLanguage } from "../src/lib/i18n/index.ts"; export const tab = $state({token:"initial"}); export { mount, unmount, tick } from "svelte"; export { default as Dialog } from "../packages/modules/writing/src/AiRewriteDialog.svelte";'
           : null,
     },
   ],
+  resolve: { alias: { $lib: resolve(root, "src/lib") } },
   build: {
     outDir,
     lib: { entry, formats: ["es"], fileName: () => "dialog.mjs" },
@@ -37,7 +38,9 @@ Object.assign(globalThis, { window, document: window.document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
-const { mount, unmount, tick, Dialog, tab } = await import(pathToFileURL(resolve(outDir, "dialog.mjs")).href);
+const { mount, unmount, tick, Dialog, tab, setDisplayLanguage } = await import(
+  pathToFileURL(resolve(outDir, "dialog.mjs")).href
+);
 
 for (const phase of ["cancelled", "failed", "deadline_exceeded", "completed"]) {
   const target = document.createElement("div");
@@ -176,6 +179,18 @@ for (const phase of ["cancelled", "failed", "deadline_exceeded", "completed"]) {
       assert.ok(accept.disabled);
       assert.equal(editor.value, list);
     }
+    const invalidDraft = editor.value;
+    setDisplayLanguage("ja");
+    await tick();
+    assert.ok(accept.disabled);
+    if (process.env.DAENA_CHECK_TRANSLATIONS) {
+      assert.equal(button("提案を採用"), accept);
+      assert.match(target.textContent, /ブロックレベルのMarkdown/);
+    }
+    assert.equal(target.querySelector(".ai-proposal-editor").value, invalidDraft);
+    setDisplayLanguage("en");
+    await tick();
+    assert.equal(button("Accept proposal"), accept);
     editor.value = "Edited draft";
     editor.dispatchEvent(new window.Event("input", { bubbles: true }));
     await tick();

@@ -68,8 +68,8 @@ assert.doesNotMatch(store, /closeAllPluginWebviews|closeNativePluginWebviews/);
 assert.match(store, /this\.ctx\.closePluginWebview\(pluginId, instanceId\)/);
 assert.match(page, /project\.unmountPluginWebview\(pluginId, instanceId\)/);
 assert.match(
-  between(page, "async function closeNativePluginWebviews()", "\n}\n"),
-  /project\.closeAllPluginWebviews\(\)/,
+  between(page, "async function closeNativePluginWebviews(includeDetached = true)", "\n}\n"),
+  /project\.closeAllPluginWebviews\(includeDetached\)/,
   "the sweep is plugin_close_all_webviews, not one plugin",
 );
 const pluginWebview = await read("src-tauri/src/plugin_webview.rs");

@@ -1,7 +1,12 @@
+import { fromStore } from "svelte/store";
+import { messages } from "../i18n/index.ts";
+import { localizeUi } from "../i18n/ui.ts";
 import type { WorkspaceSection } from "$lib/modules/workspace";
 import type { ShellTab, TabIcon } from "$lib/navigation/tabs";
 import type { Entity } from "$lib/project/client";
 import { workspaceSectionLabel } from "../modules/workspace-presentation.ts";
+
+const activeMessages = fromStore(messages);
 
 export type ShellBreadcrumb = {
   key: string;
@@ -16,14 +21,14 @@ export function breadcrumbViewLabel(options: {
 }): string | null {
   const { section, view, tabLabel } = options;
   if (section === "lore") {
-    if (view === "wiki") return "Wiki";
-    if (view === "graph") return "Graph";
+    if (view === "wiki") return localizeUi("Wiki");
+    if (view === "graph") return localizeUi("Graph");
     return null;
   }
-  if (section === "houses") return view === "tree" ? "Tree" : null;
+  if (section === "houses") return view === "tree" ? localizeUi("Tree") : null;
   if (section === "writing" || section === "timeline") {
     if (view === "timeline") return null;
-    const label = view === "reference" ? "Reference pages" : (tabLabel?.trim() ?? "");
+    const label = view === "reference" ? localizeUi("Reference pages") : (tabLabel?.trim() ?? "");
     return label || null;
   }
   return null;
@@ -31,13 +36,14 @@ export function breadcrumbViewLabel(options: {
 
 export function shellBreadcrumbs(options: {
   home?: boolean;
+  homeLabel?: string;
   settingsLabel?: string | null;
   sectionLabel: string;
   viewLabel?: string | null;
   entityName?: string | null;
   pluginLabel?: string | null;
 }): ShellBreadcrumb[] {
-  if (options.home) return [{ key: "home", label: "Home" }];
+  if (options.home) return [{ key: "home", label: options.homeLabel ?? "Home" }];
   if (options.settingsLabel) return [{ key: "settings", label: options.settingsLabel }];
   const items: ShellBreadcrumb[] = [{ key: "section", label: options.sectionLabel, action: "section" }];
   if (options.pluginLabel) {
@@ -69,19 +75,19 @@ export function houseTreeTabPresentation(
     ? { kind: "entity", section: "houses", entityType: house.entity_type ?? "" }
     : { kind: "section", section: "houses" };
   const crumbs = shellBreadcrumbs({
-    sectionLabel: workspaceSectionLabel("houses"),
+    sectionLabel: workspaceSectionLabel("houses", activeMessages.current.sections),
     viewLabel: breadcrumbViewLabel({ section: "houses", view: "tree" }),
     entityName: house?.name,
   });
   return { ...tabTitleFromBreadcrumbs(crumbs), icon };
 }
 
-/** Rebuild the trail after restore using the saved view and the current display name. */
-export function inactiveTabTooltip(tab: ShellTab, title: string, tabLabel?: string): string {
+/** A saved section title may be in the previous display language. Keep author and plugin names intact. */
+export function inactiveTabLabels(tab: ShellTab, title: string, tabLabel?: string) {
   const { location, icon } = tab;
-  if (location.kind !== "workspace" && location.kind !== "plugin") return title;
+  if (location.kind !== "workspace" && location.kind !== "plugin") return { title, tooltip: title };
   const crumbs = shellBreadcrumbs({
-    sectionLabel: workspaceSectionLabel(location.section),
+    sectionLabel: workspaceSectionLabel(location.section, activeMessages.current.sections),
     viewLabel:
       location.kind === "workspace"
         ? breadcrumbViewLabel({ section: location.section, view: location.view, tabLabel })
@@ -89,5 +95,6 @@ export function inactiveTabTooltip(tab: ShellTab, title: string, tabLabel?: stri
     pluginLabel: icon.kind === "plugin" ? title : null,
     entityName: icon.kind === "entity" ? title : null,
   });
-  return tabTitleFromBreadcrumbs(crumbs).tooltip;
+  const labels = tabTitleFromBreadcrumbs(crumbs);
+  return icon.kind === "section" ? labels : { title, tooltip: labels.tooltip };
 }

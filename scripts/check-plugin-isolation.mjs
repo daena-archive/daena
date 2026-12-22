@@ -238,7 +238,7 @@ const openProjection = sourceSlice("async openProjection", "async openLoreLibrar
 assert.match(openProjection, /section === "timeline" \? "timeline" : "lore"/);
 assert.match(openProjection, /projectionSandboxOpen\(key\)/);
 assert.match(openProjection, /entry\.id === surface\.pluginId && entry\.enabled/);
-assert.match(openProjection, /is disabled, so \$\{surface\.title\} cannot open/);
+assert.ok(openProjection.includes('localizeUi("{0} is disabled, so {1} cannot open.", surface.moduleName, surface.title)'));
 assert.match(openProjection, /renderer: \{ type: "sandboxed" \}/);
 assert.match(openProjection, /renderer: "webview"/);
 assert.doesNotMatch(openProjection, /projectionView|projectionModule/);
@@ -274,7 +274,7 @@ assert.match(locationView, /<WorkspaceTopbar/);
 assert.match(locationView, /\{:else if loc\.projectionSandboxKey\(\)\}/);
 assert.match(
   locationView,
-  /<SandboxView\s+pluginId=\{projection\.pluginId\}\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+title=\{projection\.title\}\s+prepareMount=\{webviews\.prepareUnpooledMount\}\s*\/>/,
+  /<SandboxView\s+pluginId=\{projection\.pluginId\}\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+title=\{\$ui\(projection\.title\)\}\s+prepareMount=\{webviews\.prepareUnpooledMount\}\s*\/>/,
   "the World graph and Chronology mount one SandboxView with their table entry",
 );
 assert.match(
@@ -313,7 +313,7 @@ assert.match(
 // Language is pooled like Writing: it hides on leave, and its mount reports back so a reused instance is resumed.
 assert.match(
   locationView,
-  /<SandboxView\s+pluginId="daena\.language"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="language-workspace"\s+title="Language"\s+entityId=\{loc\.selected\?\.id\}\s+moduleState=\{webviews\.languageMountState\(shownWebviewInstance\)\}\s+pooled\s+prepareMount=\{webviews\.beginPooledLanguageMount\}\s+onmounted=\{webviews\.languageMounted\}\s*\/>/,
+  /<SandboxView\s+pluginId="daena\.language"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="language-workspace"\s+title=\{\$ui\("Language"\)\}\s+entityId=\{loc\.selected\?\.id\}\s+moduleState=\{webviews\.languageMountState\(shownWebviewInstance\)\}\s+pooled\s+prepareMount=\{webviews\.beginPooledLanguageMount\}\s+onmounted=\{webviews\.languageMounted\}\s*\/>/,
   "the Language content pane must be a pooled SandboxView with its own mount hooks",
 );
 assert.doesNotMatch(
@@ -358,7 +358,7 @@ assert.match(tauriSource, /\("daena\.writing", "\/dist\/ui\/writing\.css"\)/);
 // kept mounted across selections. It is the only editor for them; there is no flag for the old path.
 assert.match(
   locationView,
-  /<SandboxView\s+pluginId="daena\.writing"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="writing-workspace"\s+title="Writing"\s+pooled\s+prepareMount=\{webviews\.beginPooledWritingMount\}\s+onmounted=\{webviews\.writingMounted\}\s*\/>/,
+  /<SandboxView\s+pluginId="daena\.writing"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="writing-workspace"\s+title=\{\$ui\("Writing"\)\}\s+pooled\s+prepareMount=\{webviews\.beginPooledWritingMount\}\s+onmounted=\{webviews\.writingMounted\}\s*\/>/,
   "the Writing content pane must mount the isolated daena.writing webview",
 );
 assert.doesNotMatch(

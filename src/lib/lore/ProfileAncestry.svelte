@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import type { ProfileDocument } from "./profile.ts";
 import { applyDndAncestry, dndAncestriesByLineage, matchingDndAncestry } from "./profilePresets.ts";
 
@@ -7,12 +8,12 @@ const groups = dndAncestriesByLineage();
 </script>
 
 <label
-  >Ancestry
+  >{$ui("Ancestry")}
   <select
-    aria-label="Ancestry"
+    aria-label={$ui("Ancestry")}
     value={matchingDndAncestry(profile)?.id ?? ""}
     onchange={(event) => onchange(applyDndAncestry(profile, event.currentTarget.value))}>
-    <option value="">Custom</option>
+    <option value="">{$ui("Custom")}</option>
     {#each groups as group}
       <optgroup label={group.lineage}>
         {#each group.ancestries as ancestry}

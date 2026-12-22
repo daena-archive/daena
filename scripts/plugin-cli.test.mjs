@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createZipArchive, readZipArchive } from "../packages/plugin-cli/bin/zip.mjs";
@@ -18,6 +18,8 @@ try {
   );
   const fixture = join(temporary, "fixture");
   cpSync(join(workspace, "examples/plugins/declarative"), fixture, { recursive: true });
+  mkdirSync(join(fixture, "locales", "private"));
+  writeFileSync(join(fixture, "locales", "private", "ja.json"), '{"ui":{"title":"private"}}');
   const init = join(temporary, "initialized");
   execFileSync("node", [cli, "init", init, "--id", "com.example.cli-fixture", "--name", "Books & <Ink>"], {
     encoding: "utf8",
@@ -48,6 +50,13 @@ try {
   execFileSync("node", [cli, "package", fixture, "--output", archive], { stdio: "pipe" });
   const validation = execFileSync("node", [cli, "validate", archive], { encoding: "utf8" });
   assert.equal(JSON.parse(validation).ok, true);
+  const brokenCatalog = join(temporary, "broken-catalog.daenaplugin");
+  const unsignedEntries = readZipArchive(readFileSync(archive));
+  assert.ok(unsignedEntries.some(entry => entry.name === "locales/ja.json"));
+  writeFileSync(brokenCatalog, createZipArchive(unsignedEntries.map(entry =>
+    entry.name === "locales/ja.json" ? { ...entry, data: Buffer.from('{"Color":7}') } : entry
+  )));
+  assert.throws(() => execFileSync("node", [cli, "validate", brokenCatalog], { stdio: "pipe" }), /invalid translation catalog/);
   const legacyArchive = join(temporary, "legacy.wbplugin");
   writeFileSync(legacyArchive, readFileSync(archive));
   assert.throws(

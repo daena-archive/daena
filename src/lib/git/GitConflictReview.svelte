@@ -1,5 +1,7 @@
 <script lang="ts">
 import { project, type Entity, type GitConflictReview } from "$lib/project/client";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { ui } from "$lib/i18n/ui";
 import { friendly, snapshotChangeLabel } from "./snapshot-helpers";
 
 let {
@@ -36,8 +38,7 @@ async function compare(next: string) {
 </script>
 
 <p>
-  Compare each file before staging a resolution. For a combination of both versions, edit the file on disk, remove the
-  conflict markers and refresh. Resolve unsupported files in Git.
+  {$ui("Compare each file before staging a resolution. For a combination of both versions, edit the file on disk, remove the conflict markers and refresh. Resolve unsupported files in Git.")}
 </p>
 {#each paths as item}
   {@const name = item.startsWith("entities/") && entities.find((entity) => entity.id === item.split("/")[1])?.name}
@@ -53,36 +54,36 @@ async function compare(next: string) {
         {disabled}
         aria-expanded={path === item}
         onclick={() => void compare(item)}>
-        {path === item ? "Close" : "Compare"}
+        {path === item ? $ui("Close") : $ui("Compare")}
       </button>
     </div>
     {#if path === item}
       {#if error}
-        <p role="alert">{error}</p>
+        <p role="alert">{$nativeErrorText(error)}</p>
       {:else if review}
         {@const token = review.token}
         <div class="versions">
           <div>
-            <strong>Current branch</strong>
+            <strong>{$ui("Current branch")}</strong>
             <pre dir="auto">{review.current}</pre>
             <button type="button" class="quiet-button" {disabled} onclick={() => resolve(item, token, "current")}
-              >Use current…</button>
+              >{$ui("Use current…")}</button>
           </div>
           <div>
-            <strong>Incoming branch</strong>
+            <strong>{$ui("Incoming branch")}</strong>
             <pre dir="auto">{review.incoming}</pre>
             <button type="button" class="quiet-button" {disabled} onclick={() => resolve(item, token, "incoming")}
-              >Use incoming…</button>
+              >{$ui("Use incoming…")}</button>
           </div>
         </div>
         <details>
-          <summary>Working file on disk</summary>
+          <summary>{$ui("Working file on disk")}</summary>
           <pre dir="auto">{review.working}</pre>
           <button type="button" class="quiet-button" {disabled} onclick={() => resolve(item, token, "working")}
-            >Use working file…</button>
+            >{$ui("Use working file…")}</button>
         </details>
       {:else}
-        <p role="status">Loading versions…</p>
+        <p role="status">{$ui("Loading versions…")}</p>
       {/if}
     {/if}
   </div>

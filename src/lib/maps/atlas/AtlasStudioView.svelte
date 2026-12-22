@@ -1,4 +1,6 @@
 <script lang="ts">
+import { displayLanguage } from "$lib/i18n";
+import { ui } from "$lib/i18n/ui";
 import { onDestroy, onMount, tick, untrack } from "svelte";
 import { confirmDialog, dialogState } from "$lib/dialogs.svelte";
 import {
@@ -170,7 +172,7 @@ let {
   linkEdits,
   changeLocation,
   overlayAuthoring: editorOverlays = null,
-  stage = $bindable("Opening Atlas Studio…"),
+  stage = $bindable($ui("Opening Atlas Studio…")),
   onready,
 }: {
   mapId: string;
@@ -270,7 +272,7 @@ const TERRAIN_GUIDE = [
   },
   {
     term: "Ocean currents",
-    help: "Pale streamlines narrow in the direction of flow. Wider strokes mean faster currents, with mid-width at 0.05 m/s. Ice hides the lines. Inspect still reports resolved currents. Annual vectors can cancel.",
+    get help() { return $ui("Pale streamlines narrow in the direction of flow. Wider strokes mean faster currents, with mid-width at 0.05 m/s. Ice hides the lines. Inspect still reports resolved currents. Annual vectors can cancel."); },
   },
   {
     term: "Drainage",
@@ -290,7 +292,7 @@ const TERRAIN_GUIDE = [
   },
   {
     term: "Wind",
-    help: "Gold streamlines taper downwind. Wider strokes mean stronger winds, with mid-width at 6 m/s. Annual vectors are weighted by month duration. Opposing winds can cancel.",
+    get help() { return $ui("Gold streamlines taper downwind. Wider strokes mean stronger winds, with mid-width at 6 m/s. Annual vectors are weighted by month duration. Opposing winds can cancel."); },
   },
   {
     term: "Monthly extremes",
@@ -313,48 +315,48 @@ const TERRAIN_GUIDE = [
 
 const FIELD_GUIDE: Array<{ term: string; help: string }> = [
   {
-    term: "Solstice temperatures",
-    help: "Temperature at the northern-summer and northern-winter solstices: two representative seasonal states, not a daily forecast.",
+    get term() { return $ui("Solstice temperatures"); },
+    get help() { return $ui("Temperature at the northern-summer and northern-winter solstices: two representative seasonal states, not a daily forecast."); },
   },
   {
-    term: "Annual range",
-    help: "How much the temperature typically swings across the year at this spot.",
+    get term() { return $ui("Annual range"); },
+    get help() { return $ui("How much the temperature typically swings across the year at this spot."); },
   },
   {
-    term: "Freeze",
-    help: "Permanent means the land stays below freezing all year; seasonal means it freezes for part of the year and thaws.",
+    get term() { return $ui("Freeze"); },
+    get help() { return $ui("Permanent means the land stays below freezing all year; seasonal means it freezes for part of the year and thaws."); },
   },
   {
-    term: "Prevailing wind",
-    help: "The average wind direction and strength here. Think prevailing conditions, not today's weather.",
+    get term() { return $ui("Prevailing wind"); },
+    get help() { return $ui("The average wind direction and strength here. Think prevailing conditions, not today's weather."); },
   },
   {
-    term: "Circulation",
-    help: "Which planet-scale air band sits overhead: Hadley (tropical), Ferrel (temperate), or polar.",
+    get term() { return $ui("Circulation"); },
+    get help() { return $ui("Which planet-scale air band sits overhead: Hadley (tropical), Ferrel (temperate), or polar."); },
   },
   {
-    term: "Wind flow",
-    help: "Converging means winds flow together here (air rises, often wetter); diverging means they spread apart (often drier); neutral is neither.",
+    get term() { return $ui("Wind flow"); },
+    get help() { return $ui("Converging means winds flow together here (air rises, often wetter); diverging means they spread apart (often drier); neutral is neither."); },
   },
   {
-    term: "Rainfall",
-    help: "Yearly precipitation, with the solstice split showing which season brings the rain.",
+    get term() { return $ui("Rainfall"); },
+    get help() { return $ui("Yearly precipitation, with the solstice split showing which season brings the rain."); },
   },
   {
-    term: "Aridity",
-    help: "How much evaporative demand goes unmet by rain: humid, sub-humid, semi-arid, or arid land.",
+    get term() { return $ui("Aridity"); },
+    get help() { return $ui("How much evaporative demand goes unmet by rain: humid, sub-humid, semi-arid, or arid land."); },
   },
   {
-    term: "Biome",
-    help: "A derived reading of temperature, rain, aridity, and elevation — an interpretation for worldbuilding, not painted decoration.",
+    get term() { return $ui("Biome"); },
+    get help() { return $ui("A derived reading of temperature, rain, aridity, and elevation — an interpretation for worldbuilding, not painted decoration."); },
   },
   {
-    term: "Storms",
-    help: "Storm climatology: where formation and tracks are plausible, and how exposed this spot is. It is not a forecast, and only materialized storms become world history.",
+    get term() { return $ui("Storms"); },
+    get help() { return $ui("Storm climatology: where formation and tracks are plausible, and how exposed this spot is. It is not a forecast, and only materialized storms become world history."); },
   },
   {
-    term: "Elevation and surface",
-    help: "Height relative to the water surface, and whether this spot reads as ocean, lake, or land.",
+    get term() { return $ui("Elevation and surface"); },
+    get help() { return $ui("Height relative to the water surface, and whether this spot reads as ocean, lake, or land."); },
   },
 ];
 let placeDialog = $state<HTMLDivElement | null>(null);
@@ -371,13 +373,13 @@ type SidebarPane = "layers" | "places" | "routes" | "draw" | "inspect";
 let collapsed = $state(false);
 let sidebarPane = $state<SidebarPane>("layers");
 let sidebarBody = $state<HTMLDivElement>();
-const sidebarPanes: Array<{ id: SidebarPane; label: string }> = [
-  { id: "layers", label: "Layers" },
-  { id: "places", label: "Places" },
-  { id: "routes", label: "Routes" },
-  { id: "draw", label: "Draw" },
-  { id: "inspect", label: "Inspect" },
-];
+const sidebarPanes: Array<{ id: SidebarPane; label: string }> = $derived([
+  { id: "layers", label: $ui("Layers") },
+  { id: "places", label: $ui("Places") },
+  { id: "routes", label: $ui("Routes") },
+  { id: "draw", label: $ui("Draw") },
+  { id: "inspect", label: $ui("Inspect") },
+]);
 let viewZoom = $state(1);
 let worldMinZoom = $state(0);
 let findPlaceResult = $state<FindPlaceResult | null>(null);
@@ -558,44 +560,44 @@ function prefersReducedMotion() {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-const STUDIO_DIAGNOSTICS: Record<string, { title: string; action: string }> = {
+const STUDIO_DIAGNOSTICS: Record<string, { title: string; action: string }> = $derived({
   "atlas.studio.request.invalid": {
-    title: "This Atlas Studio request is not valid.",
-    action: "Refresh Atlas and use a supported style, epoch, and layer set.",
+    title: $ui("This Atlas Studio request is not valid."),
+    action: $ui("Refresh Atlas and use a supported style, epoch, and layer set."),
   },
   "atlas.studio.tile.invalid": {
-    title: "That map tile request is not valid.",
-    action: "Pan or zoom back into the supported range, then retry.",
+    title: $ui("That map tile request is not valid."),
+    action: $ui("Pan or zoom back into the supported range, then retry."),
   },
   "atlas.studio.resource-limit": {
-    title: "Atlas Studio is busy or at a resource limit.",
-    action: "Wait for visible tiles; a full queue is retryable and is not a sticky error.",
+    title: $ui("Atlas Studio is busy or at a resource limit."),
+    action: $ui("Wait for visible tiles; a full queue is retryable and is not a sticky error."),
   },
   "atlas.studio.cancelled": {
-    title: "Atlas work was cancelled.",
-    action: "Refresh Atlas if the map is still open.",
+    title: $ui("Atlas work was cancelled."),
+    action: $ui("Refresh Atlas if the map is still open."),
   },
   "atlas.studio.unsupported": {
-    title: "Atlas Studio is not available for this map.",
-    action: "Enable Maps and open an accepted physical map.",
+    title: $ui("Atlas Studio is not available for this map."),
+    action: $ui("Enable Maps and open an accepted physical map."),
   },
   "atlas.studio.stale": {
-    title: "The project changed after this Atlas session.",
-    action: "Refresh Atlas to capture the current generation.",
+    title: $ui("The project changed after this Atlas session."),
+    action: $ui("Refresh Atlas to capture the current generation."),
   },
   "atlas.studio.expired": {
-    title: "This Atlas session expired.",
-    action: "Refresh Atlas to open a new session.",
+    title: $ui("This Atlas session expired."),
+    action: $ui("Refresh Atlas to open a new session."),
   },
   "atlas.studio.tile.failed": {
-    title: "Atlas Studio failed to draw a tile.",
-    action: "Retry. If it continues, regenerate the disposable cache.",
+    title: $ui("Atlas Studio failed to draw a tile."),
+    action: $ui("Retry. If it continues, regenerate the disposable cache."),
   },
   "atlas.studio.protocol.denied": {
-    title: "Atlas Studio refused that tile request.",
-    action: "Refresh Atlas. Do not paste file paths into the map.",
+    title: $ui("Atlas Studio refused that tile request."),
+    action: $ui("Refresh Atlas. Do not paste file paths into the map."),
   },
-};
+});
 
 function explainStudioError(raw: string) {
   const code = raw.split(":")[0]?.trim() ?? "";
@@ -603,28 +605,28 @@ function explainStudioError(raw: string) {
   if (mapped) return { code, ...mapped };
   return {
     code: code.startsWith("atlas.studio.") ? code : "atlas.studio.failed",
-    title: raw || "Atlas Studio could not complete that action.",
-    action: "Retry. If it continues, Refresh Atlas or regenerate the disposable cache.",
+    title: raw || $ui("Atlas Studio could not complete that action."),
+    action: $ui("Retry. If it continues, Refresh Atlas or regenerate the disposable cache."),
   };
 }
 
 function derivedExplanation(hit: AtlasStudioInspectHit) {
   if (hit.kind === PHYSICAL_LAKE_FEATURE_KIND || hit.kind === PHYSICAL_RIVER_FEATURE_KIND) {
-    return "Generated water at this epoch. Naming creates a Place; the geometry stays derived.";
+    return $ui("Generated water at this epoch. Naming creates a Place; the geometry stays derived.");
   }
   if (hit.kind === PHYSICAL_LANDMASS_FEATURE_KIND) {
-    return "Generated land at this epoch. Naming creates a Place; the geometry stays derived.";
+    return $ui("Generated land at this epoch. Naming creates a Place; the geometry stays derived.");
   }
   if (hit.kind === ATLAS_OROMETRY_FEATURE_KIND) {
-    return "Coarse-stable Atlas orometry. Naming creates a Place on the feature ID; the geometry stays derived.";
+    return $ui("Coarse-stable Atlas orometry. Naming creates a Place on the feature ID; the geometry stays derived.");
   }
   if (hit.kind === "derived-tributary") {
-    return "Atlas-only derived drainage. It is not canonical Physical Map data and cannot be edited or promoted from Studio.";
+    return $ui("Atlas-only derived drainage. It is not canonical Physical Map data and cannot be edited or promoted from Studio.");
   }
   if (hit.derived) {
-    return "Presentation overlay from the captured Atlas snapshot. It is not a Physical Map edit.";
+    return $ui("Presentation overlay from the captured Atlas snapshot. It is not a Physical Map edit.");
   }
-  return "Authored or semantic map feature from the captured project snapshot.";
+  return $ui("Authored or semantic map feature from the captured project snapshot.");
 }
 
 function claimableHit(hit: AtlasStudioInspectHit) {
@@ -639,7 +641,12 @@ function namedPlaceLabel(hit: AtlasStudioInspectHit) {
 }
 
 function styleLabel(id: string) {
-  return atlasStyleLabel(id);
+  return $ui(atlasStyleLabel(id));
+}
+
+function physicalLayerLabel(layer: { id: string; name: string }) {
+  const customName = viewerLayerName(layer.id);
+  return customName && customName !== layer.name ? customName : $ui(layer.name);
 }
 
 const selectedMonth = $derived(terrainStyle?.fixedMonth ?? seasonMonth);
@@ -704,8 +711,8 @@ function terrainHint(id: string) {
     if (level < 11) return "Minor tributaries at zoom 11";
   }
   if (id === "ice-edge") return "Only where ice cover crosses 50%";
-  if (id === "ocean-currents") return "Streamlines need open water and flow ≥ 0.001 m/s";
-  if (id === "wind") return "Streamlines need wind ≥ 0.1 m/s";
+  if (id === "ocean-currents") return $ui("Streamlines need open water and flow ≥ 0.001 m/s");
+  if (id === "wind") return $ui("Streamlines need wind ≥ 0.1 m/s");
 }
 const studioLayerBook = $derived.by(() => {
   const terrain = Boolean(terrainStyle);
@@ -835,7 +842,7 @@ async function loadCapabilities() {
     .filter((layer) => layer.id !== "frame" && layer.role !== "vector")
     .map((layer) => ({
       id: layer.id,
-      name: viewerLayerName(layer.id) ?? layer.name,
+      name: layer.name,
       enabled: viewerLayerEnabled(layer.id) ?? (layer.defaultVisible || isAtlasLayerEnabledByDefault(layer.id)),
     }));
   const settings = resume?.settings;
@@ -877,7 +884,7 @@ async function openSession() {
   error = "";
   stale = "";
   hits = [];
-  stage = "Snapshotting…";
+  stage = $ui("Snapshotting…");
   try {
     if (!capabilities) await loadCapabilities();
     if (!mounted) return;
@@ -934,12 +941,12 @@ async function openSession() {
       offsetYears = next.offsetYears;
     }
     if (map && tileSource) {
-      stage = "Updating map…";
+      stage = $ui("Updating map…");
       applySessionView(next);
       syncTerrainVisibility();
       watchRenderCompletion(next, () => tileSource?.refresh());
     } else {
-      stage = "Mounting map…";
+      stage = $ui("Mounting map…");
       mapLifecycle?.dispose();
       mapLifecycle = undefined;
       map = null;
@@ -1160,7 +1167,7 @@ function watchRenderCompletion(status: AtlasStudioSessionStatus, prepare: () => 
     () => session?.sessionToken === status.sessionToken,
     () => {
       loading = false;
-      stage = "Ready";
+      stage = $ui("Ready");
       schedulePrefetch(status);
     },
   );
@@ -1564,7 +1571,7 @@ async function regenerate() {
   error = "";
   confirmCache = false;
   loading = true;
-  stage = "Regenerating cache…";
+  stage = $ui("Regenerating cache…");
   try {
     await project.atlasStudioRegenerateCache();
     await openSession();
@@ -1601,7 +1608,7 @@ function resetView() {
 }
 
 function titleCase(value: string) {
-  return value ? `${value[0].toUpperCase()}${value.slice(1)}` : value;
+  return value ? $ui(`${value[0].toUpperCase()}${value.slice(1)}`) : value;
 }
 
 function formatMetres(mm: number) {
@@ -1622,11 +1629,11 @@ function formatElevation({ elevationMm, waterSurfaceMm, surface, terrainClimate 
   ) {
     return relative < 0 ? `${formatMetres(-relative)} below water` : `${height} at water`;
   }
-  return relative < 0 ? `${formatMetres(-relative)} below water level` : `${height} above water`;
+  return relative < 0 ? $ui("{0} below water level", formatMetres(-relative)) : $ui("{0} above water", height);
 }
 
 function formatPrecipitation(sample: AtlasStudioSurfaceSample, legacyUnit = "mm/year") {
-  return `${sample.precipitationMm.toLocaleString("en-US")} ${sample.terrainClimate ? "mm/orbit" : legacyUnit}`;
+  return `${sample.precipitationMm.toLocaleString($displayLanguage)} ${sample.terrainClimate ? $ui("mm/orbit") : $ui(legacyUnit)}`;
 }
 
 function formatTemperature(centiC: number) {
@@ -1634,7 +1641,7 @@ function formatTemperature(centiC: number) {
 }
 
 function riverUnits(milli: number) {
-  return (milli / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 });
+  return (milli / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 });
 }
 
 function flowReading(e: number, n: number, precision: number) {
@@ -1647,7 +1654,7 @@ function flowReading(e: number, n: number, precision: number) {
 function formatWind(eastMilli: number, northMilli: number) {
   const speed = Math.hypot(eastMilli, northMilli);
   const strength = speed < 400 ? "light" : speed < 1_200 ? "moderate" : "strong";
-  return `${strength} east ${(eastMilli / 1000).toFixed(1)}, north ${(northMilli / 1000).toFixed(1)}`;
+  return $ui("{0} east {1}, north {2}", strength, (eastMilli / 1000).toFixed(1), (northMilli / 1000).toFixed(1));
 }
 
 function formatAridity(ppm: number) {
@@ -1950,7 +1957,7 @@ function pickNameActions() {
       const named = namedWaterPins.some((pin) => pin.featureKind === hit.kind && pin.featureId === hit.id);
       return [
         {
-          label: named ? `Rename ${namedPlaceLabel(hit)}` : `Name ${namedPlaceLabel(hit)}`,
+          label: named ? $ui("Rename {0}", namedPlaceLabel(hit)) : $ui("Name {0}", namedPlaceLabel(hit)),
           run: () => nameClaimHit(hit),
         },
       ];
@@ -1959,7 +1966,7 @@ function pickNameActions() {
       const named = namedPlacePins.some((pin) => pin.featureId === hit.id);
       return [
         {
-          label: named ? `Rename ${namedPlaceLabel(hit)}` : `Place ${namedPlaceLabel(hit)}`,
+          label: named ? $ui("Rename {0}", namedPlaceLabel(hit)) : $ui("Place {0}", namedPlaceLabel(hit)),
           run: () => void nameOverlayFeature(hit.id),
         },
       ];
@@ -1979,9 +1986,9 @@ async function nameOverlayFeature(featureId: string) {
   if (authoring.busy || !(await finishTool()) || !mounted) return;
   if (authoring.dirty) {
     const confirmed = await confirmDialog({
-      title: "Save the map before linking a Place?",
-      message: "The Place needs a saved region. This will save all completed map edits.",
-      confirmLabel: "Save and continue",
+      title: $ui("Save the map before linking a Place?"),
+      message: $ui("The Place needs a saved region. This will save all completed map edits."),
+      confirmLabel: $ui("Save and continue"),
     });
     if (!confirmed || !mounted) return;
     try {
@@ -1990,13 +1997,13 @@ async function nameOverlayFeature(featureId: string) {
         return;
       }
     } catch {
-      overlayDetectHint = "Save the overlay before creating a Place.";
+      overlayDetectHint = $ui("Save the overlay before creating a Place.");
       return;
     }
   }
   const positions = feature.geometry.coordinates.flat(Infinity) as number[];
   if (positions.length < 2) {
-    overlayDetectHint = "That region has no geometry to bind.";
+    overlayDetectHint = $ui("That region has no geometry to bind.");
     return;
   }
   const layer = authoring.layers.find((item) => item.id === feature.properties.daena.layerId);
@@ -2483,13 +2490,13 @@ function commitDrawnFeature(olFeature: Feature) {
   const layerId = authoring?.activeLayerId;
   if (!authoring || !layerId || layerId !== drawableOverlayId || authoring.busy) {
     overlaySource?.removeFeature(olFeature);
-    overlayDetectHint = "Create an overlay first.";
+    overlayDetectHint = $ui("Create an overlay first.");
     return;
   }
   let geometry = vectorGeometryFromOl(olFeature);
   if (!geometry) {
     overlaySource?.removeFeature(olFeature);
-    overlayDetectHint = "Could not keep that shape.";
+    overlayDetectHint = $ui("Could not keep that shape.");
     return;
   }
   if (overlayTool === "freehand") {
@@ -2497,14 +2504,14 @@ function commitDrawnFeature(olFeature: Feature) {
     if ("error" in simplified) {
       overlaySource?.removeFeature(olFeature);
       overlayDetectHint =
-        simplified.error === "vector.limit.exceeded" ? "That drawing is too detailed." : "Could not close that shape.";
+        simplified.error === "vector.limit.exceeded" ? $ui("That drawing is too detailed.") : $ui("Could not close that shape.");
       return;
     }
     geometry = simplified;
   }
   if (geometry.type !== "Polygon" && geometry.type !== "MultiPolygon") {
     overlaySource?.removeFeature(olFeature);
-    overlayDetectHint = "Could not close that shape.";
+    overlayDetectHint = $ui("Could not close that shape.");
     return;
   }
   const feature: VectorFeature = {
@@ -2516,7 +2523,7 @@ function commitDrawnFeature(olFeature: Feature) {
   overlaySource?.removeFeature(olFeature);
   overlaySelectedId = feature.id;
   overlayTool = "select";
-  overlayDetectHint = "Region added. Save the map to keep it.";
+  overlayDetectHint = $ui("Region added. Save the map to keep it.");
   authoring.addFeature(feature);
   paintOverlayFeature(feature);
 }
@@ -2671,7 +2678,7 @@ function commitLandmassSelection(layerId: string, subtractOccupied = false) {
   authoring.addFeature(feature);
   paintOverlayFeature(feature);
   overlayTool = "select";
-  overlayDetectHint = `${selection.label} added. Set its color, then save.`;
+  overlayDetectHint = $ui("{0} added. Set its color, then save.", selection.label);
   landmassSelection = null;
   clearLandmassHover();
   paintLandmassSelection();
@@ -2683,7 +2690,7 @@ function createFromLandmassSelection() {
   const layerId = authoring.createLayer(overlayCreateName);
   overlayCreateName = "";
   if (!layerId) {
-    overlayDetectHint = "Could not create overlay.";
+    overlayDetectHint = $ui("Could not create overlay.");
     return;
   }
   commitLandmassSelection(layerId);
@@ -2694,7 +2701,7 @@ function addFromLandmassSelection() {
   const layerId = authoring?.activeLayerId;
   const layer = authoring?.layers.find((item) => item.id === layerId);
   if (!authoring || !layerId || !layer || layer.locked || !layer.defaultVisible) {
-    overlayDetectHint = "Create or select an unlocked overlay first.";
+    overlayDetectHint = $ui("Create or select an unlocked overlay first.");
     return;
   }
   commitLandmassSelection(layerId, true);
@@ -2719,12 +2726,12 @@ async function invertLandmassSelection() {
   const generation = session?.capturedContentGeneration;
   if (!selection || !token || overlayDetectBusy) return;
   if (!epochReady() || generation == null) {
-    overlayDetectHint = "Wait for the epoch to finish updating.";
+    overlayDetectHint = $ui("Wait for the epoch to finish updating.");
     return;
   }
   const request = ++landmassRequest;
   overlayDetectBusy = true;
-  overlayDetectHint = "Inverting selection…";
+  overlayDetectHint = $ui("Inverting selection…");
   try {
     let land =
       landGeometryCache?.mapId === mapId &&
@@ -2752,7 +2759,7 @@ async function invertLandmassSelection() {
       return;
     }
     landmassSelection = next.selection;
-    overlayDetectHint = next.selection ? "Selection inverted over all land." : "Selection cleared.";
+    overlayDetectHint = next.selection ? $ui("Selection inverted over all land.") : $ui("Selection cleared.");
     paintLandmassSelection();
   } catch (cause) {
     if (request !== landmassRequest) return;
@@ -2768,12 +2775,12 @@ async function selectDetectedRegion(longitude: number, latitude: number, shiftKe
   const generation = session?.capturedContentGeneration;
   if (!token || overlayDetectBusy) return;
   if (!epochReady() || generation == null) {
-    overlayDetectHint = "Wait for the epoch to finish updating.";
+    overlayDetectHint = $ui("Wait for the epoch to finish updating.");
     return;
   }
   const request = ++landmassRequest;
   overlayDetectBusy = true;
-  overlayDetectHint = "Selecting landmass…";
+  overlayDetectHint = $ui("Selecting landmass…");
   try {
     const proposal = await project.atlasStudioProposeRegion(token, toMicro(longitude), toMicro(latitude), "landmass");
     if (
@@ -2792,8 +2799,8 @@ async function selectDetectedRegion(longitude: number, latitude: number, shiftKe
     }
     landmassSelection = next.selection;
     overlayDetectHint = next.selection
-      ? "Landmass selected. Shift-click adds, Alt-click subtracts."
-      : "Selection cleared.";
+      ? $ui("Landmass selected. Shift-click adds, Alt-click subtracts.")
+      : $ui("Selection cleared.");
     paintLandmassSelection();
   } catch (cause) {
     if (request !== landmassRequest) return;
@@ -2908,7 +2915,7 @@ function selectRoute(suggestion: RouteSuggestion) {
 function acceptRoute(suggestion: RouteSuggestion) {
   const authoring = overlayAuthoring;
   if (!authoring) {
-    routeError = "Open Atlas from the physical map editor to keep a road.";
+    routeError = $ui("Open Atlas from the physical map editor to keep a road.");
     return;
   }
   const feature = routeFeatureFromSuggestion(suggestion, offsetYears, "");
@@ -3138,7 +3145,7 @@ onMount(() => {
   void listen<AtlasStudioProgress>(ATLAS_STUDIO_PROGRESS_EVENT, (event) => {
     if (!mounted || !loading || event.payload.mapEntityId !== mapId) return;
     if (!opening && event.payload.sessionToken !== session?.sessionToken) return;
-    stage = `${event.payload.stage} · ${event.payload.completed}/${event.payload.total}`;
+    stage = `${$ui(event.payload.stage)} · ${event.payload.completed}/${event.payload.total}`;
   })
     .then((fn) => {
       if (mounted) unlisten = fn;
@@ -3326,71 +3333,71 @@ onDestroy(() => {
   {@const marine = sample.terrainClimate?.marine}
   {#if marine}
     <div>
-      <dt>Seafloor</dt>
+      <dt>{$ui("Seafloor")}</dt>
       <dd>{marine.setting}</dd>
     </div>
     <div>
-      <dt>Water depth</dt>
+      <dt>{$ui("Water depth")}</dt>
       <dd>{formatMetres(marine.depthMm)}</dd>
     </div>
     <div>
-      <dt>{season ? "Sea temperature" : "Mean sea temperature"} (est.)</dt>
-      <dd>{marine.temperatureCentiC == null ? "Unresolved" : formatTemperature(marine.temperatureCentiC)}</dd>
+      <dt>{season ? $ui("Sea temperature (est.)") : $ui("Mean sea temperature (est.)")}</dt>
+      <dd>{marine.temperatureCentiC == null ? $ui("Unresolved") : formatTemperature(marine.temperatureCentiC)}</dd>
     </div>
     <div>
-      <dt>{season ? "Ocean current" : "Mean ocean current"}</dt>
+      <dt>{season ? $ui("Ocean current") : $ui("Mean ocean current")}</dt>
       <dd>
-        {marine.currentUmS ? flowReading(marine.currentUmS[0] / 1e6, marine.currentUmS[1] / 1e6, 3) : "Unresolved"}
+        {marine.currentUmS ? flowReading(marine.currentUmS[0] / 1e6, marine.currentUmS[1] / 1e6, 3) : $ui("Unresolved")}
       </dd>
     </div>
   {/if}
   {#if season}
     <div>
-      <dt>Month {season.month}</dt>
-      <dd>{(season.durationMilliDays / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 })} days</dd>
+      <dt>{$ui("Month {0}", season.month)}</dt>
+      <dd>{$ui(season.durationMilliDays / 1000 === 1 ? "{0} day" : "{0} days", (season.durationMilliDays / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }))}</dd>
     </div>
     <div>
-      <dt>Monthly air</dt>
+      <dt>{$ui("Monthly air")}</dt>
       <dd>{formatTemperature(season.temperatureCentiC)}</dd>
     </div>
     {#if season.landSnowPpm != null}
       <div>
-        <dt>Regional snow</dt>
+        <dt>{$ui("Regional snow")}</dt>
         <dd>{formatShare(season.landSnowPpm)}</dd>
       </div>
       <div>
-        <dt>Regional precipitation</dt>
-        <dd>{season.landPrecipitationMm?.toLocaleString("en-US")} mm/month</dd>
+        <dt>{$ui("Regional precipitation")}</dt>
+        <dd>{$ui("{0} mm/month", season.landPrecipitationMm?.toLocaleString($displayLanguage))}</dd>
       </div>
     {/if}
     {#if season.seaIcePpm != null && season.seaIceThicknessMm != null}
       <div>
-        <dt>Sea ice</dt>
+        <dt>{$ui("Sea ice")}</dt>
         <dd>{formatShare(season.seaIcePpm)}</dd>
       </div>
       <div>
-        <dt>Mean ice thickness</dt>
-        <dd>{(season.seaIceThicknessMm / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 })} m</dd>
+        <dt>{$ui("Mean ice thickness")}</dt>
+        <dd>{$ui("{0} m", (season.seaIceThicknessMm / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }))}</dd>
       </div>
     {/if}
   {/if}
   <div>
-    <dt>{season ? "Wind" : "Mean wind"}</dt>
+    <dt>{season ? $ui("Wind") : $ui("Mean wind")}</dt>
     <dd>{flowReading(sample.windEastMilli / 1000, sample.windNorthMilli / 1000, 1)}</dd>
   </div>
 {/snippet}
 
 {#snippet monthlyFields(local: NonNullable<AtlasStudioSurfaceSample["terrainClimate"]>)}
   <div>
-    <dt>Warmest month</dt>
+    <dt>{$ui("Warmest month")}</dt>
     <dd>{formatTemperature(local.warmestMonthCentiC)}</dd>
   </div>
   <div>
-    <dt>Coldest month</dt>
+    <dt>{$ui("Coldest month")}</dt>
     <dd>{formatTemperature(local.coldestMonthCentiC)}</dd>
   </div>
   <div>
-    <dt>Height correction</dt>
+    <dt>{$ui("Height correction")}</dt>
     <dd>{formatTemperature(local.elevationAdjustmentCentiC)}</dd>
   </div>
 {/snippet}
@@ -3399,23 +3406,23 @@ onDestroy(() => {
   {#if sample.terrainClimate}
     {@const pet = sample.terrainClimate.petMm}
     <div>
-      <dt><abbr title="Potential evapotranspiration">PET</abbr></dt>
-      <dd>{pet.toLocaleString("en-US")} mm/orbit</dd>
+      <dt><abbr title={$ui("Potential evapotranspiration")}>{$ui("PET")}</abbr></dt>
+      <dd>{$ui("{0} mm/orbit", pet.toLocaleString($displayLanguage))}</dd>
     </div>
     <div>
-      <dt>P / PET</dt>
-      <dd>{pet > 0 ? (sample.precipitationMm / pet).toFixed(2) : "Unavailable · PET below 1 mm"}</dd>
+      <dt>{$ui("P / PET")}</dt>
+      <dd>{pet > 0 ? (sample.precipitationMm / pet).toFixed(2) : $ui("Unavailable · PET below 1 mm")}</dd>
     </div>
   {/if}
 {/snippet}
 
 {#snippet geologyFields(geology: NonNullable<AtlasStudioSurfaceSample["geology"]>)}
   <div>
-    <dt>Material</dt>
+    <dt>{$ui("Material")}</dt>
     <dd>{geology.material}</dd>
   </div>
   <div>
-    <dt>Tectonic setting</dt>
+    <dt>{$ui("Tectonic setting")}</dt>
     <dd>{geology.setting}</dd>
   </div>
 {/snippet}
@@ -3423,36 +3430,36 @@ onDestroy(() => {
 {#snippet drainageFields(drainage: NonNullable<NonNullable<AtlasStudioSurfaceSample["terrainClimate"]>["drainage"]>)}
   {#if drainage.basinSurface}
     <div>
-      <dt>Basin surface</dt>
+      <dt>{$ui("Basin surface")}</dt>
       <dd>
         {drainage.basinSurface === "overflowing-lake"
-          ? "Overflowing lake"
+          ? $ui("Overflowing lake")
           : drainage.basinSurface === "closed-lake"
-            ? "Closed saline lake"
-            : "Dry salt flat"}
+            ? $ui("Closed saline lake")
+            : $ui("Dry salt flat")}
       </dd>
     </div>
   {/if}
   <div>
-    <dt>Drainage</dt>
-    <dd>{drainage.closedBasin ? "Closed basin" : "To ocean"}</dd>
+    <dt>{$ui("Drainage")}</dt>
+    <dd>{drainage.closedBasin ? $ui("Closed basin") : $ui("To ocean")}</dd>
   </div>
   {#if drainage.runoffUmDay != null}
     <div>
-      <dt>Mean runoff (est.)</dt>
+      <dt>{$ui("Mean runoff (est.)")}</dt>
       <dd>
         {drainage.runoffUmDay === 0
-          ? "Below 0.001"
+          ? $ui("Below 0.001 mm/day")
           : drainage.runoffUmDay >= 65025
-            ? "≥ 65"
-            : riverUnits(drainage.runoffUmDay)} mm/day
+            ? $ui("≥ 65 mm/day")
+            : $ui("{0} mm/day", riverUnits(drainage.runoffUmDay))}
       </dd>
     </div>
   {/if}
   {#if drainage.glacierMelt}
     <div>
-      <dt>Local supply</dt>
-      <dd>Includes glacier melt</dd>
+      <dt>{$ui("Local supply")}</dt>
+      <dd>{$ui("Includes glacier melt")}</dd>
     </div>
   {/if}
 {/snippet}
@@ -3460,31 +3467,31 @@ onDestroy(() => {
 {#snippet riverFields(river: NonNullable<AtlasStudioSurfaceSample["river"]>)}
   {#if river.source}
     <div>
-      <dt>Reach</dt>
-      <dd>{river.source === "lake-outlet" ? "Lake outlet" : "Receives glacier melt"}</dd>
+      <dt>{$ui("Reach")}</dt>
+      <dd>{river.source === "lake-outlet" ? $ui("Lake outlet") : $ui("Receives glacier melt")}</dd>
     </div>
   {/if}
   <div>
-    <dt>Channel width</dt>
+    <dt>{$ui("Channel width")}</dt>
     <dd>{riverUnits(river.widthMm)} m</dd>
   </div>
   <div>
-    <dt>Mean depth</dt>
+    <dt>{$ui("Mean depth")}</dt>
     <dd>{riverUnits(river.meanDepthMm)} m</dd>
   </div>
   <div>
-    <dt>Flow speed</dt>
+    <dt>{$ui("Flow speed")}</dt>
     <dd>{riverUnits(river.speedMmS)} m/s</dd>
   </div>
   <div>
-    <dt>Downstream</dt>
+    <dt>{$ui("Downstream")}</dt>
     <dd>
       <span class="flow-arrow" aria-hidden="true" style:transform={`rotate(${river.bearingDeg}deg)`}>↑</span>
-      {river.bearingDeg}° from north
+      {$ui("{0}° from north", river.bearingDeg)}
     </dd>
   </div>
   <div>
-    <dt>Discharge</dt>
+    <dt>{$ui("Discharge")}</dt>
     <dd>{riverUnits(river.dischargeLS)} m³/s</dd>
   </div>
 {/snippet}
@@ -3493,25 +3500,25 @@ onDestroy(() => {
   {@const reading = sample.terrainClimate?.thematic}
   {#if sample.stream && visibleRoles.has("streams") && viewZoom > 7.99}
     <div>
-      <dt>Illustrative stream</dt>
+      <dt>{$ui("Illustrative stream")}</dt>
       <dd>
-        Order {sample.stream.order} · weight {sample.stream.accumulation}{sample.stream.melt ? " · glacier melt" : ""}
+        {$ui("Order {0} · weight {1}", sample.stream.order, sample.stream.accumulation)}{sample.stream.melt ? $ui(" · glacier melt") : ""}
       </dd>
     </div>
     <div>
-      <dt>Measured discharge</dt>
-      <dd>Unavailable for small streams</dd>
+      <dt>{$ui("Measured discharge")}</dt>
+      <dd>{$ui("Unavailable for small streams")}</dd>
     </div>
   {/if}
   {#if sample.terrainClimate?.landform}
     {@const land = sample.terrainClimate.landform}
     <div>
-      <dt>Native slope</dt>
+      <dt>{$ui("Native slope")}</dt>
       <dd>{(land.slopePpm / 10000).toFixed(2)}%</dd>
     </div>
     <div>
-      <dt>Local relief</dt>
-      <dd>{land.reliefM.toLocaleString("en-US")} m{land.localHigh ? " · local summit" : ""}</dd>
+      <dt>{$ui("Local relief")}</dt>
+      <dd>{land.reliefM.toLocaleString($displayLanguage)} m{land.localHigh ? $ui(" · local summit") : ""}</dd>
     </div>
   {/if}
   {#if reading}
@@ -3526,164 +3533,164 @@ onDestroy(() => {
   <dl class="place-hero">
     {@render themeReading(sample)}
     <div>
-      <dt>{sample.terrainClimate ? "Mean temperature" : "Temperature"}</dt>
+      <dt>{sample.terrainClimate ? $ui("Mean temperature") : $ui("Temperature")}</dt>
       <dd>{formatTemperature(sample.temperatureCentiC)}</dd>
     </div>
     <div>
-      <dt>{sample.terrainClimate ? "Precipitation" : "Rainfall"}</dt>
+      <dt>{sample.terrainClimate ? $ui("Precipitation") : $ui("Rainfall")}</dt>
       <dd>{formatPrecipitation(sample, "mm")}</dd>
     </div>
   </dl>
   <div class="place-sheet">
     {#if sample.geology}
-      <section aria-label="Geology">
-        <h3>Geology</h3>
+      <section aria-label={$ui("Geology")}>
+        <h3>{$ui("Geology")}</h3>
         <dl>{@render geologyFields(sample.geology)}</dl>
       </section>
     {/if}
     {#if sample.terrainClimate?.drainage}
-      <section aria-label="Drainage">
-        <h3>Drainage</h3>
+      <section aria-label={$ui("Drainage")}>
+        <h3>{$ui("Drainage")}</h3>
         <dl>{@render drainageFields(sample.terrainClimate.drainage)}</dl>
       </section>
     {/if}
     {#if sample.river && visibleRoles.has("rivers")}
-      <section aria-label="River">
-        <h3>River · orbital mean</h3>
+      <section aria-label={$ui("River")}>
+        <h3>{$ui("River · orbital mean")}</h3>
         <dl>{@render riverFields(sample.river)}</dl>
       </section>
     {/if}
     {#if sample.terrainClimate}
-      <section aria-label="Local conditions">
-        <h3>{sample.terrainClimate.season ? "Season" : "Orbital mean"}</h3>
+      <section aria-label={$ui("Local conditions")}>
+        <h3>{sample.terrainClimate.season ? $ui("Season") : $ui("Orbital mean")}</h3>
         <dl>{@render seasonFields(sample)}</dl>
       </section>
     {/if}
-    <section aria-label="Temperature">
-      <h3>Temperature</h3>
+    <section aria-label={$ui("Temperature")}>
+      <h3>{$ui("Temperature")}</h3>
       <dl>
         {#if sample.terrainClimate}
           {@render monthlyFields(sample.terrainClimate)}
         {:else}
           <div>
-            <dt>Northern-summer solstice</dt>
+            <dt>{$ui("Northern-summer solstice")}</dt>
             <dd>{formatTemperature(sample.temperatureNhSummerCentiC)}</dd>
           </div>
           <div>
-            <dt>Northern-winter solstice</dt>
+            <dt>{$ui("Northern-winter solstice")}</dt>
             <dd>{formatTemperature(sample.temperatureNhWinterCentiC)}</dd>
           </div>
         {/if}
         <div>
-          <dt>Annual range</dt>
+          <dt>{$ui("Annual range")}</dt>
           <dd>{formatTemperature(sample.seasonalRangeCentiC)}</dd>
         </div>
         <div>
-          <dt>{sample.terrainClimate ? "Air below 0 °C" : "Freeze"}</dt>
+          <dt>{sample.terrainClimate ? $ui("Air below 0 °C") : $ui("Freeze")}</dt>
           <dd>{formatFreeze(sample.freeze)}</dd>
         </div>
       </dl>
     </section>
     {#if !sample.terrainClimate}
-      <section aria-label="Wind">
-        <h3>Wind</h3>
+      <section aria-label={$ui("Wind")}>
+        <h3>{$ui("Wind")}</h3>
         <dl>
           <div>
-            <dt>Prevailing</dt>
+            <dt>{$ui("Prevailing")}</dt>
             <dd>{formatWind(sample.windEastMilli, sample.windNorthMilli)}</dd>
           </div>
           <div>
-            <dt>Northern-summer</dt>
+            <dt>{$ui("Northern-summer")}</dt>
             <dd>{formatWind(sample.windEastNhSummerMilli, sample.windNorthNhSummerMilli)}</dd>
           </div>
           <div>
-            <dt>Northern-winter</dt>
+            <dt>{$ui("Northern-winter")}</dt>
             <dd>{formatWind(sample.windEastNhWinterMilli, sample.windNorthNhWinterMilli)}</dd>
           </div>
           <div>
-            <dt>Circulation</dt>
+            <dt>{$ui("Circulation")}</dt>
             <dd>{titleCase(sample.windBand)}</dd>
           </div>
           <div>
-            <dt>Northern-summer circulation</dt>
+            <dt>{$ui("Northern-summer circulation")}</dt>
             <dd>{titleCase(sample.windBandNhSummer)}</dd>
           </div>
           <div>
-            <dt>Northern-winter circulation</dt>
+            <dt>{$ui("Northern-winter circulation")}</dt>
             <dd>{titleCase(sample.windBandNhWinter)}</dd>
           </div>
           <div>
-            <dt>Wind flow</dt>
+            <dt>{$ui("Wind flow")}</dt>
             <dd>{formatDivergence(sample.windDivergenceNanoPerS)}</dd>
           </div>
           <div>
-            <dt>Northern-summer flow</dt>
+            <dt>{$ui("Northern-summer flow")}</dt>
             <dd>{formatDivergence(sample.windDivergenceNhSummerNanoPerS)}</dd>
           </div>
           <div>
-            <dt>Northern-winter flow</dt>
+            <dt>{$ui("Northern-winter flow")}</dt>
             <dd>{formatDivergence(sample.windDivergenceNhWinterNanoPerS)}</dd>
           </div>
         </dl>
       </section>
     {/if}
-    <section aria-label="Water">
-      <h3>Water</h3>
+    <section aria-label={$ui("Water")}>
+      <h3>{$ui("Water")}</h3>
       <dl>
         {#if sample.terrainClimate}
           {@render moistureFields(sample)}
         {:else}
           <div>
-            <dt>Northern-summer rainfall</dt>
-            <dd>{sample.precipitationNhSummerMm.toLocaleString("en-US")} mm</dd>
+            <dt>{$ui("Northern-summer rainfall")}</dt>
+            <dd>{$ui("{0} mm", sample.precipitationNhSummerMm.toLocaleString($displayLanguage))}</dd>
           </div>
           <div>
-            <dt>Northern-winter rainfall</dt>
-            <dd>{sample.precipitationNhWinterMm.toLocaleString("en-US")} mm</dd>
+            <dt>{$ui("Northern-winter rainfall")}</dt>
+            <dd>{$ui("{0} mm", sample.precipitationNhWinterMm.toLocaleString($displayLanguage))}</dd>
           </div>
           <div>
-            <dt>Aridity</dt>
+            <dt>{$ui("Aridity")}</dt>
             <dd>{formatAridity(sample.aridityPpm)}</dd>
           </div>
         {/if}
       </dl>
     </section>
-    <section aria-label="Land and climate">
-      <h3>Land and climate</h3>
+    <section aria-label={$ui("Land and climate")}>
+      <h3>{$ui("Land and climate")}</h3>
       <dl>
         <div>
-          <dt>Surface</dt>
+          <dt>{$ui("Surface")}</dt>
           <dd>{titleCase(sample.surface)}</dd>
         </div>
         <div>
-          <dt>Why this biome</dt>
+          <dt>{$ui("Why this biome")}</dt>
           <dd>{sample.biomeReason}</dd>
         </div>
         {#if sample.terrainClimate?.hazardPpm}
           <div>
-            <dt>Earthquake hazard</dt>
-            <dd>{formatHazard(sample.terrainClimate.hazardPpm[0])} of scale</dd>
+            <dt>{$ui("Earthquake hazard")}</dt>
+            <dd>{$ui("{0} of scale", formatHazard(sample.terrainClimate.hazardPpm[0]))}</dd>
           </div>
           <div>
-            <dt>Volcanic hazard</dt>
-            <dd>{formatHazard(sample.terrainClimate.hazardPpm[1])} of scale</dd>
+            <dt>{$ui("Volcanic hazard")}</dt>
+            <dd>{$ui("{0} of scale", formatHazard(sample.terrainClimate.hazardPpm[1]))}</dd>
           </div>
         {/if}
         {#if !sample.terrainClimate || sample.stormReason}
           <div>
-            <dt>Storms</dt>
+            <dt>{$ui("Storms")}</dt>
             <dd>{sample.stormReason}</dd>
           </div>
           <div>
-            <dt>{sample.terrainClimate ? "Storm genesis" : "Storm suitability"}</dt>
+            <dt>{sample.terrainClimate ? $ui("Storm genesis") : $ui("Storm suitability")}</dt>
             <dd>{formatHazard(sample.stormSuitabilityPpm)}</dd>
           </div>
           <div>
-            <dt>Storm tracks</dt>
+            <dt>{$ui("Storm tracks")}</dt>
             <dd>{formatHazard(sample.stormTrackPpm)}</dd>
           </div>
           <div>
-            <dt>{sample.terrainClimate ? "Potential intensity" : "Storm intensity"}</dt>
+            <dt>{sample.terrainClimate ? $ui("Potential intensity") : $ui("Storm intensity")}</dt>
             <dd>{formatHazard(sample.stormIntensityPpm)}</dd>
           </div>
         {/if}
@@ -3692,34 +3699,34 @@ onDestroy(() => {
   </div>
 {/snippet}
 
-<section class="studio" aria-label="Atlas Studio" bind:this={studioRoot} bind:clientWidth={paneWidth}>
+<section class="studio" aria-label={$ui("Atlas Studio")} bind:this={studioRoot} bind:clientWidth={paneWidth}>
   {#if overlayAuthoring}
     {@const edits = overlayAuthoring}
-    <div class="edit-bar" role="group" aria-label="Map edits">
+    <div class="edit-bar" role="group" aria-label={$ui("Map edits")}>
       <div class="edit-title">
-        <strong title={mapName}>{mapName || "Physical world"}</strong>
+        <strong title={mapName}>{mapName || $ui("Physical world")}</strong>
         <span role="status" class:unsaved={edits.dirty}>
-          {edits.busy ? "Saving…" : edits.dirty ? "Unsaved changes" : "Saved"}
+          {edits.busy ? $ui("Saving…") : edits.dirty ? $ui("Unsaved changes") : $ui("Saved")}
         </span>
       </div>
       <button
         type="button"
-        title="Undo"
-        aria-label="Undo"
+        title={$ui("Undo")}
+        aria-label={$ui("Undo")}
         disabled={!edits.canUndo || edits.busy || !!pending}
-        onclick={() => edits.undo()}><Undo2 size={15} /><span>Undo</span></button>
+        onclick={() => edits.undo()}><Undo2 size={15} /><span>{$ui("Undo")}</span></button>
       <button
         type="button"
-        title="Redo"
-        aria-label="Redo"
+        title={$ui("Redo")}
+        aria-label={$ui("Redo")}
         disabled={!edits.canRedo || edits.busy || !!pending}
-        onclick={() => edits.redo()}><Redo2 size={15} /><span>Redo</span></button>
+        onclick={() => edits.redo()}><Redo2 size={15} /><span>{$ui("Redo")}</span></button>
       <button
         type="button"
         class="save-map"
         disabled={!edits.dirty || edits.busy || !!pending}
-        title={pending ? "Finish or cancel the " + pending + " first" : "Save all completed edits"}
-        onclick={() => void edits.save()}><Save size={15} /> Save map</button>
+        title={pending ? $ui("Finish or cancel the {0} first", $ui(pending)) : $ui("Save all completed edits")}
+        onclick={() => void edits.save()}><Save size={15} /> {$ui("Save map")}</button>
     </div>
   {/if}
   <div class="tool-strip" inert={overlayAuthoring?.busy}>
@@ -3728,12 +3735,12 @@ onDestroy(() => {
       class="toggle-controls"
       aria-expanded={!collapsed}
       aria-controls={studioId + "-controls"}
-      title={collapsed ? "Show Atlas controls" : "Hide Atlas controls"}
-      aria-label={collapsed ? "Show Atlas controls" : "Hide Atlas controls"}
+      title={collapsed ? $ui("Show Atlas controls") : $ui("Hide Atlas controls")}
+      aria-label={collapsed ? $ui("Show Atlas controls") : $ui("Hide Atlas controls")}
       onclick={() => (collapsed = !collapsed)}>
       {#if collapsed}<PanelLeftOpen size={16} />{:else}<PanelLeftClose size={16} />{/if}
     </button>
-    <div class="sidebar-tabs" role="tablist" aria-label="Atlas tools">
+    <div class="sidebar-tabs" role="tablist" aria-label={$ui("Atlas tools")}>
       {#each sidebarPanes as pane (pane.id)}
         {@const badge = sidebarPaneBadge(pane.id)}
         <button
@@ -3766,23 +3773,21 @@ onDestroy(() => {
     class:collapsed
     inert={overlayAuthoring?.busy}
     style={`--atlas-sidebar-width: ${shownSidebarWidth}px`}>
-    <aside id={studioId + "-controls"} class="atlas-sidebar" aria-label="Atlas Studio controls">
+    <aside id={studioId + "-controls"} class="atlas-sidebar" aria-label={$ui("Atlas Studio controls")}>
       {#if confirmCache}
         <div class="confirm" role="alertdialog" aria-labelledby="atlas-cache-title" aria-describedby="atlas-cache-copy">
-          <strong id="atlas-cache-title">Regenerate disposable Atlas cache?</strong>
-          <p id="atlas-cache-copy">
-            This removes derived Atlas cache files only. It does not change canonical project files.
-          </p>
+          <strong id="atlas-cache-title">{$ui("Regenerate disposable Atlas cache?")}</strong>
+          <p id="atlas-cache-copy"> {$ui("This removes derived Atlas cache files only. It does not change canonical project files.")} </p>
           <div class="actions">
-            <button type="button" onclick={() => void regenerate()}>Regenerate now</button>
-            <button type="button" onclick={() => (confirmCache = false)}>Cancel</button>
+            <button type="button" onclick={() => void regenerate()}>{$ui("Regenerate now")}</button>
+            <button type="button" onclick={() => (confirmCache = false)}>{$ui("Cancel")}</button>
           </div>
         </div>
       {/if}
       <div class="sidebar-body" bind:this={sidebarBody} inert={linking || linkArming}>
         <header class="sidebar-head" hidden={sidebarPane !== "layers"} inert={!!pending}>
           <label class="style-field">
-            Style
+            {$ui("Style")}
             <select
               value={styleId}
               onchange={(event) => {
@@ -3790,9 +3795,9 @@ onDestroy(() => {
                 scheduleSession();
               }}>
               {#each styleGroups as group}
-                <optgroup label={group.question}>
+                <optgroup label={$ui(group.question)}>
                   {#each group.styles as style}
-                    <option value={style.styleId}>{styleLabel(style.styleId)} · zoom {style.maxZoom}</option>
+                    <option value={style.styleId}>{$ui("{0} · zoom {1}", styleLabel(style.styleId), style.maxZoom)}</option>
                   {/each}
                 </optgroup>
               {/each}
@@ -3800,13 +3805,13 @@ onDestroy(() => {
           </label>
           {#if (capabilities?.presets.length ?? 0) > 0}
             <label class="style-field">
-              Preset
+              {$ui("Preset")}
               <select
                 onchange={(event) => {
                   void applyPreset(event.currentTarget.value);
                   event.currentTarget.value = "";
                 }}>
-                <option value="">Saved presets</option>
+                <option value="">{$ui("Saved presets")}</option>
                 {#each capabilities?.presets ?? [] as preset}
                   <option value={preset.id}>{preset.name}</option>
                 {/each}
@@ -3816,19 +3821,19 @@ onDestroy(() => {
           {#if terrainStyle}
             <label
               class="style-field"
-              title="Orbital months follow solar longitude. Seasons reverse across the equator. River sizes are orbital means.">
-              Season
+              title={$ui("Orbital months follow solar longitude. Seasons reverse across the equator. River sizes are orbital means.")}>
+              {$ui("Season")}
               <select
-                aria-label="Season"
+                aria-label={$ui("Season")}
                 disabled={Boolean(terrainStyle.fixedMonth)}
                 value={String(selectedMonth)}
                 onchange={(event) => {
                   seasonMonth = Number(event.currentTarget.value);
                   void openSession();
                 }}>
-                <option value="0">Annual overview</option>
+                <option value="0">{$ui("Annual overview")}</option>
                 {#each ORBITAL_MONTHS as label, i}
-                  <option value={String(i + 1)}>{label}</option>
+                  <option value={String(i + 1)}>{$ui(label)}</option>
                 {/each}
               </select>
             </label>
@@ -3839,22 +3844,22 @@ onDestroy(() => {
           {#if capabilities?.timeModes.includes("calendar-year")}
             <div class="time-row">
               <label>
-                Time
+                {$ui("Time")}
                 <select
-                  aria-label="Time mode"
+                  aria-label={$ui("Time mode")}
                   value={timeKind}
                   onchange={(event) => {
                     timeKind = event.currentTarget.value === "calendar-year" ? "calendar-year" : "physical-offset-year";
                     changeTime();
                   }}>
-                  <option value="physical-offset-year">Physical offset</option>
-                  <option value="calendar-year">Authored year</option>
+                  <option value="physical-offset-year">{$ui("Physical offset")}</option>
+                  <option value="calendar-year">{$ui("Authored year")}</option>
                 </select>
               </label>
               {#if timeKind === "calendar-year"}
                 <label>
-                  Year
-                  <input aria-label="Authored year" type="number" bind:value={authoredYear} oninput={changeTime} />
+                  {$ui("Year")}
+                  <input aria-label={$ui("Authored year")} type="number" bind:value={authoredYear} oninput={changeTime} />
                 </label>
               {/if}
             </div>
@@ -3907,14 +3912,14 @@ onDestroy(() => {
             aria-labelledby={`${studioId}-atlas-tab-layers`}>
             {#if legend}
               {@const reading = surface?.terrainClimate?.thematic}
-              <section class="theme-key" aria-label="Map legend">
+              <section class="theme-key" aria-label={$ui("Map legend")}>
                 <strong>{legend.title}{legend.unit ? " · " + legend.unit : ""}</strong>
                 <span class="key-reading">
                   {#if reading}
                     <i style:background={`rgb(${reading.color.join(",")})`}></i>
-                    {picked ? "Selected" : "Sample"} · {reading.value}
-                  {:else if sampledPoint}No reading here
-                  {:else}Select a spot to see its value{/if}
+                    {picked ? $ui("Selected") : $ui("Sample")} · {reading.value}
+                  {:else if sampledPoint}{$ui("No reading here")}
+                  {:else}{$ui("Select a spot to see its value")}{/if}
                 </span>
                 {#if legend.stops.length}
                   <div class="key-stops">
@@ -3935,17 +3940,17 @@ onDestroy(() => {
             {#if displayedStyle && visibleRoles.has("sea-temperature") && session?.activeLayerIds.includes("sea-temperature")}
               {@const sea = surface?.terrainClimate?.marine?.temperatureCentiC}
               <strong
-                >Sea temperature · {sea != null
+                >{$ui("Sea temperature")} · {sea != null
                   ? formatTemperature(sea)
                   : session?.emptyTerrainLayers?.includes("sea-temperature")
-                    ? "No ocean at this epoch"
+                    ? $ui("No ocean at this epoch")
                     : sampledPoint
-                      ? "No reading here"
-                      : "Select a spot"}</strong>
+                      ? $ui("No reading here")
+                      : $ui("Select a spot")}</strong>
               <div
                 class="sea-scale"
                 role="img"
-                aria-label="Estimated sea temperature in degrees Celsius, from −3 or colder through 12 and 27 to 45 or warmer">
+                aria-label={$ui("Estimated sea temperature in degrees Celsius, from −3 or colder through 12 and 27 to 45 or warmer")}>
                 <span>≤ −3°</span><span>12°</span><span>27°</span><span>≥ 45 °C</span>
               </div>
             {/if}
@@ -3956,14 +3961,14 @@ onDestroy(() => {
                   selectStyle(styleId, undefined, !legacyTheme);
                   scheduleSession();
                 }}>
-                {legacyTheme ? "Use terrain layers · zoom 12" : "Use legacy layers · zoom 8"}
+                {legacyTheme ? $ui("Use terrain layers · zoom 12") : $ui("Use legacy layers · zoom 8")}
               </button>
             {/if}
             {#if session?.kind === "terrain" && session.hasLegacyConstraints}
-              <p>Stored constraints only apply to legacy layers. Choose a legacy style to include them in a print.</p>
+              <p>{$ui("Stored constraints only apply to legacy layers. Choose a legacy style to include them in a print.")}</p>
             {/if}
             <p class="visibility-note">
-              Visibility applies to this view and its export. Set overlay defaults in Physical map.
+              {$ui("Visibility applies to this view and its export. Set overlay defaults in Physical map.")}
             </p>
             <MapLayerVisibilityList
               variant="studio"
@@ -4021,7 +4026,7 @@ onDestroy(() => {
                 onClearSelection={() => clearLandmassSelection()}
                 onNamePlace={(id) => void nameOverlayFeature(id)} />
             {:else}
-              <p class="pane-empty">This map has no overlay authoring session.</p>
+              <p class="pane-empty">{$ui("This map has no overlay authoring session.")}</p>
             {/if}
           </div>
         {:else if sidebarPane === "inspect"}
@@ -4030,34 +4035,34 @@ onDestroy(() => {
             id={`${studioId}-atlas-pane-inspect`}
             role="tabpanel"
             aria-labelledby={`${studioId}-atlas-tab-inspect`}>
-            <section class="place" aria-label="Place" aria-live="polite">
-              <strong>Place</strong>
+            <section class="place" aria-label={$ui("Place")} aria-live="polite">
+              <strong>{$ui("Place")}</strong>
               {#if surface}
                 <dl class="place-summary">
                   {@render themeReading(surface)}
                   <div>
-                    <dt>Coordinates</dt>
+                    <dt>{$ui("Coordinates")}</dt>
                     <dd>{sampledPoint ? `${sampledPoint.lng.toFixed(4)}°, ${sampledPoint.lat.toFixed(4)}°` : "—"}</dd>
                   </div>
                   <div>
-                    <dt>{surface.terrainClimate ? "Native biome" : "Biome"}</dt>
+                    <dt>{surface.terrainClimate ? $ui("Native biome") : $ui("Biome")}</dt>
                     <dd>{titleCase(surface.climate)}</dd>
                   </div>
                   <div>
-                    <dt>Surface</dt>
+                    <dt>{$ui("Surface")}</dt>
                     <dd>{formatElevation(surface)}</dd>
                   </div>
                   <div>
-                    <dt>{surface.terrainClimate ? "Mean temperature" : "Temperature"}</dt>
+                    <dt>{surface.terrainClimate ? $ui("Mean temperature") : $ui("Temperature")}</dt>
                     <dd>{formatTemperature(surface.temperatureCentiC)}</dd>
                   </div>
                   <div>
-                    <dt>{surface.terrainClimate ? "Precipitation" : "Rainfall"}</dt>
+                    <dt>{surface.terrainClimate ? $ui("Precipitation") : $ui("Rainfall")}</dt>
                     <dd>{formatPrecipitation(surface)}</dd>
                   </div>
                 </dl>
                 {#if surface.terrainClimate}
-                  <strong>Local climate</strong>
+                  <strong>{$ui("Local climate")}</strong>
                   <dl class="place-summary">
                     {@render seasonFields(surface)}
                     {@render monthlyFields(surface.terrainClimate)}
@@ -4065,47 +4070,47 @@ onDestroy(() => {
                   </dl>
                 {/if}
                 {#if surface.terrainClimate?.drainage}
-                  <strong>Drainage</strong>
+                  <strong>{$ui("Drainage")}</strong>
                   <dl class="place-summary">{@render drainageFields(surface.terrainClimate.drainage)}</dl>
                 {/if}
                 {#if surface.geology}
-                  <strong>Geology</strong>
+                  <strong>{$ui("Geology")}</strong>
                   <dl class="place-summary">{@render geologyFields(surface.geology)}</dl>
                 {/if}
                 {#if surface.river && visibleRoles.has("rivers")}
-                  <strong>River · orbital mean</strong>
+                  <strong>{$ui("River · orbital mean")}</strong>
                   <dl class="place-summary">{@render riverFields(surface.river)}</dl>
                 {/if}
               {:else}
-                <p>Move or click the map to sample this point.</p>
+                <p>{$ui("Move or click the map to sample this point.")}</p>
               {/if}
             </section>
             {#if hits.some(visibleHit)}
-              <div class="inspect" role="region" aria-label="Feature inspection">
-                <strong>Features</strong>
+              <div class="inspect" role="region" aria-label={$ui("Feature inspection")}>
+                <strong>{$ui("Features")}</strong>
                 {#each hits.filter(visibleHit) as hit}
                   <p>
                     <span>{namedPlaceLabel(hit)}</span>
-                    <small>{hit.kind}{hit.derived ? " · derived" : ""}</small>
+                    <small>{hit.kind}{hit.derived ? $ui(" · derived") : ""}</small>
                     <small>{derivedExplanation(hit)}</small>
                   </p>
                 {/each}
               </div>
             {:else}
-              <p class="pane-empty">Click the map or press Enter to inspect the center.</p>
+              <p class="pane-empty">{$ui("Click the map or press Enter to inspect the center.")}</p>
             {/if}
             {#if showHelp}
-              <section class="help" aria-label="Keyboard shortcuts">
-                <strong>Keyboard</strong>
+              <section class="help" aria-label={$ui("Keyboard shortcuts")}>
+                <strong>{$ui("Keyboard")}</strong>
                 <ul>
-                  <li>Drag or the pan pad to move the view</li>
-                  <li>Arrows pan (Shift for a larger step)</li>
-                  <li>+ / − zoom</li>
-                  <li>Home or 0 resets the view</li>
-                  <li>Enter inspects the map center or sets the next route point</li>
-                  <li>Escape clears inspection, drawing, or suggested routing</li>
-                  <li>⌘/Ctrl+Z undo overlay edits</li>
-                  <li>⌘/Ctrl+S save overlay edits</li>
+                  <li>{$ui("Drag or the pan pad to move the view")}</li>
+                  <li>{$ui("Arrows pan (Shift for a larger step)")}</li>
+                  <li>{$ui("+ / − zoom")}</li>
+                  <li>{$ui("Home or 0 resets the view")}</li>
+                  <li>{$ui("Enter inspects the map center or sets the next route point")}</li>
+                  <li>{$ui("Escape clears inspection, drawing, or suggested routing")}</li>
+                  <li>{$ui("⌘/Ctrl+Z undo overlay edits")}</li>
+                  <li>{$ui("⌘/Ctrl+S save overlay edits")}</li>
                 </ul>
               </section>
             {/if}
@@ -4116,12 +4121,12 @@ onDestroy(() => {
         type="button"
         class="sidebar-foot"
         onclick={() => void selectPane("inspect")}
-        aria-label="Open place inspection">
+        aria-label={$ui("Open place inspection")}>
         <span>{cursor}</span>
         {#if surface}
           <span>{titleCase(surface.climate)} · {formatTemperature(surface.temperatureCentiC)}</span>
         {:else}
-          <span>Sample a point</span>
+          <span>{$ui("Sample a point")}</span>
         {/if}
       </button>
     </aside>
@@ -4130,11 +4135,11 @@ onDestroy(() => {
       class="sidebar-resizer"
       role="slider"
       aria-orientation="vertical"
-      aria-label="Resize Atlas sidebar"
+      aria-label={$ui("Resize Atlas sidebar")}
       aria-valuemin={SIDEBAR_MIN}
       aria-valuemax={maxSidebarWidth}
       aria-valuenow={shownSidebarWidth}
-      title="Drag to resize · Double-click to reset"
+      title={$ui("Drag to resize · Double-click to reset")}
       onpointerdown={startSidebarResize}
       ondblclick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
       onkeydown={onSidebarResizeKey}></button>
@@ -4150,7 +4155,7 @@ onDestroy(() => {
               type="button"
               onclick={async () => {
                 if (await finishTool()) void openSession();
-              }}>Retry</button>
+              }}>{$ui("Retry")}</button>
           </p>
         {:else if stale}
           {@const diagnostic = explainStudioError(
@@ -4164,7 +4169,7 @@ onDestroy(() => {
               type="button"
               onclick={async () => {
                 if (await finishTool()) void openSession();
-              }}>Refresh Atlas</button>
+              }}>{$ui("Refresh Atlas")}</button>
           </p>
         {:else if loading}
           <div class="map-busy" role="status">
@@ -4179,7 +4184,7 @@ onDestroy(() => {
           id={studioId + "-atlas-studio-map"}
           bind:this={host}
           tabindex="0"
-          aria-label="Atlas Studio map"
+          aria-label={$ui("Atlas Studio map")}
           aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - Home Enter Escape">
         </div>
         <MapViewControls
@@ -4212,27 +4217,28 @@ onDestroy(() => {
           <div class="pick-arming" role="status">
             <span>
               {#if routingArming}
-                <strong>Land route</strong> · {routingStart ? "Click the end on land" : "Click the start on land"} or press
-                Enter at the centre
+                <strong>{$ui("Land route")}</strong> · {routingStart
+                  ? $ui("Click the end on land or press Enter at the centre")
+                  : $ui("Click the start on land or press Enter at the centre")}
               {:else if linkArming}
-                <strong>Location link</strong> · Click the target point
+                <strong>{$ui("Location link")}</strong> · {$ui("Click the target point")}
               {:else}
                 <strong>{activeOverlay?.name}</strong> ·
                 {#if overlayTool === "polygon"}
-                  Click to add vertices. Double-click to finish
+                  {$ui("Click to add vertices. Double-click to finish")}
                 {:else if overlayTool === "freehand"}
-                  Drag to draw. Release to finish
+                  {$ui("Drag to draw. Release to finish")}
                 {:else if landmassSelection}
-                  Choose Add to overlay or New overlay in Draw
+                  {$ui("Choose Add to overlay or New overlay in Draw")}
                 {:else}
-                  Click land to select a landmass
+                  {$ui("Click land to select a landmass")}
                 {/if}
               {/if}
             </span>
-            <button type="button" onclick={() => void finishTool()}>Cancel · Esc</button>
+            <button type="button" onclick={() => void finishTool()}>{$ui("Cancel · Esc")}</button>
           </div>
         {:else if routeSearching}
-          <p class="pick-arming" role="status">Finding land routes…</p>
+          <p class="pick-arming" role="status">{$ui("Finding land routes…")}</p>
         {/if}
         {#if picked && !error && !stale}
           <span class="spot-marker" style:left={picked.pixelX + "px"} style:top={picked.pixelY + "px"}></span>
@@ -4244,15 +4250,15 @@ onDestroy(() => {
           class:flip={picked.flip}
           style={`left: ${picked.x}px; top: ${picked.y}px;`}
           role="dialog"
-          aria-label="Map spot actions"
+          aria-label={$ui("Map spot actions")}
           tabindex="-1"
           bind:this={pickPanel}>
-          <button type="button" class="pick-close" aria-label="Close spot actions" onclick={() => clearPicked(true)}>
+          <button type="button" class="pick-close" aria-label={$ui("Close spot actions")} onclick={() => clearPicked(true)}>
             <X size={13} strokeWidth={2} aria-hidden="true" />
           </button>
           <strong>{picked.lng.toFixed(4)}°, {picked.lat.toFixed(4)}°</strong>
           {#if Math.abs(picked.lat) > 85}
-            <span>Beyond the Web Mercator view. Readings use the original latitude.</span>
+            <span>{$ui("Beyond the Web Mercator view. Readings use the original latitude.")}</span>
           {/if}
           {#if pickedSample}
             <span
@@ -4261,23 +4267,23 @@ onDestroy(() => {
               )}</span>
             {#if pickedSample.surface.river && visibleRoles.has("rivers")}
               {@const river = pickedSample.surface.river}
-              <span>River · {riverUnits(river.widthMm)} m wide · {riverUnits(river.speedMmS)} m/s</span>
+              <span>{$ui("River · {0} m wide · {1} m/s", riverUnits(river.widthMm), riverUnits(river.speedMmS))}</span>
             {/if}
           {:else if sampleFailed}
-            <span>Readings unavailable at this point.</span>
+            <span>{$ui("Readings unavailable at this point.")}</span>
             <button type="button" onclick={() => picked && inspectAt(picked.lng, picked.lat, true)}
-              >Retry readings</button>
+              >{$ui("Retry readings")}</button>
           {:else}
-            <span>Sampling this point…</span>
+            <span>{$ui("Sampling this point…")}</span>
           {/if}
           <div class="actions">
             {#each pickNameActions() as action (action.label)}
               <button type="button" onclick={action.run}>{action.label}</button>
             {/each}
             <button type="button" onclick={() => picked && openLinkPanel(picked.lng, picked.lat)}>
-              Link to entity
+              {$ui("Link to entity")}
             </button>
-            <button type="button" disabled={!pickedSample} onclick={() => openPlaceDetails(true)}>Place details</button>
+            <button type="button" disabled={!pickedSample} onclick={() => openPlaceDetails(true)}>{$ui("Place details")}</button>
           </div>
         </div>
       {/if}
@@ -4299,22 +4305,22 @@ onDestroy(() => {
         tabindex="-1"
         onkeydown={trapPlaceFocus}>
         <div class="place-modal-head">
-          <button type="button" class="place-close" aria-label="Close place details" onclick={closePlaceDetails}>
+          <button type="button" class="place-close" aria-label={$ui("Close place details")} onclick={closePlaceDetails}>
             <X size={15} strokeWidth={2} aria-hidden="true" />
           </button>
           {#if modalSurface}
-            <span class="place-kicker">Place details</span>
+            <span class="place-kicker">{$ui("Place details")}</span>
             <strong id="place-modal-title">{titleCase(modalSurface.climate)}</strong>
             <span class="place-sub">{modalCoords} · {formatElevation(modalSurface)}</span>
           {:else}
-            <span class="place-kicker">Place details</span>
-            <strong id="place-modal-title">No sample yet</strong>
+            <span class="place-kicker">{$ui("Place details")}</span>
+            <strong id="place-modal-title">{$ui("No sample yet")}</strong>
           {/if}
         </div>
         {#if modalSurface}
           {@render surfaceFields(modalSurface)}
         {:else}
-          <p>Move or click the map to sample this point.</p>
+          <p>{$ui("Move or click the map to sample this point.")}</p>
         {/if}
         <div class="place-guide">
           <button
@@ -4322,7 +4328,7 @@ onDestroy(() => {
             onclick={() => (guideOpen = !guideOpen)}
             aria-expanded={guideOpen}
             aria-controls="place-guide-list">
-            {guideOpen ? "Hide field guide" : "What do these terms mean?"}
+            {guideOpen ? $ui("Hide field guide") : $ui("What do these terms mean?")}
           </button>
           {#if guideOpen}
             <dl id="place-guide-list">
@@ -4343,11 +4349,9 @@ onDestroy(() => {
                 const spot = modalSample;
                 closePlaceDetails();
                 if (spot) openLinkPanel(spot.lng, spot.lat);
-              }}>
-              Link to entity
-            </button>
+              }}> {$ui("Link to entity")} </button>
           {/if}
-          <button type="button" onclick={closePlaceDetails}>Close</button>
+          <button type="button" onclick={closePlaceDetails}>{$ui("Close")}</button>
         </div>
       </div>
     </div>

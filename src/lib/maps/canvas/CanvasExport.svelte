@@ -1,4 +1,6 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { onMount, untrack } from "svelte";
 import { Download, ZoomIn, ZoomOut } from "@lucide/svelte";
 import { project } from "$lib/project/client";
@@ -108,9 +110,9 @@ async function save() {
   status = "";
   try {
     const ctx = page.getContext("2d");
-    if (!ctx) throw Error("Preview unavailable.");
+    if (!ctx) throw Error($ui("Preview unavailable."));
     const saved = await project.exportMapCanvas(ctx.getImageData(0, 0, page.width, page.height), format);
-    status = saved ? format.toUpperCase() + " saved." : "Export cancelled.";
+    status = saved ? $ui("{0} saved.", format.toUpperCase()) : $ui("Export cancelled.");
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -121,53 +123,53 @@ async function save() {
 
 <dialog
   bind:this={dialog}
-  aria-label="Export canvas"
+  aria-label={$ui("Export canvas")}
   oncancel={(e) => {
     e.preventDefault();
     if (!saving) close();
   }}>
   <header>
-    <h2>Export canvas</h2>
+    <h2>{$ui("Export canvas")}</h2>
     <div class="row">
-      <span>A4 · 300 dpi · {size.width} × {size.height} px</span>
-      <button disabled={!ready} aria-label={zoom ? "Fit page" : "Actual pixels"} onclick={() => (zoom = !zoom)}
-        >{#if zoom}<ZoomOut size={16} /> Fit page{:else}<ZoomIn size={16} /> 100%{/if}</button>
+      <span>{$ui("A4 · 300 dpi · {0} × {1} px", size.width, size.height)}</span>
+      <button disabled={!ready} aria-label={zoom ? $ui("Fit page") : $ui("Actual pixels")} onclick={() => (zoom = !zoom)}
+        >{#if zoom}<ZoomOut size={16} /> {$ui("Fit page")}{:else}<ZoomIn size={16} /> 100%{/if}</button>
     </div>
   </header>
   <div class="body">
     <div class="stage" class:zoom>
-      <canvas bind:this={page} hidden={!ready} aria-label="Map sheet preview"></canvas>
+      <canvas bind:this={page} hidden={!ready} aria-label={$ui("Map sheet preview")}></canvas>
       {#if invalid}
-        <p>Choose one to four available frames.</p>
+        <p>{$ui("Choose one to four available frames.")}</p>
       {:else if !ready && error}
-        <button onclick={() => retry++}>Retry preview</button>
+        <button onclick={() => retry++}>{$ui("Retry preview")}</button>
       {:else if !ready}
-        <p role="status">Preparing preview…</p>
+        <p role="status">{$ui("Preparing preview…")}</p>
       {/if}
     </div>
     <fieldset disabled={saving}>
       <label class="field"
-        >Sheet title<input placeholder="Optional title" maxlength="120" bind:value={options.title} /></label>
+        >{$ui("Sheet title")}<input placeholder={$ui("Optional title")} maxlength="120" bind:value={options.title} /></label>
       <div class="fields">
         <label class="field"
-          >Orientation<select
+          >{$ui("Orientation")}<select
             value={options.portrait ? "portrait" : "landscape"}
             onchange={(event) => (options.portrait = event.currentTarget.value === "portrait")}
-            ><option value="landscape">Landscape</option><option value="portrait">Portrait</option></select
+            ><option value="landscape">{$ui("Landscape")}</option><option value="portrait">{$ui("Portrait")}</option></select
           ></label>
         {#if selected.length === 2}
           <label class="field"
-            >Layout<select
+            >{$ui("Layout")}<select
               value={options.stacked ? "stacked" : "side"}
               onchange={(event) => (options.stacked = event.currentTarget.value === "stacked")}
-              ><option value="side">Side by side</option><option value="stacked">Stacked</option></select
+              ><option value="side">{$ui("Side by side")}</option><option value="stacked">{$ui("Stacked")}</option></select
             ></label>
         {/if}
       </div>
       <section>
         <div class="row">
-          <strong>Frames · {selected.length} / {MAX_FRAMES}</strong><button class="clear" onclick={() => (chosen = [])}
-            >Clear</button>
+          <strong>{$ui("Frames · {0} / {1}", selected.length, MAX_FRAMES)}</strong><button class="clear" onclick={() => (chosen = [])}
+            >{$ui("Clear")}</button>
         </div>
         <div class="frames">
           {#each frames as frame, i (frame.id)}
@@ -179,11 +181,11 @@ async function save() {
                   value={frame.id}
                   bind:group={chosen}
                   disabled={!checked && (frame.unavailable || chosen.length >= MAX_FRAMES)} />
-                <span>{i + 1}. {frame.name}{frame.unavailable ? " · Unavailable" : ""}</span>
+                <span>{i + 1}. {frame.name}{frame.unavailable ? $ui(" · Unavailable") : ""}</span>
               </label>
               {#if checked && options.titles}
                 <input
-                  aria-label={"Title for " + frame.name}
+                  aria-label={$ui("Title for {0}", frame.name)}
                   maxlength="100"
                   placeholder={frame.name}
                   bind:value={titles[frame.id]} />
@@ -193,34 +195,34 @@ async function save() {
         </div>
       </section>
       <section>
-        <strong>Map details</strong>
+        <strong>{$ui("Map details")}</strong>
         <div class="details">
           {#each switches as [key, label]}
-            <label><input type="checkbox" bind:checked={options[key]} />{label}</label>
+            <label><input type="checkbox" bind:checked={options[key]} />{$ui(label)}</label>
           {/each}
         </div>
-        <p>Each map fits its own extent and scale. North arrows appear on geographic maps only.</p>
+        <p>{$ui("Each map fits its own extent and scale. North arrows appear on geographic maps only.")}</p>
       </section>
       <section>
         <label class="field"
-          >File format<select
+          >{$ui("File format")}<select
             value={format}
             onchange={(event) => {
               format = event.currentTarget.value === "pdf" ? "pdf" : "png";
               status = "";
               if (ready) error = "";
             }}>
-            <option value="png">PNG image</option><option value="pdf">PDF · single raster page</option>
+            <option value="png">{$ui("PNG image")}</option><option value="pdf">{$ui("PDF · single raster page")}</option>
           </select></label>
-        <p>Includes unsaved map edits. Export settings apply only to this sheet.</p>
+        <p>{$ui("Includes unsaved map edits. Export settings apply only to this sheet.")}</p>
       </section>
     </fieldset>
   </div>
   <footer>
-    {#if error}<span role="alert">{error}</span>{:else}<span role="status">{status}</span>{/if}
-    <button disabled={saving} onclick={close}>Close</button>
+    {#if error}<span role="alert">{$nativeErrorText(error)}</span>{:else}<span role="status">{status}</span>{/if}
+    <button disabled={saving} onclick={close}>{$ui("Close")}</button>
     <button class="primary" disabled={!ready || invalid || saving} onclick={save}
-      ><Download size={15} />{saving ? "Saving…" : "Export " + format.toUpperCase()}</button>
+      ><Download size={15} />{saving ? $ui("Saving…") : $ui("Export {0}", format.toUpperCase())}</button>
   </footer>
 </dialog>
 

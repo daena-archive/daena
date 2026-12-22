@@ -32,8 +32,8 @@ assert.equal(relationTypeLabel("family_parent_of"), "Parent");
 assert.equal(relationTypeLabel("located_in"), "located in");
 
 const source = await readFile(new URL("../packages/modules/lore/src/index.ts", import.meta.url), "utf8");
-assert.match(source, /aria-label", "Zoom out"/);
-assert.match(source, /aria-label", "Zoom in"/);
+assert.match(source, /aria-label", t\("Zoom out"\)/);
+assert.match(source, /aria-label", t\("Zoom in"\)/);
 assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
 
 // Mount the plugin with a real headless Cytoscape graph in the DOM harness.
@@ -64,6 +64,14 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     connectionLabel,
     graphCounts,
     defaultHiddenGraphRelations,
+    get: (value) => value,
+    t: (source, values) =>
+      values
+        ? source.replace(/\{(\w+)\}/g, (token, key) => (Object.hasOwn(values, key) ? String(values[key]) : token))
+        : source,
+    schemaLabels: { relationship: relationTypeLabel, type: (id) => id },
+    messages: { loreTypes: {} },
+    loreTypeLabel: (_catalog, _id, fallback) => fallback,
     headless: ({ elements }) => (graph = cytoscape({ headless: true, elements: structuredClone(elements) })),
   };
   const program = source

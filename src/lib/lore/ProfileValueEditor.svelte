@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { tick } from "svelte";
 import { Minus, Plus, RotateCcw, Trash2 } from "@lucide/svelte";
 import {
@@ -38,11 +39,11 @@ const searchable = $derived(profile.components.length > 12);
 const query = $derived(searchable ? search.trim().toLowerCase() : "");
 const byId = $derived(new Map(profile.components.map((c) => [c.id, c])));
 function inputs(field: ProfileComponent) {
-  if (field.override !== undefined) return "Manual override";
+  if (field.override !== undefined) return $ui("Manual override");
   return field.dependencies
     ?.map((id) => {
       const name = byId.get(id)?.name ?? id;
-      return evaluated.get(id) == null ? name + " (unset)" : name;
+      return evaluated.get(id) == null ? $ui("{0} (unset)", name) : name;
     })
     .join(", ");
 }
@@ -92,12 +93,12 @@ function step(field: ProfileComponent, delta: number) {
 
 <div class="values" bind:this={root}>
   {#if searchable}
-    <input type="search" aria-label="Search fields" placeholder="Search fields" bind:value={search} />
-    {#if query && !groups.length}<p>No matching fields</p>{/if}
+    <input type="search" aria-label={$ui("Search fields")} placeholder={$ui("Search fields")} bind:value={search} />
+    {#if query && !groups.length}<p>{$ui("No matching fields")}</p>{/if}
   {/if}
   {#each groups as group, index (group.kind)}
     <details open={!!query || index === 0 || group.kind === "derived"}>
-      <summary>{PROFILE_KIND_LABELS[group.kind]} <small>{group.filled} / {group.fields.length}</small></summary>
+      <summary>{$ui(PROFILE_KIND_LABELS[group.kind])} <small>{group.filled} / {group.fields.length}</small></summary>
       <div class="fields">
         {#each group.fields as field (field.id)}
           {@const value = field.value}
@@ -114,23 +115,23 @@ function step(field: ProfileComponent, delta: number) {
                 {#if initial && !valuesEqual(initial, value)}
                   <button
                     type="button"
-                    aria-label="Restore {field.name}"
-                    title="Restore original value"
+                    aria-label={$ui("Restore {0}", field.name)}
+                    title={$ui("Restore original value")}
                     onclick={() => change(field.id, initial)}><RotateCcw size={13} /></button>
                 {:else if !initial && onremove}
-                  <button type="button" aria-label="Remove {field.name}" onclick={() => onremove?.(field.id)}
+                  <button type="button" aria-label={$ui("Remove {0}", field.name)} onclick={() => onremove?.(field.id)}
                     ><Trash2 size={13} /></button>
                 {/if}
               {/if}
             </div>
             {#if field.kind === "derived" && inputs(field)}
-              <small class="inputs">{field.override === undefined ? "Uses " : ""}{inputs(field)}</small>
+              <small class="inputs">{field.override === undefined ? $ui("Uses {0}", inputs(field)) : inputs(field)}</small>
             {/if}
             {#if field.kind === "derived" || readonly}
-              <output aria-label={field.name}>{formatProfileValue(field, evaluated.get(field.id)) || "Unset"}</output>
+              <output aria-label={field.name}>{formatProfileValue(field, evaluated.get(field.id)) || $ui("Unset")}</output>
             {:else if value.type === "number"}
               <div class="step">
-                <button type="button" aria-label="Decrease {field.name}" onclick={() => step(field, -1)}
+                <button type="button" aria-label={$ui("Decrease {0}", field.name)} onclick={() => step(field, -1)}
                   ><Minus size={14} /></button>
                 <input
                   type="number"
@@ -138,10 +139,10 @@ function step(field: ProfileComponent, delta: number) {
                   min={field.min}
                   max={field.max}
                   aria-label={field.name}
-                  placeholder="Unset"
+                  placeholder={$ui("Unset")}
                   value={value.value ?? ""}
                   oninput={(e) => change(field.id, { type: "number", value: readNumber(e.currentTarget) })} />
-                <button type="button" aria-label="Increase {field.name}" onclick={() => step(field, 1)}
+                <button type="button" aria-label={$ui("Increase {0}", field.name)} onclick={() => step(field, 1)}
                   ><Plus size={14} /></button>
               </div>
             {:else if value.type === "resource"}
@@ -150,8 +151,8 @@ function step(field: ProfileComponent, delta: number) {
                   <input
                     type="number"
                     step="any"
-                    aria-label="{field.name} {part}"
-                    placeholder={part === "current" ? "Current" : "Max"}
+                    aria-label={part === "current" ? $ui("{0} current", field.name) : $ui("{0} max", field.name)}
+                    placeholder={part === "current" ? $ui("Current") : $ui("Max")}
                     value={(part === "current" ? value.current : value.max) ?? ""}
                     oninput={(e) => change(field.id, { ...value, [part]: readNumber(e.currentTarget) })} />
                   {#if part === "current"}<span>/</span>{/if}
@@ -166,14 +167,14 @@ function step(field: ProfileComponent, delta: number) {
                     type: "boolean",
                     value: e.currentTarget.value === "" ? null : e.currentTarget.value === "true",
                   })}>
-                <option value="">Unset</option><option value="true">Yes</option><option value="false">No</option>
+                <option value="">{$ui("Unset")}</option><option value="true">{$ui("Yes")}</option><option value="false">{$ui("No")}</option>
               </select>
             {:else if value.type === "rank" || value.type === "enum"}
               <select
                 aria-label={field.name}
                 value={value.value ?? ""}
                 onchange={(e) => change(field.id, { type: value.type, value: e.currentTarget.value || null })}>
-                <option value="">Unset</option>
+                <option value="">{$ui("Unset")}</option>
                 {#each field.scale ?? [] as option}<option value={option}>{option}</option>{/each}
               </select>
             {:else}

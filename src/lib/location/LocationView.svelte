@@ -1,5 +1,9 @@
 <script lang="ts">
 import { tick, untrack } from "svelte";
+import { ui } from "$lib/i18n/ui";
+import { messages } from "$lib/i18n";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { manifestText, schemaLabels } from "$lib/i18n/manifest-copy";
 import type { LocationStore } from "$lib/location/location-store.svelte";
 import { PROJECTION_SANDBOXES, type ProjectionSandboxKey } from "$lib/location/projection-sandboxes";
 import {
@@ -173,6 +177,7 @@ interface Props {
   } | null;
   moduleSchemaBusy: boolean;
   moduleSchemaMessage: string;
+  moduleSchemaMessageIsError?: boolean;
   moduleSchemaRevision: number;
   moduleSchemaContentRevision: string;
   moduleSchemaConflict: boolean;
@@ -264,6 +269,7 @@ interface Props {
     backlinkRelationships: () => Relationship[];
     relationshipSourceName: (relationship: Relationship) => string;
     definitionForRelationship: (relationship: Relationship) => FieldDefinition | null;
+    fieldLabel: (definition: FieldDefinition) => string;
     relationshipOtherId: (definition: FieldDefinition, relationship: Relationship) => string;
     relationshipTargetName: (relationship: Relationship, definition?: FieldDefinition) => string;
     relationshipMetadataSummary: (relationship: Relationship, definition: FieldDefinition | null) => string;
@@ -416,6 +422,7 @@ let {
   moduleSchemaPackage,
   moduleSchemaBusy,
   moduleSchemaMessage,
+  moduleSchemaMessageIsError = false,
   moduleSchemaRevision,
   moduleSchemaContentRevision,
   moduleSchemaConflict,
@@ -589,69 +596,69 @@ function collectionRowSubtitle(entity: Entity) {
 
 function workspaceHeadingKicker() {
   return loc.section === "lore"
-    ? "WORLD BIBLE"
+    ? $messages.workspace.worldBible
     : loc.section === "timeline"
-      ? "CHRONOLOGY"
+      ? $ui("CHRONOLOGY")
       : loc.section === "maps"
-        ? "MAP ATLAS"
+        ? $ui("MAP ATLAS")
         : loc.section === "houses"
-          ? "HOUSES"
+          ? $ui("HOUSES")
           : loc.section === "language"
-            ? "LANGUAGE WORKSHOP"
-            : "DRAFTING DESK";
+            ? $ui("LANGUAGE WORKSHOP")
+            : $ui("DRAFTING DESK");
 }
 
 function workspaceHeadingDescription() {
-  if (loc.section === "lore") return "A living reference for every person, place, and power.";
-  if (loc.section === "maps") return "Keep every map beside its notes, links, and provider source.";
-  if (loc.section === "houses") return "Manage Houses and explore kinship in the family tree.";
-  if (loc.section === "language") return "Words, sounds, writing, and grammar for every language of your world.";
+  if (loc.section === "lore") return $messages.workspace.loreDescription;
+  if (loc.section === "maps") return $ui("Keep every map beside its notes, links, and provider source.");
+  if (loc.section === "houses") return $ui("Manage Houses and explore kinship in the family tree.");
+  if (loc.section === "language") return $ui("Words, sounds, writing, and grammar for every language of your world.");
   const tab = workspace.activeCollectionTab();
   if (loc.section === "timeline") {
-    if (tab?.id === "calendars") return "Optional ways to name years, months, weeks, and seasons.";
-    if (tab?.id === "events" || !tab) return "Events, eras, and the threads that connect them.";
-    return `${tab.label} in the chronology of your world.`;
+    if (tab?.id === "calendars") return $ui("Optional ways to name years, months, weeks, and seasons.");
+    if (tab?.id === "events" || !tab) return $ui("Events, eras, and the threads that connect them.");
+    return $ui("{0} in the chronology of your world.", tab.label);
   }
-  if (tab?.id === "manuscripts") return "Draft stories, essays, and other long-form work.";
-  if (tab?.id === "reference") return "Build the pages, notes, and references behind the story.";
+  if (tab?.id === "manuscripts") return $ui("Draft stories, essays, and other long-form work.");
+  if (tab?.id === "reference") return $ui("Build the pages, notes, and references behind the story.");
   return tab
-    ? `Draft and keep ${tab.label.toLowerCase()} beside the world they draw from.`
-    : "Manuscripts and reference pages beside the world they draw from.";
+    ? $ui("Draft and keep {0} beside the world they draw from.", tab.label.toLowerCase())
+    : $ui("Manuscripts and reference pages beside the world they draw from.");
 }
 
 function collectionLabel() {
-  if (loc.section === "lore") return "entries";
-  if (loc.section === "language") return "languages";
-  if (loc.section === "maps") return "maps";
-  if (loc.section === "houses") return "houses";
+  if (loc.section === "lore") return $messages.workspace.entries;
+  if (loc.section === "language") return $ui("languages");
+  if (loc.section === "maps") return $ui("maps");
+  if (loc.section === "houses") return $ui("houses");
   const tab = workspace.activeCollectionTab();
-  if (!tab) return "entries";
-  if (tab.id === "reference") return "reference pages";
+  if (!tab) return $ui("entries");
+  if (tab.id === "reference") return $ui("reference pages");
   return tab.label.toLowerCase();
 }
 
 function collectionKicker() {
-  if (loc.section === "lore") return "LORE LIBRARY";
-  if (loc.section === "maps") return "MAPS";
-  if (loc.section === "houses") return "HOUSES";
-  if (loc.section === "language") return "LANGUAGES";
+  if (loc.section === "lore") return $messages.workspace.loreCollection;
+  if (loc.section === "maps") return $ui("MAPS");
+  if (loc.section === "houses") return $ui("HOUSES");
+  if (loc.section === "language") return $ui("LANGUAGES");
   const tab = workspace.activeCollectionTab();
-  if (loc.section === "timeline" && (tab?.id === "events" || !tab)) return "TIMELINE";
-  if (!tab) return "ENTRIES";
-  if (tab.id === "reference") return "REFERENCE PAGES";
+  if (loc.section === "timeline" && (tab?.id === "events" || !tab)) return $ui("TIMELINE");
+  if (!tab) return $ui("ENTRIES");
+  if (tab.id === "reference") return $ui("REFERENCE PAGES");
   return tab.label.toUpperCase();
 }
 
 function emptyEditorKicker() {
-  if (loc.section === "lore") return "LORE ENTRY";
-  if (loc.section === "maps") return "MAP";
-  if (loc.section === "houses") return "HOUSE";
+  if (loc.section === "lore") return $messages.workspace.loreEntry;
+  if (loc.section === "maps") return $ui("MAP");
+  if (loc.section === "houses") return $ui("HOUSE");
   const tab = workspace.activeCollectionTab();
-  if (!tab) return "ENTRY";
-  if (tab.id === "events") return "TIMELINE EVENT";
-  if (tab.id === "calendars") return "CALENDAR";
-  if (tab.id === "manuscripts") return "MANUSCRIPT";
-  if (tab.id === "reference") return "REFERENCE PAGE";
+  if (!tab) return $ui("ENTRY");
+  if (tab.id === "events") return $ui("TIMELINE EVENT");
+  if (tab.id === "calendars") return $ui("CALENDAR");
+  if (tab.id === "manuscripts") return $ui("MANUSCRIPT");
+  if (tab.id === "reference") return $ui("REFERENCE PAGE");
   return tab.label.toUpperCase();
 }
 
@@ -743,13 +750,13 @@ function observePanel(panel: HTMLElement) {
   class:fill-surface={Boolean(loc.sandboxView) || languagePaneShown || writingWebviewShown || loc.mapSurfaceOpen}>
   {#snippet workspaceViewSwitcher()}
     <WorkspaceViewNav
-      label={`${loc.section} views`}
+      label={$messages.workspace.views}
       views={workspace.workspaceViewNavItems()}
       activeView={loc.currentWorkspaceLocationView()}
       onSelect={(view) => void loc.openWorkspaceView(view)} />
   {/snippet}
   {#if closingWebview}
-    <div role="status">Closing plugin view…</div>
+    <div role="status">{$ui("Closing plugin view…")}</div>
   {:else if loc.showSettings && loc.settingsSurface === "application"}
     <SettingsView
       bind:section={loc.settingsSection}
@@ -837,6 +844,7 @@ function observePanel(panel: HTMLElement) {
           contentRevision={moduleSchemaContentRevision}
           busy={moduleSchemaBusy}
           message={moduleSchemaMessage}
+          messageIsError={moduleSchemaMessageIsError}
           conflict={moduleSchemaConflict}
           entityCountForType={schema.schemaEntityCountForType}
           onReassignEntities={schema.reassignSchemaEntities}
@@ -890,9 +898,9 @@ function observePanel(panel: HTMLElement) {
   {:else if !ready}
     <section class="welcome">
       <div class="welcome-copy">
-        <span class="overline">A private place for impossible worlds</span>
-        <h1>Build the world<br /><em>behind the story.</em></h1>
-        <p>Shape characters, places, factions, and history in one calm, local-first studio.</p>
+        <span class="overline">{$messages.welcome.overline}</span>
+        <h1>{$messages.welcome.heading}<br /><em>{$messages.welcome.emphasis}</em></h1>
+        <p>{$messages.welcome.description}</p>
       </div>
       <div class="welcome-map" aria-hidden="true">
         <span class="map-marker marker-atlas"><MapIcon size={21} strokeWidth={1.65} /></span>
@@ -901,17 +909,17 @@ function observePanel(panel: HTMLElement) {
         <span class="map-marker marker-tree"><TreePine size={21} strokeWidth={1.65} /></span>
       </div>
       <div class="art-card">
-        <span>ELDERMERE</span><strong>The sea remembers<br />what kingdoms forget.</strong><small>Fragments · 12</small>
+        <span>{$ui("ELDERMERE")}</span><strong>{$messages.welcome.artLine1}<br />{$messages.welcome.artLine2}</strong><small>{$messages.welcome.fragments}</small>
       </div>
     </section>
   {:else if loc.projectHomeOpen}
     <ProjectHome
-      projectName={projectInfo?.name ?? "Your world"}
+      projectName={projectInfo?.name ?? $messages.workspace.project}
       activeEntityCount={entities.filter((entity) => !entity.deleted).length}
       snapshotChangeCount={gitStatus?.canonical_changes.length ?? 0}
       workspaces={workspace.enabledWorkspaceSections().map((target) => ({
         section: target,
-        title: workspaceSectionLabel(target),
+        title: workspaceSectionLabel(target, $messages.sections),
         description: workspaceDescription(target),
         count: workspace.workspaceEntityCount(target),
       }))}
@@ -939,7 +947,8 @@ function observePanel(panel: HTMLElement) {
       bind:element={loc.specializedSurfaceElement}
       onScroll={loc.rememberSpecializedSurfaceScroll}>
       <div class="host-view-shell">
-        <button class="quiet-button host-view-back" onclick={() => void loc.closePluginView()}>Back to workspace</button
+        <button class="quiet-button host-view-back" onclick={() => void loc.closePluginView()}
+          >{$ui("Back to workspace")}</button
         ><HostView plugin={loc.hostView.plugin} view={loc.hostView.view} />
       </div>
     </SpecializedSurface>
@@ -1075,10 +1084,10 @@ function observePanel(panel: HTMLElement) {
       restoreScrollTop={loc.currentSpecializedSurfaceScrollTop()}
       bind:element={loc.specializedSurfaceElement}
       onScroll={loc.rememberSpecializedSurfaceScroll}>
-      <section class="projection-sandbox-shell" aria-label={projection.title}>
+      <section class="projection-sandbox-shell" aria-label={$ui(projection.title)}>
         <WorkspaceTopbar
-          title={projection.title}
-          subtitle={projection.subtitle}
+          title={$ui(projection.title)}
+          subtitle={$ui(projection.subtitle)}
           icon={PROJECTION_ICONS[loc.projectionSandboxKey()!]}
           nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
           onBack={() => void loc.closeProjectionView()} />
@@ -1089,7 +1098,7 @@ function observePanel(panel: HTMLElement) {
               instanceId={shownWebviewInstance}
               holdMount={shellNavigationBusy}
               visible={webviewVisible}
-              title={projection.title}
+              title={$ui(projection.title)}
               prepareMount={webviews.prepareUnpooledMount} />
           {/key}
         {/key}
@@ -1109,7 +1118,7 @@ function observePanel(panel: HTMLElement) {
             holdMount={shellNavigationBusy}
             visible={webviewVisible}
             viewId={loc.sandboxView.view?.id}
-            title={loc.sandboxView.plugin.name}
+            title={$manifestText(loc.sandboxView.plugin.id, "module", loc.sandboxView.plugin.id, loc.sandboxView.plugin.name)}
             prepareMount={webviews.prepareUnpooledMount} />
         {/key}
       {/key}
@@ -1120,17 +1129,17 @@ function observePanel(panel: HTMLElement) {
     {/if}
     <section class="empty-workspace-state">
       <div class="disabled-icon">◌</div>
-      <span class="overline">WORKSPACE READY</span>
-      <h1>Choose a workspace to begin.</h1>
-      <p>No workspace modules are enabled in this project. Enable one from Project → Extensions to start working.</p>
+      <span class="overline">{$ui("WORKSPACE READY")}</span>
+      <h1>{$ui("Choose a workspace to begin.")}</h1>
+      <p>{$ui("No workspace modules are enabled in this project. Enable one from Project → Extensions to start working.")}</p>
       <button class="primary-button" onclick={() => void navigation.openProjectCenterTab("extensions")}
-        >Open Extensions</button>
+        >{$messages.workspace.openExtensions}</button>
     </section>
   {:else}
     {#if projectDiagnostics.length && !writingWebviewShown}<div class="project-diagnostics" role="alert">
-        <span>{projectDiagnostics[0]}</span><button
+        <span>{$nativeErrorText(projectDiagnostics[0])}</span><button
           class="quiet-button"
-          onclick={() => void administration.importPortableCheckpoint()}>Review portable files</button>
+          onclick={() => void administration.importPortableCheckpoint()}>{$ui("Review portable files")}</button>
       </div>{/if}
     {#snippet workspaceHeaderActions()}
       {#if loc.section === "maps"}<div class="map-provider-create">
@@ -1140,17 +1149,17 @@ function observePanel(panel: HTMLElement) {
             aria-haspopup="menu"
             aria-expanded={loc.mapProviderMenuOpen === "header"}
             onclick={() => (loc.mapProviderMenuOpen = loc.mapProviderMenuOpen === "header" ? null : "header")}
-            >Create map</button>
+            >{$ui("Create map")}</button>
           {#if loc.mapProviderMenuOpen === "header"}<div class="map-provider-menu" role="menu">
               {@render mapCreationOptions()}
             </div>{/if}
         </div>
       {:else if loc.section === "writing" && loc.writingView === "manuscripts"}
-        <div class="heading-create-group" role="group" aria-label="Create">
+        <div class="heading-create-group" role="group" aria-label={$ui("Create")}>
           <button
             class="primary-button"
             type="button"
-            aria-label={`${ENTITY_ACTIONS.new} ${workspace.createLabel()}`}
+            aria-label={$messages.workspace.newNamed(workspace.createLabel())}
             onclick={navigation.openContextualCreate}
             ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
               ><Plus size={14} strokeWidth={1.8} /></span>
@@ -1165,7 +1174,7 @@ function observePanel(panel: HTMLElement) {
           {/if}
         </div>
       {:else if loc.section === "houses"}
-        <div class="heading-create-group" role="group" aria-label="Create">
+        <div class="heading-create-group" role="group" aria-label={$ui("Create")}>
           <button
             class="primary-button"
             type="button"
@@ -1177,43 +1186,45 @@ function observePanel(panel: HTMLElement) {
           class="primary-button"
           type="button"
           data-guide="workspace-new"
-          aria-label={`${ENTITY_ACTIONS.new} ${workspace.createLabel()}`}
+          aria-label={$messages.workspace.newNamed(workspace.createLabel())}
           onclick={navigation.openContextualCreate}
           ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
             ><Plus size={14} strokeWidth={1.8} /></span>
           {ENTITY_ACTIONS.new}
           {workspace.createLabel()}</button>
         {#if loc.section === "lore" || loc.section === "timeline"}
-          <button type="button" class="quiet-button" onclick={navigation.toggleCreateForm}>All templates</button>
+          <button type="button" class="quiet-button" onclick={navigation.toggleCreateForm}>{$ui("All templates")}</button>
         {/if}
       {/if}
     {/snippet}
     {#if !loc.mapSurfaceOpen}
       {#snippet workbenchPaneToggles()}
-        {@const listLabel = loc.section === "writing" && loc.writingView === "manuscripts" ? "Manuscripts" : "Entries"}
-        <div class="workbench-pane-toggles" role="group" aria-label="Workbench panes">
+        {@const listLabel = loc.section === "writing" && loc.writingView === "manuscripts" ? $ui("Manuscripts") : $ui("Entries")}
+        <div class="workbench-pane-toggles" role="group" aria-label={$messages.workspace.panes}>
           <button
             type="button"
             aria-label={listLabel}
             aria-pressed={loc.layout.collection}
             disabled={loc.layout.collection && loc.layout.covered && !loc.openPanel}
-            title={`${loc.layout.collection ? "Hide" : "Show"} ${listLabel.toLowerCase()}`}
+            title={loc.layout.collection
+              ? $ui("Hide {0}", listLabel.toLowerCase())
+              : $ui("Show {0}", listLabel.toLowerCase())}
             onclick={(event) => void showPanel("collection", event.currentTarget)}>
             <PanelLeft size={15} strokeWidth={1.8} aria-hidden="true" /></button>
           {#if workspace.workbenchSupportsInspector()}
             <button
               type="button"
-              aria-label="Details"
+              aria-label={$messages.inspector.title}
               aria-pressed={loc.layout.inspector}
               disabled={!loc.selected && !loc.layout.inspector}
-              title={loc.layout.inspector ? "Hide details" : "Show details"}
+              title={loc.layout.inspector ? $ui("Hide details") : $ui("Show details")}
               onclick={(event) => void showPanel("inspector", event.currentTarget)}>
               <PanelRight size={15} strokeWidth={1.8} aria-hidden="true" /></button>
           {/if}
           <button
             type="button"
-            aria-label="Layout"
-            title="Layout"
+            aria-label={$ui("Layout")}
+            title={$ui("Layout")}
             bind:this={layoutButton}
             aria-expanded={loc.layoutMenuOpen}
             onclick={() => {
@@ -1223,13 +1234,13 @@ function observePanel(panel: HTMLElement) {
           {#if loc.layoutMenuOpen}
             <div class="layout-choices" data-shell-popover="workspace-layout" {@attach dismissLayoutOutside}>
               {#if loc.layoutMode || loc.openPanel || !loc.workbenchPaneVisibility.content}
-                <button type="button" onclick={() => chooseLayout(null)}>Restore layout</button>
+                <button type="button" onclick={() => chooseLayout(null)}>{$ui("Restore layout")}</button>
               {/if}
               {#if loc.layoutMode !== "focus" && loc.selected}
-                <button type="button" onclick={() => chooseLayout("focus")}>Focus document</button>
+                <button type="button" onclick={() => chooseLayout("focus")}>{$ui("Focus document")}</button>
               {/if}
               {#if loc.layoutMode !== "browse"}
-                <button type="button" onclick={() => chooseLayout("browse")}>Browse list only</button>
+                <button type="button" onclick={() => chooseLayout("browse")}>{$ui("Browse list only")}</button>
               {/if}
             </div>
           {/if}
@@ -1248,10 +1259,10 @@ function observePanel(panel: HTMLElement) {
             ? () => (loc.timelineGuideHint += 1)
             : undefined}
         guideLabel={loc.section === "lore"
-          ? "Show lore guide"
+          ? $messages.workspace.guide
           : loc.section === "timeline"
-            ? "Show timeline guide"
-            : "Show guide"} />
+            ? $ui("Show timeline guide")
+            : $ui("Show guide")} />
     {/if}
     <section
       class:map-surface-expanded={loc.mapSurfaceOpen}
@@ -1263,7 +1274,7 @@ function observePanel(panel: HTMLElement) {
       {#snippet collectionControls()}
         <div class="collection-search">
           <span><Search size={16} strokeWidth={1.8} aria-hidden="true" /></span><input
-            aria-label={`Search ${collectionLabel()}`}
+            aria-label={$messages.workspace.search(collectionLabel())}
             type="search"
             value={loc.collectionQuery.textSearch}
             oninput={(event) => loc.setCollectionSearch(event.currentTarget.value)}
@@ -1271,14 +1282,14 @@ function observePanel(panel: HTMLElement) {
             onblur={() => (searchFocused = false)}
             onkeydown={handleCollectionKey}
             aria-describedby={searching ? `${panelId}-match` : undefined}
-            placeholder={`Search ${collectionLabel()}`} /><button
+            placeholder={$messages.workspace.search(collectionLabel())} /><button
             class="filter-toggle"
             class:active={loc.filterOpen || loc.collectionQuery.excludedTypes.length > 0}
-            aria-label="Filters"
+            aria-label={$messages.workspace.filters}
             onclick={() => (loc.filterOpen = !loc.filterOpen)}>⫶</button>
-          {#if loc.filterOpen}<div class="filter-popover" role="dialog" aria-label="Collection filters">
+          {#if loc.filterOpen}<div class="filter-popover" role="dialog" aria-label={$messages.workspace.collectionFilters}>
               <fieldset class="filter-section">
-                <legend>Sort by</legend>
+                <legend>{$messages.workspace.sortBy}</legend>
                 <div class="filter-row">
                   <label
                     ><input
@@ -1287,7 +1298,7 @@ function observePanel(panel: HTMLElement) {
                       name={`${panelId}-sortField`}
                       value="name"
                       checked={loc.collectionQuery.sortField === "name"}
-                      onchange={() => (loc.collectionQuery.sortField = "name")} /> Name</label
+                      onchange={() => (loc.collectionQuery.sortField = "name")} /> {$messages.workspace.name}</label
                   ><label
                     ><input
                       class="choice-input"
@@ -1295,7 +1306,7 @@ function observePanel(panel: HTMLElement) {
                       name={`${panelId}-sortField`}
                       value="created_at"
                       checked={loc.collectionQuery.sortField === "created_at"}
-                      onchange={() => (loc.collectionQuery.sortField = "created_at")} /> Created</label
+                      onchange={() => (loc.collectionQuery.sortField = "created_at")} /> {$messages.workspace.created}</label
                   ><label
                     ><input
                       class="choice-input"
@@ -1303,17 +1314,19 @@ function observePanel(panel: HTMLElement) {
                       name={`${panelId}-sortField`}
                       value="updated_at"
                       checked={loc.collectionQuery.sortField === "updated_at"}
-                      onchange={() => (loc.collectionQuery.sortField = "updated_at")} /> Updated</label
+                      onchange={() => (loc.collectionQuery.sortField = "updated_at")} /> {$messages.workspace.updated}</label
                   ><button
                     class="sort-dir-toggle"
-                    aria-label={loc.collectionQuery.sortDir === "asc" ? "Ascending" : "Descending"}
+                    aria-label={loc.collectionQuery.sortDir === "asc"
+                      ? $messages.workspace.ascending
+                      : $messages.workspace.descending}
                     onclick={() =>
                       (loc.collectionQuery.sortDir = loc.collectionQuery.sortDir === "asc" ? "desc" : "asc")}
                     >{loc.collectionQuery.sortDir === "asc" ? "↑" : "↓"}</button>
                 </div>
               </fieldset>
               <fieldset class="filter-section">
-                <legend>Per page</legend>
+                <legend>{$messages.workspace.perPage}</legend>
                 <div class="filter-row">
                   {#each [25, 50, 100] as size}<label
                       ><input
@@ -1331,7 +1344,7 @@ function observePanel(panel: HTMLElement) {
                 </div>
               </fieldset>
               <fieldset class="filter-section">
-                <legend>Entity types</legend>
+                <legend>{$messages.workspace.entityTypes}</legend>
                 <div class="filter-type-list">
                   {#each workspace.sectionEntityTypes() as type}<label
                       ><input
@@ -1346,33 +1359,38 @@ function observePanel(panel: HTMLElement) {
             </div>{/if}
         </div>
         <div id={`${panelId}-match`} class="search-announcement" role="status">
-          {#if activeMatch}{activeMatch.name}, {workspace.entityTypeLabel(activeMatch.entity_type)}.
-            {loc.searchIndex + 1} of {loc.collectionPage.items.length} on this page. Enter to open.
-          {:else if searching && !loc.collectionLoading && !loc.collectionPage.total}No matches.{/if}
+          {#if activeMatch}{$ui(
+              "{0}, {1}. {2} of {3} on this page. Enter to open.",
+              activeMatch.name,
+              workspace.entityTypeLabel(activeMatch.entity_type),
+              loc.searchIndex + 1,
+              loc.collectionPage.items.length,
+            )}
+          {:else if searching && !loc.collectionLoading && !loc.collectionPage.total}{$ui("No matches.")}{/if}
         </div>
       {/snippet}
       {#snippet collectionItems()}
         {#if !noMatches && (selectedTypeHidden || outsideResults || (!loc.collectionLoading && workspace.collectionIsEmpty() && loc.collectionQuery.excludedTypes.length))}
           <div class="filter-notice">
-            {#if selectedTypeHidden}The selected type is filtered out.
-            {:else if outsideResults}The open entry is outside these results.
-            {:else}No entries match these filters.{/if}
-            <button type="button" onclick={() => loc.clearCollectionFilters()}>Clear filters</button>
+            {#if selectedTypeHidden}{$ui("The selected type is filtered out.")}
+            {:else if outsideResults}{$ui("The open entry is outside these results.")}
+            {:else}{$ui("No entries match these filters.")}{/if}
+            <button type="button" onclick={() => loc.clearCollectionFilters()}>{$ui("Clear filters")}</button>
           </div>
         {/if}
-        {#if loc.collectionError}<p class="collection-error" role="alert">{loc.collectionError}</p>{/if}
+        {#if loc.collectionError}<p class="collection-error" role="alert">{$nativeErrorText(loc.collectionError)}</p>{/if}
         {#if loc.collectionLoading && loc.collectionPage.items.length === 0 && !workspace.manuscriptStructureMode()}<div
             class="collection-loading"
             role="status">
-            Loading {collectionLabel()}…
+            {$messages.workspace.loading(collectionLabel())}
           </div>{:else if workspace.manuscriptStructureMode() && loc.manuscriptOutlineLoading && loc.manuscriptOutline.length === 0}<div
             class="collection-loading"
             role="status">
-            Loading {collectionLabel()}…
+            {$messages.workspace.loading(collectionLabel())}
           </div>{:else if noMatches}
           <EntityEmptyState
-            title={`No ${collectionLabel()} match that search.`}
-            message="Try a different name or clear the search.">
+            title={$messages.workspace.noMatches(collectionLabel())}
+            message={$ui("Try a different name or clear the search.")}>
             {#snippet actions()}
               <button
                 type="button"
@@ -1380,12 +1398,15 @@ function observePanel(panel: HTMLElement) {
                 onclick={() => {
                   loc.setCollectionSearch("");
                   loc.collectionPaneElement?.querySelector("input")?.focus();
-                }}>Clear search</button>
+                }}>{$ui("Clear search")}</button>
             {/snippet}
           </EntityEmptyState>
         {:else if !loc.collectionError && workspace.collectionIsEmpty() && !loc.collectionQuery.excludedTypes.length}
           {#if loc.section === "maps"}
-            <EntityEmptyState title="No maps yet." message="Create a map through an installed map integration." maps>
+            <EntityEmptyState
+              title={$ui("No maps yet.")}
+              message={$ui("Create a map through an installed map integration.")}
+              maps>
               {#snippet actions()}
                 <div class="empty-create-actions">
                   <button
@@ -1395,7 +1416,7 @@ function observePanel(panel: HTMLElement) {
                     aria-expanded={loc.mapProviderMenuOpen === "empty"}
                     onclick={() => (loc.mapProviderMenuOpen = loc.mapProviderMenuOpen === "empty" ? null : "empty")}
                     ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
-                      ><Plus size={16} strokeWidth={1.8} aria-hidden="true" /></span> Create map</button>
+                      ><Plus size={16} strokeWidth={1.8} aria-hidden="true" /></span> {$ui("Create map")}</button>
                   {#if loc.mapProviderMenuOpen === "empty"}<div
                       class="map-provider-menu empty-map-provider-menu"
                       role="menu">
@@ -1406,12 +1427,12 @@ function observePanel(panel: HTMLElement) {
             </EntityEmptyState>
           {:else}
             <EntityEmptyState
-              title={`No ${collectionLabel()} yet.`}
-              message={`Create your first ${workspace.createLabel()} to begin building this collection.`}
+              title={$messages.workspace.empty(collectionLabel())}
+              message={$messages.workspace.startCollection(workspace.createLabel())}
               actions={firstEntry ? workspaceHeaderActions : undefined} />
           {/if}{:else if workspace.manuscriptStructureMode()}
           {#if loc.manuscriptOutlineTruncated}<p class="collection-loading" role="status">
-              Outline includes the first {MANUSCRIPT_OUTLINE_CAP} manuscripts.
+              {$ui("Outline includes the first {0} manuscripts.", MANUSCRIPT_OUTLINE_CAP)}
             </p>{/if}
           {#snippet manuscriptCollectionRow(node: OutlineNode, depth: number, hasParent: boolean)}
             {@const entity = entityFromOutlineNode(node)}
@@ -1425,7 +1446,7 @@ function observePanel(panel: HTMLElement) {
                   type="button"
                   class="outline-toggle"
                   aria-expanded={expanded}
-                  aria-label={expanded ? `Collapse ${entity.name}` : `Expand ${entity.name}`}
+                  aria-label={expanded ? $ui("Collapse {0}", entity.name) : $ui("Expand {0}", entity.name)}
                   onclick={() => loc.toggleManuscriptOutlineNode(node.id)}
                   >{#if expanded}<ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" />{:else}<ChevronRight
                       size={16}
@@ -1572,16 +1593,16 @@ function observePanel(panel: HTMLElement) {
         {@const loading = outline ? loc.manuscriptOutlineLoading : loc.collectionLoading}
         {@const range = collectionPageRange(page, loc.collectionQuery.pageSize)}
         {#if range}
-          <nav class="collection-pagination" aria-label="Collection pages">
+          <nav class="collection-pagination" aria-label={$messages.workspace.collectionPages}>
             <button
               type="button"
               disabled={loc.collectionQuery.page === 0 || loading}
-              onclick={() => (loc.collectionQuery.page = Math.max(0, loc.collectionQuery.page - 1))}>Previous</button>
+              onclick={() => (loc.collectionQuery.page = Math.max(0, loc.collectionQuery.page - 1))}>{$messages.workspace.previous}</button>
             <span>{range}</span>
             <button
               type="button"
               disabled={!(outline?.hasMore ?? loc.collectionPage.has_more) || loading}
-              onclick={() => (loc.collectionQuery.page += 1)}>Next</button>
+              onclick={() => (loc.collectionQuery.page += 1)}>{$messages.workspace.next}</button>
           </nav>
         {/if}
       {/snippet}
@@ -1589,10 +1610,11 @@ function observePanel(panel: HTMLElement) {
         kicker={collectionKicker()}
         count={collectionHeadingCount()}
         label={collectionLabel()}
+        singularLabel={loc.section === "lore" ? $ui("entry") : workspace.createLabel()}
         viewMode={loc.collectionQuery.viewMode}
         groupedAriaLabel={loc.section === "writing" && loc.writingView === "manuscripts"
-          ? "Grouped by structure"
-          : "Grouped by type"}
+          ? $messages.workspace.groupedByStructure
+          : $messages.workspace.groupedByType}
         allowOverflow={workspace.collectionIsEmpty()}
         controls={collectionControls}
         children={collectionItems}
@@ -1603,7 +1625,7 @@ function observePanel(panel: HTMLElement) {
         onViewModeChange={(mode) => (loc.collectionQuery.viewMode = mode)}
         onScroll={loc.rememberCollectionScroll} />
       {#if !loc.mapSurfaceOpen && loc.layout.collection && loc.layout.resizable}<PaneResizeHandle
-          label="Resize collection pane"
+          label={$messages.workspace.resizeCollection}
           value={loc.activePaneDimensions().collectionWidth}
           min={collectionPaneMin}
           max={collectionPaneMax}
@@ -1620,7 +1642,7 @@ function observePanel(panel: HTMLElement) {
                 holdMount={shellNavigationBusy}
                 visible={webviewVisible}
                 viewId="language-workspace"
-                title="Language"
+                title={$ui("Language")}
                 entityId={loc.selected?.id}
                 moduleState={webviews.languageMountState(shownWebviewInstance)}
                 pooled
@@ -1635,22 +1657,22 @@ function observePanel(panel: HTMLElement) {
           {#if !loc.writingFullscreen && (error || projectDiagnostics.length > 0)}
             <div class="writing-notices">
               {#if projectDiagnostics.length > 0}<div class="project-diagnostics" role="alert">
-                  <span>{projectDiagnostics[0]}</span>
+                  <span>{$nativeErrorText(projectDiagnostics[0])}</span>
                   {#if loc.canRecoverWritingDraft}
                     <button class="quiet-button" onclick={loc.savePendingWritingCopy}
-                      >Save draft as recovery copy</button>
+                      >{$ui("Save draft as recovery copy")}</button>
                   {/if}
                   <button class="quiet-button" onclick={() => void administration.importPortableCheckpoint()}
-                    >Review portable files</button>
+                    >{$ui("Review portable files")}</button>
                 </div>{/if}
               {#if error}<div class="writing-notice" role="alert" aria-live="assertive">
-                  <span>{error}</span><button aria-label="Dismiss" onclick={() => (error = "")}
+                  <span>{$nativeErrorText(error)}</span><button aria-label={$ui("Dismiss")} onclick={() => (error = "")}
                     ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
                 </div>{/if}
             </div>
           {/if}
           {#if loc.writingLoadStatus === "retry"}
-            <div class="writing-notice" role="status">Reconnecting to the Writing editor…</div>
+            <div class="writing-notice" role="status">{$ui("Reconnecting to the Writing editor…")}</div>
           {/if}
           {#key shownWebviewInstance}
             <div class="writing-mount" {@attach loc.trackWritingMount}>
@@ -1660,7 +1682,7 @@ function observePanel(panel: HTMLElement) {
                 holdMount={shellNavigationBusy}
                 visible={webviewVisible}
                 viewId="writing-workspace"
-                title="Writing"
+                title={$ui("Writing")}
                 pooled
                 prepareMount={webviews.beginPooledWritingMount}
                 onmounted={webviews.writingMounted} />
@@ -1680,7 +1702,7 @@ function observePanel(panel: HTMLElement) {
                   {#if loc.mapReconcileNotice}<span class="map-reconcile-notice">{loc.mapReconcileNotice}</span>{/if}
                   {#if loc.mapPickNotice}
                     <span role="status">{loc.mapPickNotice}</span>
-                    <button type="button" class="quiet-button" onclick={() => loc.cancelMapPick()}>Cancel · Esc</button>
+                    <button type="button" class="quiet-button" onclick={() => loc.cancelMapPick()}>{$ui("Cancel · Esc")}</button>
                   {/if}
                 </div>
               {/if}
@@ -1689,8 +1711,8 @@ function observePanel(panel: HTMLElement) {
               {#if mapState?.status === "conflict" && mapDetail.path}
                 <div class="map-conflict-banner" role="alert">
                   <div class="map-conflict-copy">
-                    <strong>This map changed on disk while you were editing</strong>
-                    <p>Your draft was not saved over it. A recovery copy was exported so nothing is lost.</p>
+                    <strong>{$ui("This map changed on disk while you were editing")}</strong>
+                    <p>{$ui("Your draft was not saved over it. A recovery copy was exported so nothing is lost.")}</p>
                     <code>{mapDetail.path}</code>
                   </div>
                   <div class="map-conflict-actions">
@@ -1698,9 +1720,9 @@ function observePanel(panel: HTMLElement) {
                       class="primary-button"
                       type="button"
                       disabled={loc.mapRecoveryBusy}
-                      onclick={loc.restoreMapDraft}>{loc.mapRecoveryBusy ? "Restoring…" : "Restore draft"}</button
-                    ><button class="quiet-button" type="button" onclick={loc.reloadMapOriginal}>Reload original</button
-                    ><button class="quiet-button" type="button" onclick={dismissMapConflict}>Keep editing</button>
+                      onclick={loc.restoreMapDraft}>{loc.mapRecoveryBusy ? $ui("Restoring…") : $ui("Restore draft")}</button
+                    ><button class="quiet-button" type="button" onclick={loc.reloadMapOriginal}>{$ui("Reload original")}</button
+                    ><button class="quiet-button" type="button" onclick={dismissMapConflict}>{$ui("Keep editing")}</button>
                   </div>
                 </div>
               {/if}
@@ -1809,7 +1831,7 @@ function observePanel(panel: HTMLElement) {
                     }}
                     title={loc.selected?.name}
                     style={loc.selected ? "cursor:text" : undefined}>
-                    {loc.selected?.name ?? (loc.section === "maps" ? "Choose a map" : "Choose an entry")}
+                    {loc.selected?.name ?? (loc.section === "maps" ? $ui("Choose a map") : $messages.workspace.chooseEntry)}
                   </h2>
                   {#if loc.selected}
                     {#if loc.section === "houses" && loc.selected.entity_type === HOUSE_TYPE}
@@ -1817,7 +1839,7 @@ function observePanel(panel: HTMLElement) {
                       <button
                         class="quiet-button editor-title-icon"
                         type="button"
-                        aria-label={`${ENTITY_ACTIONS.openTree} for ${houseEntity.name}`}
+                        aria-label={$ui("{0} for {1}", ENTITY_ACTIONS.openTree, houseEntity.name)}
                         title={ENTITY_ACTIONS.openTree}
                         onclick={() => void navigation.openHouseTree(houseEntity)}
                         ><TreePine size={15} strokeWidth={1.8} aria-hidden="true" /></button>
@@ -1830,25 +1852,25 @@ function observePanel(panel: HTMLElement) {
                     class="quiet-button"
                     type="button"
                     onclick={() => void loc.openSelectedMapEditor()}
-                    >{loc.selected?.entity_type === "daena.maps:canvas" ? "Open canvas" : "Open map editor"}</button
+                    >{loc.selected?.entity_type === "daena.maps:canvas" ? $ui("Open canvas") : $ui("Open map editor")}</button
                   >{/if}
               {/snippet}
               <div class="editor-header-controls">
                 {#if loc.selected}
                   <div class="document-actions">
-                    <div class="document-mode-toggle" aria-label="Document mode">
+                    <div class="document-mode-toggle" aria-label={$messages.workspace.documentMode}>
                       <button
                         type="button"
                         class:active={loc.documentMode === "read"}
                         aria-pressed={loc.documentMode === "read"}
                         disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
-                        onclick={() => void loc.setDocumentMode("read")}>Article</button
+                        onclick={() => void loc.setDocumentMode("read")}>{$messages.workspace.article}</button
                       ><button
                         type="button"
                         class:active={loc.documentMode === "edit"}
                         aria-pressed={loc.documentMode === "edit"}
                         disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
-                        onclick={() => void loc.setDocumentMode("edit")}>Edit</button>
+                        onclick={() => void loc.setDocumentMode("edit")}>{$messages.workspace.edit}</button>
                     </div>
                     <EntryActions name={loc.selected.name} onEdit={() => void entityActions.openEntityEditDialog()}>
                       <EntityArchiveAction
@@ -1876,25 +1898,25 @@ function observePanel(panel: HTMLElement) {
               {#if loc.selectedLoading}
                 <WorkbenchState
                   kind="loading"
-                  title="Loading entry"
-                  message="Reading the document, details, relationships, and assets." />
+                  title={$ui("Loading entry")}
+                  message={$ui("Reading the document, details, relationships, and assets.")} />
               {:else if loc.selectedLoadError}
                 {#snippet retrySelectedLoad()}<button
                     class="quiet-button"
                     type="button"
-                    onclick={() => void loc.reloadSelectedFromDisk()}>Retry</button
+                    onclick={() => void loc.reloadSelectedFromDisk()}>{$messages.inspector.retry}</button
                   >{/snippet}
                 <WorkbenchState
                   kind="error"
-                  title="Entry unavailable"
-                  message={loc.selectedLoadError}
+                  title={$ui("Entry unavailable")}
+                  message={$nativeErrorText(loc.selectedLoadError)}
                   actions={retrySelectedLoad} />
               {:else}
                 {@const activeConflict = loc.documentConflict}
                 {#if activeConflict}
                   {#snippet conflictResolutionActions()}<div class="conflict-workbench-actions">
                       {#if !activeConflict.diagnostics.length}<details class="conflict-compare">
-                          <summary>Compare with the saved document and details</summary>
+                          <summary>{$ui("Compare with the saved document and details")}</summary>
                           <pre>{loc.conflictDiskBody}</pre>
                           {#each loc.conflictPreview?.fields ?? [] as field (field.key)}
                             <strong>{field.label}</strong>
@@ -1902,27 +1924,27 @@ function observePanel(panel: HTMLElement) {
                           {/each}
                         </details>{/if}
                       <div class="conflict-actions">
-                        <button class="quiet-button" type="button" onclick={loc.reloadConflict}>Reload disk</button
+                        <button class="quiet-button" type="button" onclick={loc.reloadConflict}>{$ui("Reload disk")}</button
                         ><button
                           class="quiet-button"
                           type="button"
                           onclick={loc.overwriteConflict}
-                          disabled={activeConflict.diagnostics.length > 0}>Overwrite as new revision</button
+                          disabled={activeConflict.diagnostics.length > 0}>{$ui("Overwrite as new revision")}</button
                         ><button class="quiet-button" type="button" onclick={loc.saveConflictRecoveryCopy}
-                          >Save recovery copy</button>
+                          >{$ui("Save recovery copy")}</button>
                       </div>
                     </div>{/snippet}
                   <WorkbenchState
                     kind="conflict"
                     compact
                     title={activeConflict.diagnostics.length
-                      ? "Canonical source needs attention"
-                      : "This entry changed elsewhere"}
+                      ? $ui("Canonical source needs attention")
+                      : $ui("This entry changed elsewhere")}
                     message={activeConflict.diagnostics.length
-                      ? activeConflict.diagnostics[0]
+                      ? $nativeErrorText(activeConflict.diagnostics[0])
                       : loc.conflictChanged
-                        ? "The saved entry changed again. Review the updated document and details before overwriting."
-                        : "Your unsaved document and details are preserved. Choose how to reconcile them before saving."}
+                        ? $ui("The saved entry changed again. Review the updated document and details before overwriting.")
+                        : $ui("Your unsaved document and details are preserved. Choose how to reconcile them before saving.")}
                     actions={conflictResolutionActions} />
                 {/if}
                 {#if loc.aiRewriteOpen}
@@ -1938,29 +1960,35 @@ function observePanel(panel: HTMLElement) {
                       }}>
                       <div class="ai-rewrite-heading">
                         <div>
-                          <span class="panel-kicker">{aiProvider.name || "AI provider"}</span><strong
+                          <span class="panel-kicker">{aiProvider.name || $ui("AI provider")}</span><strong
                             id={`${panelId}-ai-rewrite-title`}
                             >{loc.aiCancelPending
-                              ? "Cancelling request…"
+                              ? $ui("Cancelling request…")
                               : loc.aiBusy
                                 ? loc.aiMode === "generate"
-                                  ? "Generating text…"
-                                  : "Rewriting selection…"
+                                  ? $ui("Generating text…")
+                                  : $ui("Rewriting selection…")
                                 : loc.aiReviewing
                                   ? loc.aiMode === "generate"
-                                    ? "Review generated text"
-                                    : "Review rewrite"
+                                    ? $ui("Review generated text")
+                                    : $ui("Review rewrite")
                                   : loc.aiMode === "generate"
-                                    ? "Generate text"
-                                    : "Rewrite selection"}</strong>
+                                    ? $ui("Generate text")
+                                    : $ui("Rewrite selection")}</strong>
                         </div>
                       </div>
                       {#if !loc.aiBusy}<label class="ai-instruction"
-                          >Instruction<textarea
+                          >{$ui("Instruction")}<textarea
                             rows="2"
                             bind:value={loc.aiInstruction}
                             disabled={loc.aiBusy}
-                            placeholder={`Tell ${aiProvider.name || "the AI provider"} ${loc.aiMode === "generate" ? "what to write at the cursor" : "how to rewrite the selection"}`}
+                            placeholder={$ui(
+                              "Tell {0} {1}",
+                              aiProvider.name || $ui("the AI provider"),
+                              loc.aiMode === "generate"
+                                ? $ui("what to write at the cursor")
+                                : $ui("how to rewrite the selection"),
+                            )}
                           ></textarea
                           ></label
                         >{/if}
@@ -1976,28 +2004,32 @@ function observePanel(panel: HTMLElement) {
                         onDiscard={loc.closeAiRewrite}
                         onAccept={() => void loc.acceptAiRewrite()} />
                       {#if !loc.aiBusy && loc.aiReviewing}
-                        {#if loc.aiPartial}<p role="status">Partial draft · The request reached its time limit.</p>{/if}
+                        {#if loc.aiPartial}<p role="status">{$ui("Partial draft · The request reached its time limit.")}</p>{/if}
                         {#if loc.aiEvidence}<AiEvidenceInspector
                             evidence={loc.aiEvidence}
                             reader={loc.ctx.project} />{/if}
                       {/if}
-                      {#if loc.aiReviewError}<p role="alert">{loc.aiReviewError}</p>{/if}
+                      {#if loc.aiReviewError}<p role="alert">{$ui(loc.aiReviewError)}</p>{/if}
                       {#if !loc.aiBusy && loc.aiUsage}<p class="muted-note">
-                          Provider usage: {loc.aiUsage.inputTokens} input + {loc.aiUsage.outputTokens} output tokens.
+                          {$ui(
+                            "Provider usage: {0} input + {1} output tokens.",
+                            loc.aiUsage.inputTokens,
+                            loc.aiUsage.outputTokens,
+                          )}
                         </p>{/if}
                       {#if !loc.aiBusy && loc.aiReviewing}<div class="ai-rewrite-actions">
                           <button
                             class="primary-button"
                             type="button"
                             disabled={loc.aiTextAccepting || !!validateAiProposal(loc.aiPreviewOutput)}
-                            onclick={() => void loc.acceptAiRewrite()}>Accept proposal</button>
+                            onclick={() => void loc.acceptAiRewrite()}>{$ui("Accept proposal")}</button>
                           <button
                             class="quiet-button ai-retry-button"
                             type="button"
                             disabled={loc.aiTextAccepting}
-                            onclick={() => void loc.startAiRewrite()}>Retry</button>
+                            onclick={() => void loc.startAiRewrite()}>{$messages.inspector.retry}</button>
                           <button class="quiet-button ai-discard-button" type="button" onclick={loc.closeAiRewrite}
-                            >Discard</button>
+                            >{$ui("Discard")}</button>
                         </div>
                       {:else if !loc.aiBusy}<div class="ai-rewrite-actions">
                           <button
@@ -2006,8 +2038,8 @@ function observePanel(panel: HTMLElement) {
                             disabled={(loc.aiMode === "rewrite" && !loc.aiSourceSelection.trim()) ||
                               !loc.aiInstruction.trim()}
                             onclick={() => void loc.startAiRewrite()}
-                            >{loc.aiMode === "generate" ? "Generate text" : "Generate rewrite"}</button>
-                          <button class="quiet-button" type="button" onclick={loc.closeAiRewrite}>Cancel</button>
+                            >{loc.aiMode === "generate" ? $ui("Generate text") : $ui("Generate rewrite")}</button>
+                          <button class="quiet-button" type="button" onclick={loc.closeAiRewrite}>{$ui("Cancel")}</button>
                         </div>{/if}
                     </div>
                   </div>
@@ -2050,10 +2082,10 @@ function observePanel(panel: HTMLElement) {
                       onSaveRequest={() => void loc.flushAutoSave()}
                       onFullscreenChange={loc.setEditorFullscreen}
                       placeholder={loc.section === "writing"
-                        ? `Write this ${workspace.createLabel()}…`
+                        ? $ui("Write this {0}…", workspace.createLabel())
                         : loc.section === "maps"
-                          ? "Describe this map and the world it contains…"
-                          : "Write the canonical story of this entry…"} />
+                          ? $ui("Describe this map and the world it contains…")
+                          : $messages.workspace.writeEntry} />
                   {/key}
                 {/if}
                 {#if loc.entityMutation.phase !== "idle"}
@@ -2070,17 +2102,17 @@ function observePanel(panel: HTMLElement) {
               <WorkbenchState
                 kind="empty"
                 title={loc.section === "maps"
-                  ? "Your map notes are waiting."
+                  ? $ui("Your map notes are waiting.")
                   : loc.section === "writing"
                     ? loc.writingView === "manuscripts"
-                      ? "Your draft is waiting."
+                      ? $ui("Your draft is waiting.")
                       : loc.writingView === "reference"
-                        ? "Your reference desk is waiting."
-                        : "Your canvas is waiting."
-                    : "Your canvas is waiting."}
+                        ? $ui("Your reference desk is waiting.")
+                        : $messages.workspace.canvasWaiting
+                    : $messages.workspace.canvasWaiting}
                 message={loc.section === "maps"
-                  ? "Select a map from the atlas, or create one with a map integration."
-                  : "Select an entry from the collection, or create something new to begin writing."} />
+                  ? $ui("Select a map from the atlas, or create one with a map integration.")
+                  : $messages.workspace.selectOrCreate} />
             {/if}
           {/if}
         {/snippet}
@@ -2094,7 +2126,7 @@ function observePanel(panel: HTMLElement) {
       {/if}
 
       {#if !loc.mapSurfaceOpen && loc.layout.resizable && loc.layout.inspector && workspace.workbenchSupportsInspector()}<PaneResizeHandle
-          label="Resize inspector pane"
+          label={$messages.workspace.resizeInspector}
           value={loc.activePaneDimensions().inspectorWidth}
           min={inspectorPaneMin}
           max={inspectorPaneMax}
@@ -2119,21 +2151,21 @@ function observePanel(panel: HTMLElement) {
         {#snippet fieldsNotice()}
           {#if loc.aiFieldFillOpen}<section class="inspector-ai-fill">
               <div class="inspector-ai-fill-heading">
-                <strong>{loc.aiFieldFillBusy ? "Finding field suggestions…" : "Review field suggestions"}</strong
+                <strong>{loc.aiFieldFillBusy ? $ui("Finding field suggestions…") : $ui("Review field suggestions")}</strong
                 ><button
                   disabled={loc.aiFieldAccepting}
                   class="quiet-button"
                   type="button"
-                  onclick={loc.closeAiFieldFill}>{loc.aiFieldFillBusy ? "Cancel" : "Close"}</button>
+                  onclick={loc.closeAiFieldFill}>{loc.aiFieldFillBusy ? $ui("Cancel") : $ui("Close")}</button>
               </div>
               {#if !loc.aiFieldFillBusy && loc.aiFieldEvidence && Object.keys(loc.aiFieldSuggestions).length}
                 <AiEvidenceInspector evidence={loc.aiFieldEvidence} reader={loc.ctx.project} />
               {/if}
-              {#if loc.aiFieldFillBusy}<p>Using this entry and related project context.</p>{:else if loc.aiFieldError}<p
+              {#if loc.aiFieldFillBusy}<p>{$ui("Using this entry and related project context.")}</p>{:else if loc.aiFieldError}<p
                   role="alert">
-                  {loc.aiFieldError}
+                  {$ui(loc.aiFieldError)}
                 </p>{:else if Object.keys(loc.aiFieldSuggestions).length === 0}<p>
-                  No suggestions are available.
+                  {$ui("No suggestions are available.")}
                 </p>{:else}{#each Object.entries(loc.aiFieldSuggestions) as [key, suggestion]}{@const definition =
                     workspace.definitions().find((candidate) => candidate.key === key)}
                   <div class="inspector-ai-suggestion">
@@ -2142,7 +2174,11 @@ function observePanel(panel: HTMLElement) {
                         disabled={loc.aiFieldAccepting}
                         type="button"
                         class={`inspector-ai-confidence confidence-${suggestionConfidenceTone(suggestion.confidence)}`}
-                        aria-label={`${suggestionConfidenceLabel(suggestion.confidence)} confidence${suggestion.rationale ? ". Show reasoning" : ""}`}
+                        aria-label={$ui(
+                          "{0} confidence{1}",
+                          suggestionConfidenceLabel(suggestion.confidence),
+                          suggestion.rationale ? $ui(". Show reasoning") : "",
+                        )}
                         >{suggestionConfidenceLabel(suggestion.confidence)}{#if suggestion.rationale}<span
                             class="inspector-ai-reasoning"
                             role="tooltip">{suggestion.rationale}</span
@@ -2154,12 +2190,12 @@ function observePanel(panel: HTMLElement) {
                         disabled={loc.aiFieldAccepting}
                         class="quiet-button"
                         type="button"
-                        onclick={() => loc.acceptAiFieldSuggestion(key)}>Accept</button
+                        onclick={() => loc.acceptAiFieldSuggestion(key)}>{$ui("Accept")}</button
                       ><button
                         disabled={loc.aiFieldAccepting}
                         class="quiet-button"
                         type="button"
-                        onclick={() => loc.discardAiFieldSuggestion(key)}>Discard</button>
+                        onclick={() => loc.discardAiFieldSuggestion(key)}>{$ui("Discard")}</button>
                     </div>
                   </div>{/each}{/if}
               {#if !loc.aiFieldFillBusy}<div class="inspector-ai-fill-actions">
@@ -2167,36 +2203,36 @@ function observePanel(panel: HTMLElement) {
                       disabled={loc.aiFieldAccepting}
                       class="primary-button"
                       type="button"
-                      onclick={() => void loc.acceptAllAiFieldSuggestions()}>Accept all</button
+                      onclick={() => void loc.acceptAllAiFieldSuggestions()}>{$ui("Accept all")}</button
                     >{/if}<button
                     disabled={loc.aiFieldAccepting}
                     class="quiet-button"
                     type="button"
-                    onclick={() => void loc.fillAiFields()}>Retry</button>
+                    onclick={() => void loc.fillAiFields()}>{$messages.inspector.retry}</button>
                 </div>{/if}
             </section>{/if}
         {/snippet}
         {#snippet inspectorDetails()}
           {#if inspector.hasDetailsSection()}
             <InspectorSection
-              title="Details"
+              title={$messages.inspector.details}
               count={inspector.propertyDefinitions().length + inspector.chronologyDateDefinitions().length}>
               {#if reversedDateRange(loc.fields.birth, loc.fields.death)}<p class="chronology-warning" role="alert">
-                  Death is earlier than birth. Check these dates unless this is intentional.
+                  {$ui("Death is earlier than birth. Check these dates unless this is intentional.")}
                 </p>{/if}
               {#if inspector.hasChronologySection()}
                 <section class="inspector-section inspector-section-plain">
-                  <h3>Chronology</h3>
+                  <h3>{$ui("Chronology")}</h3>
                   {#if inspector.eraRelationshipDefinition()}
                     {@const eraField = inspector.eraRelationshipDefinition()!}
                     <div class="property-field">
-                      <span>{eraField.label}</span>
+                      <span>{inspector.fieldLabel(eraField)}</span>
                       <RelationshipPicker
                         field={eraField}
                         search={inspector.searchEntitiesPaged(eraField)}
                         resolveSelected={inspector.resolveSelectedEntities}
                         selectedIds={inspector.selectedRelationshipIds(eraField)}
-                        placeholder="Search eras…"
+                        placeholder={$ui("Search eras…")}
                         onChange={(ids) => void loc.updateRelationshipField(eraField, ids)} />
                     </div>
                   {/if}
@@ -2205,7 +2241,7 @@ function observePanel(panel: HTMLElement) {
                   {/each}
                   {#each inspector.chronologyDateDefinitions() as definition}
                     <InspectorDateField
-                      label={definition.label}
+                      label={inspector.fieldLabel(definition)}
                       fieldKey={definition.key}
                       value={loc.fields[definition.key]}
                       editorOpen={Boolean(loc.dateEditorOpen[definition.key])}
@@ -2223,9 +2259,9 @@ function observePanel(panel: HTMLElement) {
               {/if}
               {#if inspector.propertyDefinitions().length > 0}
                 <section class="inspector-section inspector-section-plain">
-                  <h3>Properties</h3>
+                  <h3>{$messages.inspector.properties}</h3>
                   {#each inspector.propertyDefinitions() as definition}{#if definition.type === "date"}<InspectorDateField
-                        label={definition.label}
+                        label={inspector.fieldLabel(definition)}
                         fieldKey={definition.key}
                         value={loc.fields[definition.key]}
                         editorOpen={Boolean(loc.dateEditorOpen[definition.key])}
@@ -2239,23 +2275,23 @@ function observePanel(panel: HTMLElement) {
                         onSelectCalendar={(id) => loc.setDateCalendar(definition.key, id)}
                         onOpen={() => loc.openDateEditor(definition.key)} />{:else}<div class="property-field">
                         <span
-                          >{definition.label}{#if definition.required}<b>*</b>{/if}</span
+                          >{inspector.fieldLabel(definition)}{#if definition.required}<b>*</b>{/if}</span
                         >{#if definition.type === "boolean"}<input
                             type="checkbox"
-                            aria-label={definition.label}
+                            aria-label={inspector.fieldLabel(definition)}
                             checked={fieldInputValue(definition, loc.fields[definition.key]) === true}
                             onchange={(event) =>
                               loc.updateField(definition, event)} />{:else if definition.type === "number"}<input
                             type="number"
-                            aria-label={definition.label}
+                            aria-label={inspector.fieldLabel(definition)}
                             value={fieldInputValue(definition, loc.fields[definition.key])}
-                            placeholder="Add {definition.label.toLowerCase()}"
+                            placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
                             onchange={(event) =>
                               loc.updateField(
                                 definition,
                                 event,
                               )} />{:else if definition.type === "enum" && definition.options?.length}<select
-                            aria-label={definition.label}
+                            aria-label={inspector.fieldLabel(definition)}
                             multiple={definition.multiple ?? false}
                             value={definition.multiple
                               ? Array.isArray(loc.fields[definition.key])
@@ -2263,22 +2299,22 @@ function observePanel(panel: HTMLElement) {
                                 : []
                               : String(loc.fields[definition.key] ?? "")}
                             onchange={(event) => loc.updateField(definition, event)}
-                            >{#each definition.options ?? [] as option}<option value={option}>{option}</option
+                            >{#each definition.options ?? [] as option}<option value={option}>{$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + option, option)}</option
                               >{/each}</select
                           >{:else if (definition as any).type === "oneof"}<select
-                            aria-label={definition.label}
+                            aria-label={inspector.fieldLabel(definition)}
                             value={String(loc.fields[definition.key] ?? "")}
                             onchange={(event) => loc.updateField(definition, event)}
-                            ><option value="">Choose {definition.label.toLowerCase()}</option
-                            >{#each definition.options ?? [] as option}<option value={option}>{option}</option>{/each}
+                            ><option value="">{$messages.inspector.chooseField(inspector.fieldLabel(definition))}</option
+                            >{#each definition.options ?? [] as option}<option value={option}>{$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + option, option)}</option>{/each}
                             {#each (definition as any).oneOf ?? [] as variant}
-                              {#each variant.options ?? [] as opt}<option value={opt}>{variant.label}: {opt}</option
+                              {#each variant.options ?? [] as opt}<option value={opt}>{$manifestText(workspace.activeManifest()?.id, "variant", definition.key, variant.label)}: {$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + opt, opt)}</option
                                 >{/each}
                             {/each}</select
                           >{:else}<input
                             type="text"
                             value={fieldInputValue(definition, loc.fields[definition.key])}
-                            placeholder="Add {definition.label.toLowerCase()}"
+                            placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
                             oninput={(event) => loc.updateField(definition, event)} />{/if}
                       </div>{/if}{/each}
                 </section>
@@ -2319,11 +2355,11 @@ function observePanel(panel: HTMLElement) {
         {#snippet fieldsRelationships()}
           <div class="fields-tab">
             {#if inspector.otherRelationshipDefinitions().length === 0}<p class="inspector-group-empty">
-                No relationship fields are available for this entry.
+                {$messages.inspector.noRelationships}
               </p>{:else}{#snippet inspectorRelationshipField(definition: FieldDefinition)}<section
                   class="inspector-section inspector-section-plain relationship-field-section">
                   <div class="section-title">
-                    <h3>{definition.label}</h3>
+                    <h3>{inspector.fieldLabel(definition)}</h3>
                     <span>{inspector.selectedRelationshipIds(definition).length}</span>
                   </div>
                   <RelationshipPicker
@@ -2338,7 +2374,7 @@ function observePanel(panel: HTMLElement) {
                       : undefined} />
                   {#if loc.relationshipsForDefinition(definition).length > 0}<div
                       class="relationship-detail-list"
-                      aria-label={`${definition.label} details`}>
+                      aria-label={$ui("{0} details", inspector.fieldLabel(definition))}>
                       {#each loc.relationshipsForDefinition(definition) as relationship (relationship.id)}
                         {@const relDefinition = inspector.definitionForRelationship(relationship) ?? definition}
                         {@const summary = inspector.relationshipMetadataSummary(relationship, relDefinition)}
@@ -2347,7 +2383,7 @@ function observePanel(panel: HTMLElement) {
                             type="button"
                             class="relationship-detail-copy related-item-trigger"
                             data-entity-id={inspector.relationshipOtherId(definition, relationship)}
-                            aria-label={`Preview ${inspector.relationshipTargetName(relationship, definition)}`}>
+                            aria-label={$ui("Preview {0}", inspector.relationshipTargetName(relationship, definition))}>
                             <strong>{inspector.relationshipRowTitle(relationship, definition)}</strong>
                             <small
                               >{workspace.entityTypeLabel(
@@ -2362,7 +2398,7 @@ function observePanel(panel: HTMLElement) {
                               <button
                                 class="quiet-button relationship-details-button"
                                 type="button"
-                                aria-label={`Edit ${definition.label} details for ${inspector.relationshipTargetName(relationship, definition)}`}
+                                aria-label={$ui("Edit details for {0} to {1}", inspector.fieldLabel(definition), inspector.relationshipTargetName(relationship, definition))}
                                 onclick={(event) => {
                                   event.currentTarget.focus();
                                   inspector.openRelationshipMetadata(relationship);
@@ -2371,7 +2407,7 @@ function observePanel(panel: HTMLElement) {
                             <button
                               class="quiet-button relationship-remove-button"
                               type="button"
-                              aria-label={`Remove ${inspector.relationshipTargetName(relationship, definition)} from ${definition.label}`}
+                              aria-label={$ui("Remove {0} from {1}", inspector.relationshipTargetName(relationship, definition), inspector.fieldLabel(definition))}
                               onclick={() => void inspector.confirmRemoveRelationship(definition, relationship)}
                               ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
                           </div>
@@ -2382,7 +2418,7 @@ function observePanel(panel: HTMLElement) {
               {#each inspector.groupedInspectorRelationships() as group (`${inspectedEntity?.id ?? ""}:${group.moduleId}`)}
                 {@const groupCount = inspector.relationshipGroupLinkCount(group.fields)}
                 <InspectorSection
-                  title={group.moduleName}
+                  title={$manifestText(group.moduleId, "module", group.moduleId, group.moduleName)}
                   preview={group.fields
                     .slice(0, 3)
                     .map((field) => field.label)
@@ -2411,7 +2447,7 @@ function observePanel(panel: HTMLElement) {
             {/if}
             {#if loc.selected && inspector.isTimelineEventEntity(loc.selected.entity_type) && projectInfo?.root}
               <section class="inspector-section inspector-section-plain">
-                <h3>Profile Changes</h3>
+                <h3>{$ui("Profile Changes")}</h3>
                 <ProfileEventChanges
                   bind:this={profileChanges}
                   projectId={projectInfo.root}
@@ -2427,28 +2463,32 @@ function observePanel(panel: HTMLElement) {
           <div class="fields-tab">
             <section class="inspector-section inspector-section-plain">
               <div class="section-title">
-                <h3>Attached files</h3>
+                <h3>{$messages.inspector.attachedFiles}</h3>
                 <span>{loc.assets.length}</span>
               </div>
               <button class="drop-zone" type="button" onclick={loc.attachAsset}
-                ><span><Plus size={16} strokeWidth={1.8} aria-hidden="true" /></span><strong>Attach a file</strong
-                ><small>Copied into this project</small></button
+                ><span><Plus size={16} strokeWidth={1.8} aria-hidden="true" /></span><strong
+                  >{$messages.inspector.attachFile}</strong
+                ><small>{$messages.inspector.copiedToProject}</small></button
               >{#each loc.assets as asset (asset.id)}<button
                   type="button"
                   class:asset-main={asset.role === "profile"}
                   class="asset-row asset-row-button"
                   onclick={() => loc.openAssetDialog(asset)}
                   disabled={loc.assetBusyId === asset.id}
-                  aria-label={`Edit ${asset.filename}`}>
+                  aria-label={$ui("Edit {0}", asset.filename)}>
                   <span class="asset-icon" aria-hidden="true">{asset.role === "profile" ? "◆" : "□"}</span>
                   <div class="asset-details">
                     <strong>{asset.filename}</strong><small
-                      >{Math.max(1, Math.round(asset.size / 1024))} KB · {asset.reference_scope === "project"
-                        ? "Project references allowed"
-                        : "Entity only"} · {asset.mime_type}</small
-                    >{#if asset.role === "profile"}<span class="asset-role">Main file</span>{/if}
+                      >{$ui(
+                        "{0} KB · {1} · {2}",
+                        Math.max(1, Math.round(asset.size / 1024)),
+                        asset.reference_scope === "project" ? $ui("Project references allowed") : $ui("Entity only"),
+                        asset.mime_type,
+                      )}</small
+                    >{#if asset.role === "profile"}<span class="asset-role">{$messages.inspector.mainFile}</span>{/if}
                   </div>
-                  <span class="asset-row-edit-hint" aria-hidden="true">Edit →</span>
+                  <span class="asset-row-edit-hint" aria-hidden="true">{$ui("Edit →")}</span>
                 </button>{/each}
             </section>
           </div>
@@ -2456,19 +2496,19 @@ function observePanel(panel: HTMLElement) {
         {#snippet fieldsBacklinks()}
           <div class="fields-tab">
             {#if inspector.backlinkRelationships().length === 0}<p class="inspector-group-empty">
-                Nothing links to this entry yet.
-              </p>{:else}<div class="relationship-detail-list backlink-list" aria-label="Backlinks">
+                {$messages.inspector.noBacklinks}
+              </p>{:else}<div class="relationship-detail-list backlink-list" aria-label={$messages.inspector.backlinks}>
                 {#each inspector.backlinkRelationships() as relationship (relationship.id)}<div
                     class="relationship-detail-row">
                     <button
                       type="button"
                       class="relationship-detail-copy related-item-trigger"
                       data-entity-id={relationship.source_id}
-                      aria-label={`Preview ${inspector.relationshipSourceName(relationship)}`}>
+                      aria-label={$ui("Preview {0}", inspector.relationshipSourceName(relationship))}>
                       <strong>{inspector.relationshipSourceName(relationship)}</strong><small
                         >{workspace.entityTypeLabel(
                           entities.find((entity) => entity.id === relationship.source_id)?.entity_type ?? null,
-                        )} · {relationship.relationship_type}</small>
+                        )} · {$schemaLabels.relationship(relationship.relationship_type)}</small>
                     </button>
                   </div>{/each}
               </div>{/if}
@@ -2476,39 +2516,42 @@ function observePanel(panel: HTMLElement) {
         {/snippet}
         {#snippet fieldsMaps()}
           <div class="fields-tab">
-            <section class="inspector-section inspector-section-plain map-contribution" aria-label="Maps contribution">
+            <section
+              class="inspector-section inspector-section-plain map-contribution"
+              aria-label={$ui("Maps contribution")}>
               <div class="section-title">
-                <h3>Maps</h3>
+                <h3>{$messages.inspector.maps}</h3>
                 <span>{loc.mapLocations.length}</span>
               </div>
-              {#if loc.mapLocations.length === 0}<small>No map links yet.</small
+              {#if loc.mapLocations.length === 0}<small>{$ui("No map links yet.")}</small
                 >{:else}{#each loc.mapLocations as location (location.id)}<div class="map-location-row">
                     <div>
                       <strong>{location.label || location.role}</strong><small
                         >{location.role} · {location.mapName ||
-                          "Unavailable map"}{#if location.resolution === "unresolved"}
-                          · <span class="map-unresolved-badge">Unresolved</span>{/if}</small>
+                          $ui("Unavailable map")}{#if location.resolution === "unresolved"}
+                          · <span class="map-unresolved-badge">{$ui("Unresolved")}</span>{/if}</small>
                     </div>
                     <div>
                       {#if location.resolution === "unresolved"}<span
                           class="map-unresolved-note"
-                          title="The map feature this link pointed to was removed or renumbered.">Feature missing</span
+                          title={$ui("The map feature this link pointed to was removed or renumbered.")}
+                          >{$ui("Feature missing")}</span
                         >{:else}<button
                           class="quiet-button"
                           type="button"
-                          onclick={() => void loc.openMapLocation(location)}>Show on map</button
+                          onclick={() => void loc.openMapLocation(location)}>{$ui("Show on map")}</button
                         >{/if}<button
                         class="quiet-button"
                         type="button"
-                        onclick={() => void inspector.editMapLocation(location)}>Edit</button
+                        onclick={() => void inspector.editMapLocation(location)}>{$messages.workspace.edit}</button
                       ><button
                         class="quiet-button"
                         type="button"
-                        onclick={() => void inspector.rebindMapLocation(location)}>Rebind</button
+                        onclick={() => void inspector.rebindMapLocation(location)}>{$ui("Rebind")}</button
                       ><button
                         class="quiet-button"
                         type="button"
-                        onclick={() => void inspector.unlinkMapLocation(location)}>Unlink</button>
+                        onclick={() => void inspector.unlinkMapLocation(location)}>{$ui("Unlink")}</button>
                     </div>
                   </div>{/each}{/if}
             </section>
@@ -2544,11 +2587,11 @@ function observePanel(panel: HTMLElement) {
 {#snippet mapCreationOptions()}
   <div class="map-provider-row">
     <button type="button" role="menuitem" aria-describedby={canvasHelpId} onclick={() => void loc.createMap("canvas")}
-      >New canvas</button>
+      >{$ui("New canvas")}</button>
     <span class="map-help-wrapper">
-      <button type="button" class="map-help" aria-label="Help for New canvas" aria-describedby={canvasHelpId}>?</button>
+      <button type="button" class="map-help" aria-label={$ui("Help for New canvas")} aria-describedby={canvasHelpId}>?</button>
       <span id={canvasHelpId} class="map-help-tooltip" role="tooltip"
-        >Draw maps, import images or editable GeoJSON, or place existing maps together on a canvas.</span>
+        >{$ui("Draw maps, import images or editable GeoJSON, or place existing maps together on a canvas.")}</span>
     </span>
   </div>
   <div class="map-provider-row">
@@ -2556,16 +2599,15 @@ function observePanel(panel: HTMLElement) {
       type="button"
       role="menuitem"
       aria-describedby={physicalHelpId}
-      onclick={() => void loc.createMap("physical")}>Generate physical world</button>
+      onclick={() => void loc.createMap("physical")}>{$ui("Generate physical world")}</button>
     <span class="map-help-wrapper">
       <button
         type="button"
         class="map-help"
-        aria-label="Help for Generate physical world"
+        aria-label={$ui("Help for Generate physical world")}
         aria-describedby={physicalHelpId}>?</button>
       <span id={physicalHelpId} class="map-help-tooltip" role="tooltip"
-        >Generate continents, oceans, climate and hazards. Copy parts of the base world to an editable layer to change
-        them.</span>
+        >{$ui("Generate continents, oceans, climate and hazards. Copy parts of the base world to an editable layer to change them.")}</span>
     </span>
   </div>
 {/snippet}

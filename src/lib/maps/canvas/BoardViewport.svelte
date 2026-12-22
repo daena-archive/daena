@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import type { Snippet } from "svelte";
 import MapPreview from "./MapPreview.svelte";
 import {
@@ -271,8 +272,9 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
     class="board"
     class:drawing
     class:panning={drag?.mode === "pan"}
+    data-canvas-board
     role="application"
-    aria-label={live ? "Surrounding frames" : "Canvas frames"}
+    aria-label={live ? $ui("Surrounding frames") : $ui("Canvas frames")}
     hidden={focusMode}
     bind:this={board}
     onpointerdown={start}
@@ -289,8 +291,8 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
         <button
           type="button"
           class="paper"
-          aria-label={(live ? "Switch to " : "Select ") + item.map.name}
-          title={live ? "Double-click or press Enter to edit " + item.map.name : undefined}
+          aria-label={live ? $ui("Switch to {0}", item.map.name) : $ui("Select {0}", item.map.name)}
+          title={live ? $ui("Double-click or press Enter to edit {0}", item.map.name) : undefined}
           disabled={!!live && item.map.unavailable}
           aria-pressed={active}
           onclick={(event) => {
@@ -303,7 +305,7 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
           }}
           onkeydown={(event) => nudge(event, item)}>
           <span class="caption"
-            >{item.map.name}{item.map.archived ? " · Archived" : !item.map.draft ? " · Linked" : ""}{item.map.draft ||
+            >{item.map.name}{item.map.archived ? $ui(" · Archived") : !item.map.draft ? $ui(" · Linked") : ""}{item.map.draft ||
             item.map.session.current?.isDirty()
               ? " •"
               : ""}</span>
@@ -312,14 +314,14 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
               <MapPreview {image} />
             </svg>
           {:else if active}
-            <span class="hint">{item.map.unavailable ? "Map unavailable" : "Double-click to edit"}</span>
+            <span class="hint">{item.map.unavailable ? $ui("Map unavailable") : $ui("Double-click to edit")}</span>
           {/if}
         </button>
         {#if active && !drawing && group.length === 1}
           <button
             data-resize
-            aria-label="Resize frame"
-            title="Drag or use arrow keys to resize"
+            aria-label={$ui("Resize frame")}
+            title={$ui("Drag or use arrow keys to resize")}
             onkeydown={(event) => nudge(event, item, true)}></button>
         {/if}
       </div>
@@ -335,7 +337,7 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
   {#if live}
     <div class="live-frame" data-id={current?.id} style={focusMode || !current ? undefined : placed(current)}>
       {#if !focusMode && current}
-        <span class="live-caption">{current.map.name} · Editing</span>
+        <span class="live-caption">{$ui("{0} · Editing", current.map.name)}</span>
       {/if}
       {@render live()}
     </div>
@@ -346,79 +348,79 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
             cancel();
             camera = editCamera(current, items, width, height);
           }}
-          title="Return to the active frame"><Maximize size={14} />Center frame</button>
+          title={$ui("Return to the active frame")}><Maximize size={14} />{$ui("Center frame")}</button>
         {@render mapNavigation?.()}
-        <span>Drag outside the frame to pan</span>
+        <span>{$ui("Drag outside the frame to pan")}</span>
       </div>
     {/if}
   {:else}
     {#if !items.length && !drawing}
       <div class="empty">
         <PanelsTopLeft size={38} strokeWidth={1.4} />
-        <strong>Start your first map</strong>
-        <span>Draw a map, add an existing map or drop an image or GeoJSON file here.</span>
+        <strong>{$ui("Start your first map")}</strong>
+        <span>{$ui("Draw a map, add an existing map or drop an image or GeoJSON file here.")}</span>
       </div>
     {/if}
     <div class="controls">
       {#if group.length > 1 && !drawing}
-        <strong>{group.length} frames</strong>
-        <div class="arrange" role="group" aria-label="Arrange frames">
+        <strong>{$ui("{0} frames", group.length)}</strong>
+        <div class="arrange" role="group" aria-label={$ui("Arrange frames")}>
           {#each actions as [axis, action, label, Icon]}
             <button
-              title={label}
-              aria-label={label}
+              title={$ui(label)}
+              aria-label={$ui(label)}
               disabled={action === "distribute" && group.length < 3}
               onclick={() => {
                 const next = arrange(layout, selection, axis, action);
                 warning = next
                   ? ""
                   : action === "distribute"
-                    ? "Move the end frames farther apart to make room."
-                    : "Alignment would exceed the board limit.";
+                    ? $ui("Move the end frames farther apart to make room.")
+                    : $ui("Alignment would exceed the board limit.");
                 if (next) change(next);
               }}><Icon size={16} /></button>
           {/each}
         </div>
         {#if warning}<span role="status">{warning}</span>{/if}
       {:else if current && !drawing}
-        {#if current.map.draft}<input maxlength="200" aria-label="New map name" bind:value={current.map.name} />
+        {#if current.map.draft}<input maxlength="200" aria-label={$ui("New map name")} bind:value={current.map.name} />
         {:else}<strong>{current.map.name}</strong>{/if}
         <span>{ghost?.width ?? current.width} × {ghost?.height ?? current.height}</span>
-        <button title="Zoom to frame" aria-label="Zoom to frame" onclick={() => focusFrame(current)}
+        <button title={$ui("Zoom to frame")} aria-label={$ui("Zoom to frame")} onclick={() => focusFrame(current)}
           ><Maximize size={14} /></button>
         {#if current.map.archived}
-          <button class="edit" onclick={() => restore(current)}>Restore map</button>
+          <button class="edit" onclick={() => restore(current)}>{$ui("Restore map")}</button>
         {:else}
           <button class="edit" disabled={current.map.unavailable} onclick={() => edit(current)}
-            ><Pencil size={14} />Edit map</button>
-          <button disabled={current.map.unavailable} onclick={() => importHere(current.mapId)}>Import here</button>
+            ><Pencil size={14} />{$ui("Edit map")}</button>
+          <button disabled={current.map.unavailable} onclick={() => importHere(current.mapId)}>{$ui("Import here")}</button>
         {/if}
         <button
-          title={current.map.draft ? "Remove draft from canvas" : "Remove frame and keep saved map"}
-          aria-label="Remove frame"
+          title={current.map.draft ? $ui("Remove draft from canvas") : $ui("Remove frame and keep saved map")}
+          aria-label={$ui("Remove frame")}
           onclick={() => remove(current)}><Trash2 size={15} /></button>
-        {#if current.map.image?.limited}<span>Preview limited to 500 shapes</span>{/if}
+        {#if current.map.image?.limited}<span>{$ui("Preview limited to 500 shapes")}</span>{/if}
       {:else}
         <span
           >{drawing
-            ? "Drag to draw a frame · Esc to cancel"
+            ? $ui("Drag to draw a frame · Esc to cancel")
             : items.length > 1
-              ? "Shift-click to select several frames"
-              : "Drag to pan · Scroll to zoom"}</span>
+              ? $ui("Shift-click to select several frames")
+              : $ui("Drag to pan · Scroll to zoom")}</span>
       {/if}
       {#if items.length}
         <button
           class="magnet"
-          aria-label="Snap frames"
-          title="Snap frames to edges and centers (hold Alt to bypass)"
+          aria-label={$ui("Snap frames")}
+          title={$ui("Snap frames to edges and centers (hold Alt to bypass)")}
           aria-pressed={snapping}
-          onclick={() => (snapping = !snapping)}><Magnet size={15} />Snap</button>
+          onclick={() => (snapping = !snapping)}><Magnet size={15} />{$ui("Snap")}</button>
       {/if}
       <div class="zoom">
-        <button aria-label="Zoom out" onclick={() => zoom(0.8)}><Minus size={15} /></button>
+        <button aria-label={$ui("Zoom out")} onclick={() => zoom(0.8)}><Minus size={15} /></button>
         <span>{Math.round(camera.scale * 100)}%</span>
-        <button aria-label="Zoom in" onclick={() => zoom(1.25)}><Plus size={15} /></button>
-        <button onclick={fitAll}><Maximize size={14} />Fit all</button>
+        <button aria-label={$ui("Zoom in")} onclick={() => zoom(1.25)}><Plus size={15} /></button>
+        <button onclick={fitAll}><Maximize size={14} />{$ui("Fit all")}</button>
       </div>
     </div>
   {/if}

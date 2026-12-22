@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { newComponent, type ProfileComponent, type ProfileComponentKind } from "./profile.ts";
 
 let {
@@ -25,10 +26,10 @@ const ranks = $derived(
 );
 const problem = $derived.by(() => {
   if (fields.some((f) => f.name.toLowerCase() === name.trim().toLowerCase()))
-    return "This field name is already in use.";
-  if (numeric && min != null && max != null && min > max) return "Minimum cannot exceed maximum.";
+    return $ui("This field name is already in use.");
+  if (numeric && min != null && max != null && min > max) return $ui("Minimum cannot exceed maximum.");
   if (kind === "proficiency" && (ranks.length < 2 || new Set(ranks).size !== ranks.length))
-    return "Enter at least two distinct ranks in order.";
+    return $ui("Enter at least two distinct ranks in order.");
   return "";
 });
 
@@ -53,28 +54,28 @@ function add() {
     event.preventDefault();
     add();
   }}>
-  <label>Field name<input required bind:value={name} maxlength="80" placeholder="Courage" /></label>
+  <label>{$ui("Field name")}<input required bind:value={name} maxlength="80" placeholder={$ui("Courage")} /></label>
   <label
-    >Kind<select value={kind} onchange={(event) => (kind = event.currentTarget.value as ProfileComponentKind)}>
-      <option value="attribute">Attribute</option><option value="skill">Skill</option>
-      <option value="proficiency">Proficiency (rank)</option>
-      <option value="trait">Trait (text)</option>
-      <option value="condition">Condition (yes/no)</option>
-      <option value="resource">Resource</option>
-      <option value="tag">Tag</option>
+    >{$ui("Kind")}<select value={kind} onchange={(event) => (kind = event.currentTarget.value as ProfileComponentKind)}>
+      <option value="attribute">{$ui("Attribute")}</option><option value="skill">{$ui("Skill")}</option>
+      <option value="proficiency">{$ui("Proficiency (rank)")}</option>
+      <option value="trait">{$ui("Trait (text)")}</option>
+      <option value="condition">{$ui("Condition (yes/no)")}</option>
+      <option value="resource">{$ui("Resource")}</option>
+      <option value="tag">{$ui("Tag")}</option>
     </select></label>
   {#if numeric}
-    <label>Minimum<input type="number" step="any" placeholder="Optional" bind:value={min} /></label>
-    <label>Maximum<input type="number" step="any" placeholder="Optional" bind:value={max} /></label>
+    <label>{$ui("Minimum")}<input type="number" step="any" placeholder={$ui("Optional")} bind:value={min} /></label>
+    <label>{$ui("Maximum")}<input type="number" step="any" placeholder={$ui("Optional")} bind:value={max} /></label>
   {:else if kind === "proficiency"}
-    <label class="wide">Ranks, lowest first<input bind:value={scale} placeholder="Novice, Adept, Expert" /></label>
+    <label class="wide">{$ui("Ranks, lowest first")}<input bind:value={scale} placeholder={$ui("Novice, Adept, Expert")} /></label>
   {:else if kind === "resource"}
-    <label class="wide">Unit<input bind:value={unit} placeholder="Optional" /></label>
+    <label class="wide">{$ui("Unit")}<input bind:value={unit} placeholder={$ui("Optional")} /></label>
   {/if}
   {#if problem}<span class="wide" role="alert">{problem}</span>{/if}
   <div class="wide">
-    <button type="button" onclick={oncancel}>Cancel field</button>
-    <button type="submit" disabled={!!problem || !name.trim()}>Add to Profile</button>
+    <button type="button" onclick={oncancel}>{$ui("Cancel field")}</button>
+    <button type="submit" disabled={!!problem || !name.trim()}>{$ui("Add to Profile")}</button>
   </div>
 </form>
 

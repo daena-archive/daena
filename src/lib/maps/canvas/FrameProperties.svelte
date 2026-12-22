@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { dimension, position, type Frame, type Rect } from "./model";
 
 let {
@@ -25,25 +26,25 @@ function apply(key: keyof Rect, input: HTMLInputElement) {
 </script>
 
 <section>
-  <h3>Frame</h3>
+  <h3>{$ui("Frame")}</h3>
   <strong>{item.map.name}</strong>
   <p>
     {item.map.archived
-      ? "Archived"
+      ? $ui("Archived")
       : item.map.unavailable
-        ? "Unavailable"
+        ? $ui("Unavailable")
         : item.map.draft
-          ? "New map · Saves with canvas"
-          : "Linked map · Edits update the original"}
+          ? $ui("New map · Saves with canvas")
+          : $ui("Linked map · Edits update the original")}
   </p>
-  <h3>Position and size</h3>
+  <h3>{$ui("Position and size")}</h3>
   <div class="coords">
     {#each fields as [key, label, description] (key)}
       <label
         >{label}
         {#if update}
           <input
-            aria-label={description}
+            aria-label={$ui(description)}
             type="number"
             step="1"
             value={item[key]}
@@ -56,8 +57,8 @@ function apply(key: keyof Rect, input: HTMLInputElement) {
   </div>
   <p>
     {update
-      ? "Changes affect the frame on the board. Map coordinates stay fixed."
-      : "Return to the board to move or resize this frame."}
+      ? $ui("Changes affect the frame on the board. Map coordinates stay fixed.")
+      : $ui("Return to the board to move or resize this frame.")}
   </p>
 </section>
 

@@ -13,6 +13,7 @@
  */
 import { NativeVectorSession } from "$lib/maps/native-vector/session";
 import { tick, untrack } from "svelte";
+import { localizeUi } from "$lib/i18n/ui";
 import type {
   AiEvidence,
   AiStreamEvent,
@@ -2996,7 +2997,7 @@ export class LocationStore {
     if (!this.ctx.adminPlugins) await this.ctx.refreshAdmin();
     const plugin = this.ctx.adminPlugins?.find((entry) => entry.id === surface.pluginId && entry.enabled) ?? null;
     if (!plugin) {
-      this.ctx.setError(`${surface.moduleName} is disabled, so ${surface.title} cannot open.`);
+      this.ctx.setError(localizeUi("{0} is disabled, so {1} cannot open.", surface.moduleName, surface.title));
       return;
     }
     this.sandboxView = {
@@ -4085,7 +4086,12 @@ export class LocationStore {
       const unresolved = Array.isArray(reconcileDetail?.unresolved) ? reconcileDetail.unresolved.length : 0;
       this.mapReconcileNotice =
         unresolved > 0
-          ? `${unresolved} link${unresolved === 1 ? "" : "s"} on this map are unresolved — the features they pointed to were removed or renumbered.`
+          ? localizeUi(
+              unresolved === 1
+                ? "{0} link on this map is unresolved — the feature it pointed to was removed or renumbered."
+                : "{0} links on this map are unresolved — the features they pointed to were removed or renumbered.",
+              unresolved,
+            )
           : "";
       if (this.selected && this.mapLocations.length > 0)
         void this.ctx.project

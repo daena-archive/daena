@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 export function copyBrowserSdk(destination) {
   const source = dirname(fileURLToPath(import.meta.resolve("@daena-archive/plugin-sdk")));
   mkdirSync(destination, { recursive: true });
-  for (const name of ["index", "generated", "maps", "theme"]) {
+  for (const name of ["index", "generated", "maps", "i18n", "theme"]) {
     const module = name === "index" ? "plugin-sdk" : name;
     copyFileSync(join(source, name + ".js"), join(destination, module + ".js"));
     copyFileSync(join(source, name + ".js.map"), join(destination, name + ".js.map"));

@@ -28,6 +28,11 @@ The sandboxed examples use local ES modules, the broker and host-provided
 appearance tokens. Rebuild after SDK changes. Keep the `sandboxed` renderer
 on each UI view and match the HTML body's `data-plugin` to the manifest.
 
+Date Lens and Field Notes include Japanese catalogs in `locales/ja.json`. Run
+`npm run build:plugin-examples` at the repository root before packaging Date Lens to
+copy the compiled SDK into its UI. In Daena, switch the display language while the
+plugin is open to see both the sidebar and the view update.
+
 For a longer workflow, follow the [Continuity Tracker scenario](../../docs/plans/extensions.md#reference-extension--continuity-tracker).
 The separate reference extension keeps stable IDs in project-owned issues.
 The [record example](../../docs/plugins/PLUGIN_SDK.md#project-records-for-continuity-issues)

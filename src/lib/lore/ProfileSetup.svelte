@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import ProfileAncestry from "./ProfileAncestry.svelte";
 import { tick, untrack } from "svelte";
 import { Check, Plus, Search } from "@lucide/svelte";
@@ -87,16 +88,16 @@ const ancestry = $derived(hasDndAncestryField(draft) && matchingDndAncestry(draf
 function types(ids?: string[]) {
   return ids?.length
     ? ids.map((id) => entityTypeOptions.find((o) => o.id === id)?.label ?? id.replace(/^daena\.lore:/, "")).join(", ")
-    : "Universal";
+    : $ui("Universal");
 }
 export function mayDiscard() {
   return (
     !dirty ||
     confirmDialog({
-      title: "Discard starting values?",
-      message: "Your edits and added fields for " + entityName + " will be lost.",
-      confirmLabel: "Discard",
-      cancelLabel: "Keep editing",
+      title: $ui("Discard starting values?"),
+      message: $ui("Your edits and added fields for {0} will be lost.", entityName),
+      confirmLabel: $ui("Discard"),
+      cancelLabel: $ui("Keep editing"),
       danger: true,
     })
   );
@@ -159,65 +160,64 @@ async function add(field: ProfileComponent) {
     <strong
       >{p.name}{#if selected === preset.id}<Check size={15} aria-hidden="true" />{/if}</strong>
     <span
-      >{types(p.entityTypes)} · {p.components.length} fields{#if p.allocation}
-        · {p.allocation.pool} pts{/if}</span>
+      >{$ui(p.components.length === 1 ? "{0} · {1} field" : "{0} · {1} fields", types(p.entityTypes), p.components.length)}{#if p.allocation}
+        {$ui(" · {0} pts", p.allocation.pool)}{/if}</span>
     {#if p.description}<span>{p.description}</span>{/if}
   </button>
 {/snippet}
 
 <div class="setup" inert={busy}>
-  <aside aria-label="Starting point">
+  <aside aria-label={$ui("Starting point")}>
     <label class="search"
       ><Search size={14} aria-hidden="true" /><input
         type="search"
-        aria-label="Search presets"
-        placeholder="Search presets"
+        aria-label={$ui("Search presets")}
+        placeholder={$ui("Search presets")}
         bind:value={search} /></label>
     <button type="button" class="blank" aria-pressed={selected === ""} onclick={() => select("")}
-      ><Plus size={14} />Start blank</button>
+      ><Plus size={14} />{$ui("Start blank")}</button>
     {#if groups.suggested.length}
-      <h3>Suggested</h3>
+      <h3>{$ui("Suggested")}</h3>
       {#each groups.suggested as p (p.id)}{@render card(p)}{/each}
     {/if}
     {#if groups.others.length}
-      <h3>All presets</h3>
+      <h3>{$ui("All presets")}</h3>
       {#each groups.others as group}
         {#if group.genre}<h4>{group.genre}</h4>{/if}
         {#each group.presets as p (p.id)}{@render card(p)}{/each}
       {/each}
     {/if}
-    {#if !filtered.length}<p>No matching presets</p>{/if}
+    {#if !filtered.length}<p>{$ui("No matching presets")}</p>{/if}
   </aside>
-  <section aria-label="Starting values" bind:this={panel}>
+  <section aria-label={$ui("Starting values")} bind:this={panel}>
     <ProfileDefaultPicker {preferences} {ondefault} {presets} {entityType} {entityTypeOptions} {selected} />
     {#if selected === undefined}
-      <h4>Choose a starting point</h4>
-      <p>Select a preset to preview its fields and starting values, or start blank to define your own.</p>
+      <h4>{$ui("Choose a starting point")}</h4>
+      <p>{$ui("Select a preset to preview its fields and starting values, or start blank to define your own.")}</p>
     {:else}
       <div class="heading">
         <div>
-          <h3>Starting values</h3>
-          <h4>{selectedPreset?.document.name ?? (selected ? "Preset copy" : "Blank Profile")}</h4>
+          <h3>{$ui("Starting values")}</h3>
+          <h4>{selectedPreset?.document.name ?? (selected ? $ui("Preset copy") : $ui("Blank Profile"))}</h4>
         </div>
-        {#if !adding}<button type="button" onclick={startField}><Plus size={14} />Add field</button>{/if}
+        {#if !adding}<button type="button" onclick={startField}><Plus size={14} />{$ui("Add field")}</button>{/if}
       </div>
       {#if adding}
         <ProfileFieldForm fields={draft.components} onadd={add} oncancel={() => (adding = false)} />
       {:else if !draft.components.length}
-        <p>Add at least one field. You can leave its value unset.</p>
+        <p>{$ui("Add at least one field. You can leave its value unset.")}</p>
       {/if}
       {#if pool !== undefined}
         <div class="budget">
           <div class="heading">
-            <strong aria-live="polite">{spent} of {pool} assigned</strong>
+            <strong aria-live="polite">{$ui("{0} of {1} assigned", spent, pool)}</strong>
             {#if undo || (counted.length && counted.every((c) => c.min <= 0 && c.max >= 0))}
               <button type="button" onclick={redistribute}
-                >{undo ? "Undo redistribution" : "Distribute from zero"}</button>
+                >{undo ? $ui("Undo redistribution") : $ui("Distribute from zero")}</button>
             {/if}
           </div>
-          <progress aria-label="Assigned points" max={pool || 1} value={Math.max(0, Math.min(spent, pool))}></progress>
-          {#if spent === pool}Lower another attribute to free points.{:else if spent > pool}{spent - pool} over the suggested
-            budget. You can still create this Profile.{:else}{pool - spent} points available.{/if}
+          <progress aria-label={$ui("Assigned points")} max={pool || 1} value={Math.max(0, Math.min(spent, pool))}></progress>
+          {#if spent === pool}{$ui("Lower another attribute to free points.")}{:else if spent > pool}{$ui("{0} over the suggested budget. You can still create this Profile.", spent - pool)}{:else}{$ui("{0} points available.", pool - spent)}{/if}
         </div>
       {/if}
       {#if hasDndAncestryField(draft)}
@@ -237,14 +237,14 @@ async function add(field: ProfileComponent) {
 </div>
 {#if errors.length}<p class="error" role="alert">{errors[0]}</p>{/if}
 <footer class="dialog-footer">
-  <button type="button" disabled={busy} onclick={onmanage}>Presets</button>
-  <span>{entityName} · {draft.components.length} fields · {filled} set</span>
-  <button type="button" disabled={busy} onclick={oncancel}>Cancel</button>
+  <button type="button" disabled={busy} onclick={onmanage}>{$ui("Presets")}</button>
+  <span>{$ui(draft.components.length === 1 ? "{0} · {1} field · {2} set" : "{0} · {1} fields · {2} set", entityName, draft.components.length, filled)}</span>
+  <button type="button" disabled={busy} onclick={oncancel}>{$ui("Cancel")}</button>
   <button
     class="primary-button"
     type="button"
     disabled={busy || adding || !draft.components.length || !!errors.length}
-    onclick={() => oncreate(capturePresetDefaults(draft, defaults))}>{busy ? "Creating…" : "Create Profile"}</button>
+    onclick={() => oncreate(capturePresetDefaults(draft, defaults))}>{busy ? $ui("Creating…") : $ui("Create Profile")}</button>
 </footer>
 
 <style>

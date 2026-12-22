@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import MarkdownNode from "./MarkdownNode.svelte";
 import { normalizeHexColor } from "./color.ts";
 import { nodeText } from "./text.ts";
@@ -221,8 +222,8 @@ function openEntity(event: MouseEvent) {
     data-spoiler
     role="button"
     tabindex="0"
-    title="Click to reveal spoiler"
-    aria-label="Spoiler, click to reveal"
+    title={$ui("Click to reveal spoiler")}
+    aria-label={$ui("Spoiler, click to reveal")}
     onclick={(event: MouseEvent) => (event.currentTarget as HTMLElement).classList.toggle("revealed")}
     onkeydown={(event: KeyboardEvent) => {
       if (event.key === "Enter" || event.key === " ") {
@@ -269,9 +270,9 @@ function openEntity(event: MouseEvent) {
     data-entity-id={id}
     data-is-custom={custom ? "true" : undefined}
     title={archived
-      ? "Archived entry. Restore it from Quick Open → Open Archive."
+      ? $ui("Archived entry. Restore it from Quick Open → Open Archive.")
       : missing
-        ? "Missing entity"
+        ? $ui("Missing entity")
         : undefined}
     onclick={openEntity}
     onauxclick={openEntity}>

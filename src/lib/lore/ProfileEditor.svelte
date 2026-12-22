@@ -1,4 +1,7 @@
 <script lang="ts">
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { profileKindCopy, profileComponentCopy, presetCopy } from "../i18n/profile-copy.ts";
+import { ui } from "$lib/i18n/ui";
 import { tick, untrack } from "svelte";
 import { X } from "@lucide/svelte";
 import { confirmDialog, saveDiscardDialog } from "$lib/dialogs.svelte";
@@ -134,14 +137,16 @@ const editing = $derived(edit !== null || draft !== null);
 const locked = $derived(changes.length > 0);
 const saveLabel = $derived(
   mode === "customize"
-    ? "Save this Profile"
+    ? $ui("Save this Profile")
     : mode === "starting"
-      ? "Save starting values"
+      ? $ui("Save starting values")
       : mode === "remove" || (edit?.target && count && !editPatches(edit).length)
-        ? "Confirm removal"
+        ? $ui("Confirm removal")
         : edit?.target && !count
-          ? "Save reason"
-          : "Save " + count + (count === 1 ? " change" : " changes"),
+          ? $ui("Save reason")
+          : count === 1
+            ? $ui("Save {0} change", count)
+            : $ui("Save {0} changes", count),
 );
 
 function label(d: CalendarDate) {
@@ -425,12 +430,12 @@ async function unlink(row: (typeof sequence)[number]) {
   }
   if (
     !(await confirmDialog({
-      title: "Keep as a manual change?",
-      message:
-        "Keep the same values and order on " +
-        label(when) +
-        ". Later values stay unchanged. Moving the event will no longer move this entry.",
-      confirmLabel: "Unlink",
+      title: $ui("Keep as a manual change?"),
+      message: $ui(
+        "Keep the same values and order on {0}. Later values stay unchanged. Moving the event will no longer move this entry.",
+        label(when),
+      ),
+      confirmLabel: $ui("Unlink"),
     }))
   )
     return;
@@ -459,9 +464,9 @@ async function removeProfile() {
     !stored ||
     busy ||
     !(await confirmDialog({
-      title: "Remove Profile?",
-      message: "Remove " + entityName + "’s Profile, history and event links? Events and other participants remain.",
-      confirmLabel: "Remove Profile",
+      title: $ui("Remove Profile?"),
+      message: $ui("Remove {0}’s Profile, history and event links? Events and other participants remain.", entityName),
+      confirmLabel: $ui("Remove Profile"),
       danger: true,
     }))
   )
@@ -479,14 +484,18 @@ async function removeProfile() {
 }
 </script>
 
-{#if loading}<p>Loading Profile…</p>
+{#if loading}<p>{$ui("Loading Profile…")}</p>
 {:else}
   {#if stored}<p>
-      {profilePresetLabel(stored.value.presetOrigin, presets) || "Profile"} · {stored.value.components.length} fields
+      {$ui(
+        "{0} · {1} fields",
+        profilePresetLabel(stored.value.presetOrigin, presets) || $ui("Profile"),
+        stored.value.components.length,
+      )}
     </p>{/if}
-  {#if error && !open}<p role="alert">{error}</p>{/if}
+  {#if error && !open}<p role="alert">{$nativeErrorText(error)}</p>{/if}
   <button class="primary-button inspector" type="button" onclick={() => (open = true)}
-    >{stored ? "Edit Profile" : "Add Profile"}</button>
+    >{stored ? $ui("Edit Profile") : $ui("Add Profile")}</button>
 {/if}
 
 {#snippet dateControl(title: string)}
@@ -507,7 +516,7 @@ async function removeProfile() {
 
 {#if open}
   <div class="overlay" role="presentation" inert={!!manager}>
-    <button class="backdrop" type="button" tabindex="-1" aria-label="Close Profile" onclick={close}></button>
+    <button class="backdrop" type="button" tabindex="-1" aria-label={$ui("Close Profile")} onclick={close}></button>
     <div
       class="dialog"
       role="dialog"
@@ -518,13 +527,13 @@ async function removeProfile() {
       onkeydown={onkey}>
       <header>
         <div>
-          <small>PROFILE</small>
+          <small>{$ui("PROFILE")}</small>
           <h2 id="profile-editor-title">{entityName}</h2>
         </div>
-        <button type="button" aria-label="Close Profile" disabled={busy} onclick={close}><X size={16} /></button>
+        <button type="button" aria-label={$ui("Close Profile")} disabled={busy} onclick={close}><X size={16} /></button>
       </header>
-      {#if error}<p class="banner" role="alert">{error}</p>{/if}
-      {#if loading || !preferences}<p>Loading Profile…</p>
+      {#if error}<p class="banner" role="alert">{$nativeErrorText(error)}</p>{/if}
+      {#if loading || !preferences}<p>{$ui("Loading Profile…")}</p>
       {:else if !stored}
         <ProfileSetup
           bind:this={setup}
@@ -542,34 +551,34 @@ async function removeProfile() {
       {:else}
         <div class="body" bind:this={body} inert={busy}>
           {#if external}<p role="alert">
-              Saved data changed. Your draft is preserved. Return to the Profile to reload saved values.
+              {$ui("Saved data changed. Your draft is preserved. Return to the Profile to reload saved values.")}
             </p>{/if}
-          {#if stored.invalid}<p>This Profile cannot be edited.</p>
+          {#if stored.invalid}<p>{$ui("This Profile cannot be edited.")}</p>
           {:else if mode === "choose"}
-            <h3>Record change</h3>
-            {@render dateControl("Change date")}
+            <h3>{$ui("Record change")}</h3>
+            {@render dateControl($ui("Change date"))}
             <div class="line">
               <button type="button" disabled={!date || invalid} onclick={() => date && begin(date)}
-                >{date && unlinkedChangeAt(changes, date) ? "Edit manual entry" : "Set values"}</button>
+                >{date && unlinkedChangeAt(changes, date) ? $ui("Edit manual entry") : $ui("Set values")}</button>
             </div>
-            {#if search}<h3>Or choose a dated Timeline event</h3>
+            {#if search}<h3>{$ui("Or choose a dated Timeline event")}</h3>
               <AsyncEntityPicker
                 {search}
                 entityTypes={["daena.timeline:event", "daena.timeline:encounter"]}
-                placeholder="Find event…"
-                ariaLabel="Find Timeline event"
-                resultsSectionLabel="Events"
+                placeholder={$ui("Find event…")}
+                ariaLabel={$ui("Find Timeline event")}
+                resultsSectionLabel={$ui("Events")}
                 dropdown={false}
                 onSelect={(e) => chooseEvent(e.id)} />
             {/if}
           {:else if edit}
             <h3>
-              {mode === "remove" ? "Review removal" : edit.target ? "Edit entry" : "Record change"} · {label(edit.date)}
+              {mode === "remove" ? $ui("Review removal") : edit.target ? $ui("Edit entry") : $ui("Record change")} · {label(edit.date)}
             </h3>
             <ProfileChangeForm {edit} {names} remove={mode === "remove"} onchange={(next) => (edit = next)} />
           {:else if draft && mode === "customize"}
-            <h3>Customize this Profile · {entityName}</h3>
-            <p>Changes apply only to this Profile. Starting values and existing history are preserved.</p>
+            <h3>{$ui("Customize this Profile · {0}", entityName)}</h3>
+            <p>{$ui("Changes apply only to this Profile. Starting values and existing history are preserved.")}</p>
             <ProfileDefinitionEditor
               document={draft}
               original={stored.value}
@@ -577,8 +586,11 @@ async function removeProfile() {
               {changes}
               onchange={(next) => (draft = next)} />
           {:else if draft}
-            <h3>Edit starting values</h3>
-            {#if draft.allocation}<p>{allocationRemaining(draft)} points remaining · suggested budget</p>{/if}
+            <h3>{$ui("Edit starting values")}</h3>
+            {#if draft.allocation}
+              {@const remaining = allocationRemaining(draft)}
+              <p>{$ui(remaining === 1 ? "{0} point remaining · suggested budget" : "{0} points remaining · suggested budget", remaining)}</p>
+            {/if}
             {#if hasDndAncestryField(draft)}<ProfileAncestry profile={draft} onchange={(next) => (draft = next)} />{/if}
             <ProfileValueEditor
               profile={draft}
@@ -595,7 +607,7 @@ async function removeProfile() {
                     view = choice as typeof view;
                     invalid = false;
                     error = "";
-                  }}>{choice}</button>
+                  }}>{choice === "Starting values" ? $ui("Starting values") : choice === "As of" ? $ui("As of") : $ui("Latest")}</button>
               {/each}
               <span class="spacer"></span>
               {#if !locked && view !== "As of"}<button
@@ -603,7 +615,7 @@ async function removeProfile() {
                   onclick={() => {
                     mode = "starting";
                     draft = stored!.value;
-                  }}>Edit starting values</button
+                  }}>{$ui("Edit starting values")}</button
                 >{/if}
               <button
                 type="button"
@@ -613,20 +625,20 @@ async function removeProfile() {
                   if (view !== "As of" || invalid) showDate(null);
                   mode = "choose";
                   error = "";
-                }}>Record change</button>
+                }}>{$ui("Record change")}</button>
             </div>
             {#if view === "As of"}{@render dateControl("As of")}{/if}
-            <div class="line tabs" role="tablist" aria-label="Profile sections">
+            <div class="line tabs" role="tablist" aria-label={$ui("Profile sections")}>
               {#each ["Overview", "Values", "History"] as section}
                 <button
                   type="button"
                   aria-selected={tab === section}
                   role="tab"
-                  onclick={() => (tab = section as typeof tab)}>{section}</button>
+                  onclick={() => (tab = section as typeof tab)}>{$ui(section)}</button>
               {/each}
             </div>
             {#if tab === "History"}
-              <p>All dates · Entries on the same date apply from top to bottom.</p>
+              <p>{$ui("All dates · Entries on the same date apply from top to bottom.")}</p>
               {#each sequence as row (row.change.id)}
                 {@const eventId = row.change.value.eventId}
                 <article>
@@ -638,28 +650,28 @@ async function removeProfile() {
                         tab = "Overview";
                       }}>{label(row.date)}</button>
                     {#if eventId}<button type="button" onclick={() => begin(row.date, eventId, row.change.id)}
-                        >{names.get(eventId) ?? "Timeline event"}</button
-                      >{:else}<strong>Manual</strong>{/if}
+                        >{names.get(eventId) ?? $ui("Timeline event")}</button
+                      >{:else}<strong>{$ui("Manual")}</strong>{/if}
                     <span class="spacer"></span>
-                    <button type="button" onclick={() => begin(row.date, eventId, row.change.id)}>Edit entry</button>
-                    {#if eventId}<button type="button" onclick={() => unlink(row)}>Unlink</button>{/if}
+                    <button type="button" onclick={() => begin(row.date, eventId, row.change.id)}>{$ui("Edit entry")}</button>
+                    {#if eventId}<button type="button" onclick={() => unlink(row)}>{$ui("Unlink")}</button>{/if}
                     <button type="button" onclick={() => begin(row.date, eventId, row.change.id, true)}
-                      >Remove entry</button>
+                      >{$ui("Remove entry")}</button>
                   </div>
                   {#each transitions(row.before, row.after) as d}<p>
-                      {d.name} · {d.from} → {d.to}{d.derived ? " (calculated)" : ""}
+                      {d.name} · {d.from} → {d.to}{d.derived ? $ui(" (calculated)") : ""}
                     </p>{:else}<p>
-                      Existing value retained · {row.change.value.patches
+                      {$ui("Existing value retained")} · {row.change.value.patches
                         .map((p) => row.after.components.find((c) => c.id === p.componentId)?.name ?? p.componentId)
                         .join(", ")}
                     </p>{/each}
                   {#if row.change.value.reason}<p>{row.change.value.reason}</p>{/if}
                 </article>
-              {:else}<p>No dated changes yet.</p>{/each}
+              {:else}<p>{$ui("No dated changes yet.")}</p>{/each}
               {#each skipped as row}<p role="alert">
-                  {row.error ?? "Missing or undated event"} · {row.value.reason || row.value.eventId || row.id} · Excluded
+                  {row.error ?? $ui("Missing or undated event")} · {row.value.reason || row.value.eventId || row.id} · {$ui("Excluded")}
                 </p>{/each}
-            {:else if !current}<p>Choose a valid date to view these values.</p>
+            {:else if !current}<p>{$ui("Choose a valid date to view these values.")}</p>
             {:else if tab === "Overview"}
               <ProfileCard
                 profile={current}
@@ -680,16 +692,16 @@ async function removeProfile() {
         {#if problems.length}<p class="banner" role="alert">{problems[0]}</p>{/if}
         <footer class="dialog-footer">
           {#if mode === "read"}
-            <button type="button" class="danger" disabled={busy} onclick={removeProfile}>Remove Profile</button>
+            <button type="button" class="danger" disabled={busy} onclick={removeProfile}>{$ui("Remove Profile")}</button>
             <span class="spacer"></span>
             {#if !stored.invalid}
-              <button type="button" disabled={busy} onclick={() => customize()}>Customize this Profile</button>
-              <button type="button" disabled={busy} onclick={() => (manager = "save")}>Save as Preset</button>
+              <button type="button" disabled={busy} onclick={() => customize()}>{$ui("Customize this Profile")}</button>
+              <button type="button" disabled={busy} onclick={() => (manager = "save")}>{$ui("Save as Preset")}</button>
             {/if}
-            <button type="button" disabled={busy} onclick={() => (manager = "manage")}>Manage presets</button>
-            <button class="primary-button" type="button" disabled={busy} onclick={close}>Done</button>
+            <button type="button" disabled={busy} onclick={() => (manager = "manage")}>{$ui("Manage presets")}</button>
+            <button class="primary-button" type="button" disabled={busy} onclick={close}>{$ui("Done")}</button>
           {:else}
-            <button type="button" disabled={busy} onclick={leave}>Back to Profile</button>
+            <button type="button" disabled={busy} onclick={leave}>{$ui("Back to Profile")}</button>
             {#if editing}
               <span class="spacer"></span>
               <button
@@ -699,7 +711,7 @@ async function removeProfile() {
                   !!problems.length ||
                   (mode !== "remove" && !dirty) ||
                   !!(edit && !edit.target && !count)}
-                onclick={save}>{busy ? "Saving…" : saveLabel}</button>
+                onclick={save}>{busy ? $ui("Saving…") : saveLabel}</button>
             {/if}
           {/if}
         </footer>

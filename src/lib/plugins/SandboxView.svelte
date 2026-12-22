@@ -1,4 +1,6 @@
 <script lang="ts">
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { ui } from "$lib/i18n/ui";
 import { onMount, tick } from "svelte";
 import { project } from "$lib/project/client";
 import {
@@ -169,7 +171,7 @@ onMount(() => {
         lastBoundsKey = null;
         // With reuse=false the native mount itself replaces the previous document.
         const bounds = currentBounds();
-        if (!bounds) throw new Error("sandbox view container is unavailable");
+        if (!bounds) throw new Error($ui("sandbox view container is unavailable"));
         const serialisedState = moduleState ? JSON.stringify(moduleState) : undefined;
         const self = { pluginId: mountedPluginId, instanceId: mountedInstanceId };
         const mountKey = webviewMountKey(mountedPluginId, {
@@ -245,9 +247,7 @@ onMount(() => {
     data-plugin-id={pluginId}
     data-instance-id={instanceId}
     aria-busy={!hostMounted}>
-    {#if error}<p class="sandbox-view-error">{error}</p>{:else if !hostMounted}<p class="sandbox-view-loading">
-        Loading plugin view…
-      </p>{/if}
+    {#if error}<p class="sandbox-view-error">{$nativeErrorText(error)}</p>{:else if !hostMounted}<p class="sandbox-view-loading">{$ui("Loading plugin view…")}</p>{/if}
   </div>
 </section>
 

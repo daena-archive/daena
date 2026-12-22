@@ -1,4 +1,6 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { onMount, untrack } from "svelte";
 import { newVectorLayer, type MapDocument } from "../editor";
 import { coordinateSpaceFromDescriptor } from "../editor/coordinate-space";
@@ -88,10 +90,10 @@ const outside = $derived(
 );
 function describe(space: import("../../../../packages/plugin-sdk/src/maps").MapCoordinateSpace) {
   return space.kind === "image"
-    ? "Image pixels · Y down"
+    ? $ui("Image pixels · Y down")
     : space.kind === "geographic"
-      ? "Longitude / latitude · Y up"
-      : space.units.label + " · Y up";
+      ? $ui("Longitude / latitude · Y up")
+      : $ui("{0} · Y up", space.units.label);
 }
 function withoutImage(source: ReadonlyMap<string, string>, id: string) {
   const next = new Map(source);
@@ -170,49 +172,49 @@ onMount(() => {
 <dialog
   bind:this={dialog}
   class:copying={!!copy}
-  aria-label={copy ? "Copy to frame" : "Import into canvas"}
+  aria-label={copy ? $ui("Copy to frame") : $ui("Import into canvas")}
   oncancel={(e) => {
     e.preventDefault();
     if (!busy) cancel();
   }}>
-  <h2>{copy ? "Copy to frame" : file.name}</h2>
+  <h2>{copy ? $ui("Copy to frame") : file.name}</h2>
   {#if copy}
-    <p>From <strong>{copy.source}</strong> · {describe(copy.space)}</p>
+    <p>{$ui("From {0} · {1}", copy.source, describe(copy.space))}</p>
     <span class="info">{copy.layers.map((layer) => layer.name).join(" · ")} · </span>
   {/if}
-  <span class="info">{file.kind !== "geojson" ? file.width + " × " + file.height + " pixels" : shapeCounts}</span>
+  <span class="info">{file.kind !== "geojson" ? $ui("{0} × {1} pixels", file.width, file.height) : shapeCounts}</span>
   {#if copy}
     <label
-      >Destination
+      >{$ui("Destination")}
       <select
-        aria-label="Copy destination"
+        aria-label={$ui("Copy destination")}
         value={targetId}
         disabled={busy}
         onchange={(event) => chooseTarget(event.currentTarget.value)}>
         {#each copyTargets as item (item.id)}
-          <option value={item.id}>{item.name}{item.linked ? " · Linked" : ""}</option>
+          <option value={item.id}>{item.name}{item.linked ? $ui(" · Linked") : ""}</option>
         {/each}
       </select>
     </label>
     <p>
       {describe(space)} · {copyTargets.find((item) => item.id === targetId)?.linked
-        ? "Save this map to update all its placements."
-        : "Saves with the canvas."}
+        ? $ui("Save this map to update all its placements.")
+        : $ui("Saves with the canvas.")}
     </p>
     <div class="copy-note">
       <strong
-        >New {copy.layers.length === 1 ? "layer" : "layers"} · {copyLayers(copy, target, locked)
+        >{$ui(copy.layers.length === 1 ? "New layer · {0}" : "New layers · {0}", copyLayers(copy, target, locked)
           .map((layer) => layer.name)
-          .join(" · ")}</strong>
-      Independent shapes and layers get new IDs. Lore links stay with the originals.
+          .join(" · "))}</strong>
+      {$ui("Independent shapes and layers get new IDs. Lore links stay with the originals.")}
     </div>
   {:else}
-    <p>Destination <strong>{destination}</strong> · {describe(space)}</p>
+    <p>{$ui("Destination {0} · {1}", destination, describe(space))}</p>
   {/if}
   <svg
     bind:this={svg}
     viewBox={backdrop.viewBox}
-    aria-label="Placement preview"
+    aria-label={$ui("Placement preview")}
     role="img"
     class:interactive={adjust}
     onpointerdown={start}
@@ -250,34 +252,34 @@ onMount(() => {
     {/if}
   </svg>
   <small
-    >Source bounds · {bounds.join(", ")}{file.kind === "geojson" && file.collection.features.length > 500
-      ? " · Preview shows 500 shapes"
+    >{$ui("Source bounds · {0}", bounds.join(", "))}{file.kind === "geojson" && file.collection.features.length > 500
+      ? $ui(" · Preview shows 500 shapes")
       : ""}</small>
   {#if copy}
-    {#if !placementError}<small class="preview-key">Blue marks the copy. Original styles are preserved.</small>{/if}
-    {#if placementError}<p role="alert">{placementError}</p>
+    {#if !placementError}<small class="preview-key">{$ui("Blue marks the copy. Original styles are preserved.")}</small>{/if}
+    {#if placementError}<p role="alert">{$nativeErrorText(placementError)}</p>
     {:else}
-      <small>Placed bounds · {box.map((n) => Number(n.toFixed(3))).join(", ")}</small>
-      {#if outside}<p role="alert">Outside the destination map. Adjust placement or choose another frame.</p>{/if}
+      <small>{$ui("Placed bounds · {0}", box.map((n) => Number(n.toFixed(3))).join(", "))}</small>
+      {#if outside}<p role="alert">{$ui("Outside the destination map. Adjust placement or choose another frame.")}</p>{/if}
       {#if adjust && (copy.space.kind === "image") !== down}<p>
-          Y runs in opposite directions. Use Flip Y to preserve orientation.
+          {$ui("Y runs in opposite directions. Use Flip Y to preserve orientation.")}
         </p>{/if}
     {/if}
   {/if}
   {#if !target && file.kind === "geojson" && !copy}
     <label
-      >Coordinates
+      >{$ui("Coordinates")}
       <select value={coordinates} onchange={(event) => (coordinates = event.currentTarget.value)}>
-        <option value="local">Local world units</option>
-        <option value="geographic">Longitude / latitude (EPSG:4326)</option>
+        <option value="local">{$ui("Local world units")}</option>
+        <option value="geographic">{$ui("Longitude / latitude (EPSG:4326)")}</option>
       </select>
     </label>
   {/if}
   {#if adjust}
     <div class="row">
-      <button disabled={busy} onclick={() => (placement = { ...identity })}>Keep coordinates</button>
+      <button disabled={busy} onclick={() => (placement = { ...identity })}>{$ui("Keep coordinates")}</button>
       <button disabled={busy} onclick={() => (placement = fitPlacement(bounds, space, placement.flip))}
-        >Fit to map</button>
+        >{$ui("Fit to map")}</button>
       {#if file.kind === "geojson"}
         <label
           ><input
@@ -288,47 +290,47 @@ onMount(() => {
                 ...placement,
                 flip: !placement.flip,
                 y: placement.y + (placement.flip ? -1 : 1) * (bounds[1] + bounds[3]) * placement.scale,
-              })} />Flip Y</label>
+              })} />{$ui("Flip Y")}</label>
       {/if}
     </div>
     <div class="row numbers">
-      <label>Scale<input type="number" step="any" min="0" bind:value={placement.scale} /></label>
-      <label>X offset<input type="number" step="any" bind:value={placement.x} /></label>
-      <label>Y offset<input type="number" step="any" bind:value={placement.y} /></label>
+      <label>{$ui("Scale")}<input type="number" step="any" min="0" bind:value={placement.scale} /></label>
+      <label>{$ui("X offset")}<input type="number" step="any" bind:value={placement.x} /></label>
+      <label>{$ui("Y offset")}<input type="number" step="any" bind:value={placement.y} /></label>
     </div>
     <small
-      >Drag to position or use the blue handle to resize. Only incoming content moves. {file.kind === "geojson"
-        ? "Alignment changes coordinates without reprojecting."
-        : ""}</small>
+      >{file.kind === "geojson"
+        ? $ui("Drag to position or use the blue handle to resize. Only incoming content moves. Alignment changes coordinates without reprojecting.")
+        : $ui("Drag to position or use the blue handle to resize. Only incoming content moves.")}</small>
   {/if}
   {#if file.kind !== "geojson"}
     <label
-      >Opacity <input type="range" min="0" max="1" step=".05" bind:value={opacity} />
+      >{$ui("Opacity")} <input type="range" min="0" max="1" step=".05" bind:value={opacity} />
       {Math.round(opacity * 100)}%</label>
   {/if}
   <label
     ><input type="checkbox" bind:checked={locked} />{file.kind !== "geojson"
-      ? "Lock background"
+      ? $ui("Lock background")
       : copy
-        ? "Lock copied layers"
-        : "Lock imported layer"}</label>
-  {#if error}<p role="alert">{error}</p>{/if}
+        ? $ui("Lock copied layers")
+        : $ui("Lock imported layer")}</label>
+  {#if error}<p role="alert">{$nativeErrorText(error)}</p>{/if}
   <footer>
-    <button disabled={busy} onclick={cancel}>Cancel</button>
+    <button disabled={busy} onclick={cancel}>{$ui("Cancel")}</button>
     <button class="primary" disabled={busy || !valid || !!placementError || outside} onclick={() => void submit()}
       >{busy
-        ? "Checking…"
+        ? $ui("Checking…")
         : copy
           ? target
-            ? "Copy into frame"
-            : "Create independent frame"
+            ? $ui("Copy into frame")
+            : $ui("Create independent frame")
           : !target
-            ? "Create frame"
+            ? $ui("Create frame")
             : file.kind === "position"
-              ? "Apply placement"
+              ? $ui("Apply placement")
               : file.kind === "image"
-                ? "Add background"
-                : "Add layer"}</button>
+                ? $ui("Add background")
+                : $ui("Add layer")}</button>
   </footer>
 </dialog>
 

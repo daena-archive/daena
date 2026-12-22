@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { houseTreeTabPresentation, inactiveTabTooltip } from "../src/lib/shell/breadcrumbs.ts";
+import { houseTreeTabPresentation, inactiveTabLabels } from "../src/lib/shell/breadcrumbs.ts";
+import { setDisplayLanguage } from "../src/lib/i18n/index.ts";
 import {
   TAB_GROUP_LIMIT,
   TABS_STATE_VERSION,
@@ -172,6 +173,18 @@ const plugin = {
   ];
   const restored = parseTabsState(serializeTabsState(stripOf(saved, "home")));
   const [library, wikiTab, graph, tool, tree] = activeGroup(restored).tabs;
+  const inactiveTabTooltip = (...args) => inactiveTabLabels(...args).tooltip;
+  const projection = {
+    location: { ...writing, section: "timeline", view: "timeline" },
+    icon: { kind: "section", section: "timeline" },
+  };
+  setDisplayLanguage("ja");
+  if (process.env.DAENA_CHECK_TRANSLATIONS) {
+    assert.deepEqual(inactiveTabLabels(projection, "Timeline"), { title: "年表", tooltip: "年表" });
+  }
+  assert.equal(inactiveTabLabels(library, "Timeline").title, "Timeline", "preserve author names");
+  setDisplayLanguage("en");
+  assert.deepEqual(inactiveTabLabels(projection, "年表"), { title: "Timeline", tooltip: "Timeline" });
   assert.equal(inactiveTabTooltip(library, "Renamed"), "Lore library / Renamed");
   assert.equal(inactiveTabTooltip(wikiTab, "Renamed"), "Lore library / Wiki / Renamed");
   assert.equal(inactiveTabTooltip(graph, graph.title), "Lore library / Graph");

@@ -12,6 +12,7 @@ import {
   Plug,
   Sparkles,
 } from "@lucide/svelte";
+import { ui } from "$lib/i18n/ui";
 import { capabilityDescription, groupPermissions, type PermissionScope } from "./labels";
 
 let {
@@ -64,8 +65,8 @@ const id = $props.id();
         <span>{@render explanation()}</span>
         {#if granted}
           <span class="state" class:allowed={enabled && allowed}>
-            {#if enabled && allowed}<Check size={14} aria-hidden="true" /> Granted
-            {:else}<Minus size={14} aria-hidden="true" /> {enabled ? "Not granted" : "Inactive"}{/if}
+            {#if enabled && allowed}<Check size={14} aria-hidden="true" /> {$ui("Granted")}
+            {:else}<Minus size={14} aria-hidden="true" /> {enabled ? $ui("Not granted") : $ui("Inactive")}{/if}
           </span>
         {/if}
       {/if}
@@ -79,10 +80,12 @@ const id = $props.id();
     {@const count = items.filter((cap) => granted?.includes(cap)).length}
     {#snippet heading()}
       <Icon size={16} aria-hidden="true" />
-      <strong>{sections[scope].title}</strong>
+      <strong>{$ui(sections[scope].title)}</strong>
       {#if granted}
         <span class="count"
-          >{enabled ? `${count} of ${items.length} ${toggle ? "selected" : "granted"}` : "Inactive"}</span>
+          >{enabled
+            ? $ui(toggle ? "{0} of {1} selected" : "{0} of {1} granted", count, items.length)
+            : $ui("Inactive")}</span>
       {/if}
     {/snippet}
     <div class="group" class:change={scope === "change"}>
@@ -99,7 +102,7 @@ const id = $props.id();
       {/if}
     </div>
   {:else}
-    <span>No permissions requested.</span>
+    <span>{$ui("No permissions requested.")}</span>
   {/each}
 </div>
 

@@ -1,4 +1,6 @@
 <script lang="ts">
+import { displayLanguage } from "$lib/i18n";
+import { ui } from "$lib/i18n/ui";
 import { onDestroy, onMount } from "svelte";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -47,11 +49,11 @@ let {
 
 const PREVIEW_WIDTH = 1024;
 const PREVIEW_HEIGHT = 512;
-const PRESETS = [
-  { label: "2K", width: 2048, height: 1024 },
-  { label: "Print 4K", width: 4096, height: 2048 },
-  { label: "Print 8K", width: 8192, height: 4096 },
-] as const;
+const PRESETS = $derived([
+  { label: $ui("2K"), width: 2048, height: 1024 },
+  { label: $ui("Print 4K"), width: 4096, height: 2048 },
+  { label: $ui("Print 8K"), width: 8192, height: 4096 },
+] as const);
 
 const VIEWER_ROLE_ALIASES: Record<string, string[]> = {
   ocean: ["ocean"],
@@ -83,7 +85,7 @@ function viewerLayerEnabled(atlasLayerId: string): boolean | null {
 }
 
 function styleLabel(id: string) {
-  return atlasStyleLabel(id);
+  return $ui(atlasStyleLabel(id));
 }
 
 let capabilities = $state<AtlasRenderCapabilities | null>(null);
@@ -299,14 +301,14 @@ function applyStatus(status: AtlasJobStatus) {
     status.currentContentGeneration > status.capturedContentGeneration
   ) {
     notice =
-      "The project changed after this render. The image is from the captured generation. Render again to update.";
+      $ui("The project changed after this render. The image is from the captured generation. Render again to update.");
   }
 }
 
 async function loadCapabilities() {
   capabilities = await project.atlasCapabilities(mapId);
   if (!capabilities.supported) {
-    notice = "This map provider does not support atlas rendering.";
+    notice = $ui("This map provider does not support atlas rendering.");
     return;
   }
   styleId = capabilities.styles[0] ?? "daena-atlas-relief";
@@ -375,7 +377,7 @@ async function saveExport() {
   try {
     const status = await project.atlasArtifactSave(exportJob.jobId);
     applyStatus(status);
-    if (status.state === "saved") notice = `Saved atlas ${format.toUpperCase()}.`;
+    if (status.state === "saved") notice = $ui("Saved atlas {0}.", format.toUpperCase());
   } catch (error) {
     notice = error instanceof Error ? error.message : String(error);
   }
@@ -415,7 +417,7 @@ async function savePreset() {
     });
     capabilities = await project.atlasCapabilities(mapId);
     onpresetssaved?.(capabilities.presets);
-    notice = "Saved atlas preset.";
+    notice = $ui("Saved atlas preset.");
   } catch (error) {
     notice = error instanceof Error ? error.message : String(error);
   }
@@ -513,25 +515,25 @@ onDestroy(() => {
 });
 </script>
 
-<div class="atlas-modal" role="dialog" aria-modal="true" aria-label="Export atlas">
-  <button type="button" class="atlas-backdrop" aria-label="Close export" onclick={() => onclose?.()}></button>
+<div class="atlas-modal" role="dialog" aria-modal="true" aria-label={$ui("Export atlas")}>
+  <button type="button" class="atlas-backdrop" aria-label={$ui("Close export")} onclick={() => onclose?.()}></button>
   <section class="atlas-panel">
     <header>
       <div>
-        <span>ATLAS EXPORT</span>
-        <strong>Render atlas map</strong>
+        <span>{$ui("ATLAS EXPORT")}</span>
+        <strong>{$ui("Render atlas map")}</strong>
       </div>
-      <button type="button" onclick={() => onclose?.()}>Close</button>
+      <button type="button" onclick={() => onclose?.()}>{$ui("Close")}</button>
     </header>
     <div class="preview-frame">
       {#if previewUrl}
-        <img src={previewUrl} alt="Atlas preview" />
+        <img src={previewUrl} alt={$ui("Atlas preview")} />
       {:else}
-        <div class="preview-empty">Preview will appear here</div>
+        <div class="preview-empty">{$ui("Preview will appear here")}</div>
       {/if}
       {#if busyPreview || (previewJob && previewJob.state !== "ready-to-save" && previewJob.state !== "failed" && previewJob.state !== "cancelled")}
         <div class="map-busy" role="status">
-          <strong>{previewJob?.stage ?? "Rendering preview…"}</strong>
+          <strong>{$ui(previewJob?.stage ?? "Rendering preview…")}</strong>
           {#if previewJob}<span>{previewJob.completed} / {previewJob.total}</span>{/if}
         </div>
       {/if}
@@ -539,36 +541,34 @@ onDestroy(() => {
     {#if terrainStyle}
       <div class="preview-note">
         {#if useTerrain}
-          {seedExtent ? "Regional" : "World"}
-          {styleLabel(styleId)} uses Studio terrain and saved overlays. Detail follows the output scale up to zoom 12. Streams
-          appear from zoom 8.
-          {#if format !== "png"}Terrain is a raster with vector paths and label outlines.{/if}
+          {$ui("{0} {1} uses Studio terrain and saved overlays. Detail follows the output scale up to zoom 12. Streams appear from zoom 8.", seedExtent ? $ui("Regional") : $ui("World"), styleLabel(styleId))}
+          {#if format !== "png"}{$ui("Terrain is a raster with vector paths and label outlines.")}{/if}
         {:else}
-          Preview and export use the older terrain renderer.
-          {#if format !== "png"}Legacy exports embed a flattened image.{/if}
-          {#if styleId === TERRAIN_IMAGERY_STYLE_ID}Imagery prints in Elevation colours.{/if}
-          {#if streamsRequested}Studio streams are saved in presets but omitted from the image.{/if}
-          River paths, shorelines and detail can differ from Studio.
+          {$ui("Preview and export use the older terrain renderer.")}
+          {#if format !== "png"}{$ui("Legacy exports embed a flattened image.")}{/if}
+          {#if styleId === TERRAIN_IMAGERY_STYLE_ID}{$ui("Imagery prints in Elevation colours.")}{/if}
+          {#if streamsRequested}{$ui("Studio streams are saved in presets but omitted from the image.")}{/if}
+          {$ui("River paths, shorelines and detail can differ from Studio.")}
         {/if}
         {#if !terrainStyle.terrainOnly}<button type="button" onclick={() => changeStyle(styleId, !useTerrain)}>
-            {useTerrain ? "Use legacy export layers" : "Use Studio layer defaults"}
+            {useTerrain ? $ui("Use legacy export layers") : $ui("Use Studio layer defaults")}
           </button>{/if}
       </div>
     {/if}
     {#if useTerrain}
       <label
-        >Season
+        >{$ui("Season")}
         <select
-          aria-label="Export season"
+          aria-label={$ui("Export season")}
           disabled={Boolean(terrainStyle?.fixedMonth)}
           value={String(selectedMonth)}
           onchange={(event) => {
             seasonMonth = Number(event.currentTarget.value);
             schedulePreview();
           }}>
-          <option value="0">Annual overview</option>
+          <option value="0">{$ui("Annual overview")}</option>
           {#each ORBITAL_MONTHS as label, i}
-            <option value={String(i + 1)}>{label}</option>
+            <option value={String(i + 1)}>{$ui(label)}</option>
           {/each}
         </select>
       </label>
@@ -583,35 +583,35 @@ onDestroy(() => {
     {/if}
     {#if capabilities?.timeModes.includes("calendar-year")}
       <label>
-        Time mode
+        {$ui("Time mode")}
         <select
-          aria-label="Time mode"
+          aria-label={$ui("Time mode")}
           value={timeKind}
           onchange={(event) => {
             timeKind = event.currentTarget.value === "calendar-year" ? "calendar-year" : "physical-offset-year";
             schedulePreview();
           }}>
-          <option value="physical-offset-year">Physical offset</option>
-          <option value="calendar-year">Authored year</option>
+          <option value="physical-offset-year">{$ui("Physical offset")}</option>
+          <option value="calendar-year">{$ui("Authored year")}</option>
         </select>
       </label>
       {#if timeKind === "calendar-year"}
         <label>
-          Authored year
-          <input aria-label="Authored year" type="number" bind:value={authoredYear} oninput={() => schedulePreview()} />
+          {$ui("Authored year")}
+          <input aria-label={$ui("Authored year")} type="number" bind:value={authoredYear} oninput={() => schedulePreview()} />
         </label>
       {/if}
     {/if}
     {#if (capabilities?.presets.length ?? 0) > 0}
       <label>
-        Preset
+        {$ui("Preset")}
         <select
-          aria-label="Export preset"
+          aria-label={$ui("Export preset")}
           onchange={(event) => {
             void applyPreset(event.currentTarget.value);
             event.currentTarget.value = "";
           }}>
-          <option value="">Apply a saved preset</option>
+          <option value="">{$ui("Apply a saved preset")}</option>
           {#each capabilities?.presets ?? [] as preset}
             <option value={preset.id}>{preset.name}</option>
           {/each}
@@ -620,19 +620,20 @@ onDestroy(() => {
     {/if}
     <div class="style-row">
       <label>
-        Style
+        {$ui("Style")}
         <select value={styleId} onchange={(event) => changeStyle(event.currentTarget.value)}>
           {#each capabilities?.styles ?? [] as id}
             <option value={id}>{styleLabel(id)}</option>
           {/each}
         </select>
       </label>
-      <input bind:value={presetName} aria-label="Preset name" placeholder="Preset name" />
-      <button type="button" disabled={!capabilities?.supported} onclick={() => void savePreset()}>Save preset</button>
+      <input bind:value={presetName} aria-label={$ui("Preset name")} placeholder={$ui("Preset name")} />
+      <button type="button" disabled={!capabilities?.supported} onclick={() => void savePreset()}>{$ui("Save preset")}</button>
     </div>
     <MapLayerVisibilityList
       variant="studio"
       defaultCollapsed
+      label={$ui("Layers")}
       {layers}
       onToggle={(id) => {
         layers = toggleLayer(layers, id);
@@ -640,9 +641,7 @@ onDestroy(() => {
         schedulePreview();
       }} />
     <div class="output-row">
-      <label>
-        Export size
-        <select
+      <label> {$ui("Export size")} <select
           onchange={(event) => {
             const preset = outputSizes[Number(event.currentTarget.value)];
             if (!preset) return;
@@ -654,31 +653,31 @@ onDestroy(() => {
             <option
               value={index}
               disabled={exceedsBudget(preset.width, preset.height)}
-              selected={preset.width === widthPx}>{preset.label} ({preset.width}×{preset.height})</option>
+              selected={preset.width === widthPx}>{$ui(preset.label)} ({preset.width}×{preset.height})</option>
           {/each}
         </select>
       </label>
       <label>
-        Print view
+        {$ui("Print view")}
         <select
-          aria-label="Print view"
+          aria-label={$ui("Print view")}
           value={(seedExtent ? "region-" : "world-") + seedProjection}
           onchange={(event) => changeView(event.currentTarget.value)}>
-          <option value="world-equirectangular">World · Equirectangular</option>
-          <option value="world-web-mercator">World · Web Mercator</option>
+          <option value="world-equirectangular">{$ui("World · Equirectangular")}</option>
+          <option value="world-web-mercator">{$ui("World · Web Mercator")}</option>
           {#if region}
             <option
               value="region-web-mercator"
               disabled={region.northLatMicro > 85_051_129 || region.southLatMicro < -85_051_129}
-              >Region · Web Mercator</option>
-            <option value="region-equirectangular">Region · Equirectangular</option>
+              >{$ui("Region · Web Mercator")}</option>
+            <option value="region-equirectangular">{$ui("Region · Equirectangular")}</option>
           {/if}
         </select>
       </label>
       <label>
-        File format
+        {$ui("File format")}
         <select
-          aria-label="Export format"
+          aria-label={$ui("Export format")}
           value={format}
           onchange={(event) => {
             format = event.currentTarget.value as AtlasRenderRequest["format"];
@@ -688,20 +687,18 @@ onDestroy(() => {
           {/each}
         </select>
       </label>
-      <label>
-        DPI metadata
-        <input type="number" min="72" max="2400" bind:value={dpi} />
-        <small>{(widthPx / dpi).toFixed(2)} × {(heightPx / dpi).toFixed(2)} in</small>
+      <label> {$ui("DPI metadata")} <input type="number" min="72" max="2400" bind:value={dpi} />
+        <small>{$ui("{0} × {1} in", (widthPx / dpi).toFixed(2), (heightPx / dpi).toFixed(2))}</small>
       </label>
     </div>
     {#if exportJob}
-      <p class="status" role="status">Export · {exportJob.state} · {exportJob.stage}</p>
+      <p class="status" role="status">{exportJob.stage ? $ui("Export · {0} · {1}", $ui(exportJob.state), $ui(exportJob.stage)) : $ui("Export · {0}", $ui(exportJob.state))}</p>
     {/if}
     {#if oversized}
-      <p class="notice" role="alert">This size exceeds the export limit. Choose a smaller size or a wider view.</p>
+      <p class="notice" role="alert">{$ui("This size exceeds the export limit. Choose a smaller size or a wider view.")}</p>
     {/if}
     {#if exportChanged}
-      <p class="notice" role="status">Export settings changed. Render again to save this view.</p>
+      <p class="notice" role="status">{$ui("Export settings changed. Render again to save this view.")}</p>
     {/if}
     {#if notice}<p class="notice">{notice}</p>{/if}
     <div class="actions">
@@ -709,12 +706,12 @@ onDestroy(() => {
         type="button"
         class="primary"
         disabled={!capabilities?.supported || oversized || startingExport || exportBusy()}
-        onclick={() => void runExport()}>Render</button>
-      <button type="button" onclick={() => void cancel(exportJob ?? previewJob)}>Cancel render</button>
+        onclick={() => void runExport()}>{$ui("Render")}</button>
+      <button type="button" onclick={() => void cancel(exportJob ?? previewJob)}>{$ui("Cancel render")}</button>
       <button
         type="button"
         disabled={exportJob?.state !== "ready-to-save" || exportChanged}
-        onclick={() => void saveExport()}>Save</button>
+        onclick={() => void saveExport()}>{$ui("Save")}</button>
     </div>
   </section>
 </div>

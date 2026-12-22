@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { tick, untrack } from "svelte";
 import type { AiEvidence } from "../project/types.ts";
 import { sourceLocation, inspectSources, type SourceStatus, type EvidenceReader } from "./evidence.ts";
@@ -53,29 +54,27 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
 </script>
 
 <svelte:window onfocus={() => void refresh(evidence)} />
-<section aria-label="Proposal sources">
-  {#if evidence.lexicalFallback}<p>Keyword search only. Semantic search was unavailable.</p>{/if}
+<section aria-label={$ui("Proposal sources")}>
+  {#if evidence.lexicalFallback}<p>{$ui("Keyword search only. Semantic search was unavailable.")}</p>{/if}
   {#if stale}<p role="status">
-      {stale}
-      {stale === 1 ? "source has" : "sources have"} changed or disappeared. Review the original excerpts before accepting.
+      {$ui(stale === 1 ? "{0} source has changed or disappeared. Review the original excerpts before accepting." : "{0} sources have changed or disappeared. Review the original excerpts before accepting.", stale)}
     </p>{/if}
   <details
     ontoggle={(event) => {
       if (event.currentTarget.open && !checking) void refresh(evidence);
     }}>
     <summary
-      >Sources ({evidence.sources.length}){evidence.hybrid ? " · Hybrid search" : ""}{evidence.omitted
-        ? " · " + evidence.omitted + (evidence.omitted === 1 ? " passage omitted" : " passages omitted")
+      >{$ui("Sources ({0})", evidence.sources.length)}{evidence.hybrid ? $ui(" · Hybrid search") : ""}{evidence.omitted
+        ? $ui(evidence.omitted === 1 ? " · {0} passage omitted" : " · {0} passages omitted", evidence.omitted)
         : ""}</summary>
     {#if evidence.omittedSources}<p>
-        {evidence.omittedSources}
-        {evidence.omittedSources === 1 ? "source was" : "sources were"} left out entirely.
+        {$ui(evidence.omittedSources === 1 ? "{0} source was left out entirely." : "{0} sources were left out entirely.", evidence.omittedSources)}
       </p>{/if}
     {#if evidence.sources.length}
       <div class="tools">
-        <span>Excerpts sent with this request</span>
+        <span>{$ui("Excerpts sent with this request")}</span>
         <button type="button" disabled={checking} onclick={() => void refresh(evidence)}
-          >{checking ? "Checking…" : "Check again"}</button>
+          >{checking ? $ui("Checking…") : $ui("Check again")}</button>
       </div>
       {#if selected !== null && statuses[selected]}
         {@const index = selected}
@@ -83,23 +82,23 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
         {@const status = statuses[index]}
         {@const fragment = sourceLocation(source, status, evidence.excerpts[index])}
         <div class="tools">
-          <button type="button" onclick={() => (selected = null)}>Back to excerpts</button>
-          <button type="button" disabled={index === 0} onclick={() => void show(index - 1)}>Previous</button>
+          <button type="button" onclick={() => (selected = null)}>{$ui("Back to excerpts")}</button>
+          <button type="button" disabled={index === 0} onclick={() => void show(index - 1)}>{$ui("Previous")}</button>
           <button type="button" disabled={index + 1 === evidence.sources.length} onclick={() => void show(index + 1)}
-            >Next</button>
+            >{$ui("Next")}</button>
         </div>
         <strong
-          >{index + 1} / {evidence.sources.length} · {status.name} · {checking
-            ? "Checking…"
-            : status.status}{fragment.line ? " · Line " + fragment.line : ""}</strong>
+          >{index + 1} / {evidence.sources.length} · {status.name} · {checking ? $ui("Checking…") : $ui(status.status)}{fragment.line
+            ? $ui(" · Line {0}", fragment.line)
+            : ""}</strong>
         <p>{source.canonicalPath}</p>
         {#if status.status === "Changed"}<p>
-            Current version shown below. The cited excerpt belongs to an older revision.
+            {$ui("Current version shown below. The cited excerpt belongs to an older revision.")}
           </p>{/if}
-        <pre bind:this={viewer} tabindex="-1" aria-label="Source text">{fragment.before}{#if fragment.highlight}<mark
+        <pre bind:this={viewer} tabindex="-1" aria-label={$ui("Source text")}>{fragment.before}{#if fragment.highlight}<mark
               >{fragment.highlight}</mark
             >{/if}{fragment.after}</pre>
-        {#if status.status !== "Current"}<p>Original excerpt</p>
+        {#if status.status !== "Current"}<p>{$ui("Original excerpt")}</p>
           <pre>{evidence.excerpts[index]}</pre>{/if}
       {:else}
         <ol>
@@ -107,18 +106,17 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
             {@const status = statuses[i]}
             <li>
               <div class="tools">
-                <strong>{status?.name || source.canonicalPath || "Source"} · {source.sourceKind}</strong>
-                <span class:stale={status && status.status !== "Current"}
-                  >{checking ? "Checking…" : (status?.status ?? "Checking…")}</span>
+                <strong>{status?.name || source.canonicalPath || $ui("Source")} · {source.sourceKind}</strong>
+                <span class:stale={status && status.status !== "Current"}>{!checking && status ? $ui(status.status) : $ui("Checking…")}</span>
               </div>
               {#if source.summary}<p>{source.summary}</p>{/if}
               {#if evidence.excerpts[i]}<pre>{evidence.excerpts[i]}</pre>{/if}
               <div class="tools">
                 <small
                   >{source.canonicalPath ?? ""}{source.byteStart !== null && source.byteEnd !== null
-                    ? " · bytes " + source.byteStart + "–" + source.byteEnd
+                    ? $ui(" · bytes {0}–{1}", source.byteStart, source.byteEnd)
                     : ""}</small>
-                {#if status?.text !== undefined}<button type="button" onclick={() => void show(i)}>View source</button
+                {#if status?.text !== undefined}<button type="button" onclick={() => void show(i)}>{$ui("View source")}</button
                   >{/if}
               </div>
             </li>
@@ -126,7 +124,7 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
         </ol>
       {/if}
     {:else}
-      <p>No project excerpts were added to the request.</p>
+      <p>{$ui("No project excerpts were added to the request.")}</p>
     {/if}
   </details>
 </section>

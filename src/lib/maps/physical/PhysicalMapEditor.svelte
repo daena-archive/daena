@@ -1,4 +1,7 @@
 <script lang="ts">
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { displayLanguage } from "$lib/i18n";
+import { ui } from "$lib/i18n/ui";
 import { onMount, tick } from "svelte";
 import { Dices, Mountain, ArrowRight, Copy, Globe2, Orbit, CircleAlert } from "@lucide/svelte";
 import WorkspaceTopbar from "$lib/layout/WorkspaceTopbar.svelte";
@@ -41,23 +44,23 @@ function nextPhysicalSeed(previous?: number) {
 function worldPresetHint(preset: string) {
   switch (preset) {
     case "earthlike":
-      return "Temperate oceans and continents, close to Earth.";
+      return $ui("Temperate oceans and continents, close to Earth.");
     case "frozen":
-      return "A cold world with wide ice sheets and tundra.";
+      return $ui("A cold world with wide ice sheets and tundra.");
     case "hothouse":
-      return "A hot, humid world with warm poles.";
+      return $ui("A hot, humid world with warm poles.");
     case "desert":
-      return "Dry continents with little rainfall.";
+      return $ui("Dry continents with little rainfall.");
     case "archipelago":
-      return "Scattered islands and shallow seas.";
+      return $ui("Scattered islands and shallow seas.");
     case "water-world":
-      return "Mostly ocean with small island groups.";
+      return $ui("Mostly ocean with small island groups.");
     case "pangea":
-      return "One broad supercontinent.";
+      return $ui("One broad supercontinent.");
     case "shattered":
-      return "Many fragments separated by narrow seaways.";
+      return $ui("Many fragments separated by narrow seaways.");
     default:
-      return "Start with a land target. Terrain and sea level determine the final coverage.";
+      return $ui("Start with a land target. Terrain and sea level determine the final coverage.");
   }
 }
 
@@ -164,11 +167,11 @@ async function copySeed() {
   const value = seed;
   try {
     await navigator.clipboard.writeText(String(value));
-    copied = { seed: value, message: "Seed copied" };
+    copied = { seed: value, message: $ui("Seed copied") };
   } catch {
     seedInput?.focus();
     seedInput?.select();
-    copied = { seed: value, message: "Seed selected. Use Copy to copy it manually." };
+    copied = { seed: value, message: $ui("Seed selected. Use Copy to copy it manually.") };
   }
 }
 
@@ -176,7 +179,7 @@ function changeDisplay(next: Display) {
   if (!products || busy) return false;
   try {
     const surface = paintPhysicalSurface(products.hydrology, paintOptions(products, next));
-    if (!surface.getContext("2d")) throw new Error("The preview could not be drawn.");
+    if (!surface.getContext("2d")) throw new Error($ui("The preview could not be drawn."));
     display = next;
     rendered = null;
     raster = surface;
@@ -434,70 +437,70 @@ onMount(() => {
 {#if mapId}
   <NativeVectorMapEditor {session} {mapId} {oncancel} {onstate} />
 {:else}
-  <section class="native-vector-editor physical-map-editor" aria-label="Generate physical map">
+  <section class="native-vector-editor physical-map-editor" aria-label={$ui("Generate physical map")}>
     <WorkspaceTopbar
-      title="New physical world"
-      subtitle={reviewing ? "Review map" : "Unsaved preview"}
+      title={$ui("New physical world")}
+      subtitle={reviewing ? $ui("Review map") : $ui("Unsaved preview")}
       icon={Mountain}
-      backLabel={reviewing ? "Back to preview" : "Back to Maps"}
+      backLabel={reviewing ? $ui("Back to preview") : $ui("Back to Maps")}
       onBack={() => (reviewing ? void backToPreview() : oncancel?.())}>
       <button
         type="button"
         class="review-button"
         bind:this={reviewButton}
         disabled={!canReview || reviewing}
-        onclick={review}>Review map… <ArrowRight size={15} aria-hidden="true" /></button>
+        onclick={review}>{$ui("Review map…")} <ArrowRight size={15} aria-hidden="true" /></button>
     </WorkspaceTopbar>
     <div class="physical-layout" class:expanded={expanded && !reviewing}>
       {#if reviewing && candidate}
-        <aside class="physical-sidebar reviewing" aria-label="Review map">
+        <aside class="physical-sidebar reviewing" aria-label={$ui("Review map")}>
           <section class="physical-section">
-            <h2>Review map</h2>
+            <h2>{$ui("Review map")}</h2>
             <label class="physical-field"
-              >Map name<input
+              >{$ui("Map name")}<input
                 bind:this={nameField}
                 bind:value={name}
                 disabled={creating || !!unresolved}
                 maxlength="120"
                 required /></label>
             <p class="physical-hint">
-              This world’s physical base will be fixed. You can edit places, borders and other layers later.
+              {$ui("This world’s physical base will be fixed. You can edit places, borders and other layers later.")}
             </p>
           </section>
           <dl class="review-details">
             {#each Object.entries(reviewDetails(candidate.input)) as [label, value]}
-              <dt>{label}</dt>
+              <dt>{$ui(label)}</dt>
               <dd>{value}</dd>
             {/each}
           </dl>
         </aside>
       {/if}
-      <aside class="setup" hidden={reviewing || expanded} aria-label="World setup">
-        <div class="switcher" role="group" aria-label="World settings">
+      <aside class="setup" hidden={reviewing || expanded} aria-label={$ui("World setup")}>
+        <div class="switcher" role="group" aria-label={$ui("World settings")}>
           {#each panels as item}
             {@const Icon = item.icon}
             {@const issue = item.title === "World" ? worldError : planetError}
             <button type="button" aria-pressed={panel === item.title} onclick={() => (panel = item.title)}>
-              {#if issue}<CircleAlert size={15} aria-label="Needs attention" />{:else}<Icon
+              {#if issue}<CircleAlert size={15} aria-label={$ui("Needs attention")} />{:else}<Icon
                   size={15}
                   aria-hidden="true" />{/if}
-              {item.title}
+              {$ui(item.title)}
             </button>
           {/each}
         </div>
-        <section class="setup-panel world" hidden={panel !== "World"} bind:this={worldPanel} aria-label="World">
+        <section class="setup-panel world" hidden={panel !== "World"} bind:this={worldPanel} aria-label={$ui("World")}>
           <div class="world-field">
             <label class="physical-field"
-              >World preset<select bind:value={worldPreset} disabled={busy}>
+              >{$ui("World preset")}<select bind:value={worldPreset} disabled={busy}>
                 {#each WORLD_PRESETS as preset}
-                  <option value={preset}>{presetLabel(preset)}</option>
+                  <option value={preset}>{$ui(presetLabel(preset))}</option>
                 {/each}
               </select></label>
             <p class="physical-hint">{worldPresetHint(worldPreset)}</p>
           </div>
           {#if worldPreset === "custom"}
             <label class="physical-field"
-              >Land fraction target (%)
+              >{$ui("Land fraction target (%)")}
               <input
                 type="number"
                 bind:value={landFractionPercent}
@@ -509,18 +512,18 @@ onMount(() => {
                 aria-invalid={!!landError}
                 aria-describedby={uid + "land"} />
               <span id={uid + "land"} class:field-error={!!landError} class="physical-hint"
-                >{landError || "Choose a target from 5% to 95%."}</span>
+                >{landError ? $ui(landError) : $ui("Choose a target from 5% to 95%.")}</span>
             </label>
           {/if}
           <label class="physical-field"
-            >Resolution<select bind:value={resolution} disabled={busy}>
-              <option value="512">Standard · 512</option>
-              <option value="1024">Detailed · 1024</option>
+            >{$ui("Resolution")}<select bind:value={resolution} disabled={busy}>
+              <option value="512">{$ui("Standard · 512")}</option>
+              <option value="1024">{$ui("Detailed · 1024")}</option>
             </select></label>
           <div class="world-field">
             <div class="seed-row">
               <label class="physical-field"
-                >Seed<input
+                >{$ui("Seed")}<input
                   type="number"
                   bind:this={seedInput}
                   bind:value={seed}
@@ -534,8 +537,8 @@ onMount(() => {
               <button
                 class="quiet-button"
                 type="button"
-                aria-label="Copy seed"
-                title="Copy seed"
+                aria-label={$ui("Copy seed")}
+                title={$ui("Copy seed")}
                 disabled={busy || !!seedError}
                 onclick={copySeed}><Copy size={16} /></button>
             </div>
@@ -547,7 +550,7 @@ onMount(() => {
             </p>
           </div>
         </section>
-        <section class="setup-panel" hidden={panel !== "Planet"} aria-label="Planet">
+        <section class="setup-panel" hidden={panel !== "Planet"} aria-label={$ui("Planet")}>
           <MapperPlanet
             bind:this={planetPanel}
             bind:draft={planet}
@@ -558,25 +561,24 @@ onMount(() => {
       {#if !reviewing}
         <div class="physical-map-actions">
           {#if running}
-            <button class="quiet-button" type="button" onclick={cancelGeneration}>Cancel generation</button>
+            <button class="quiet-button" type="button" onclick={cancelGeneration}>{$ui("Cancel generation")}</button>
           {:else}
             {#if invalid}<button class="issue" type="button" onclick={showErrorField}
                 ><CircleAlert size={15} />{!worldError && planet.replacement
                   ? planetError
-                  : "Check " + invalid.toLowerCase()}
+                  : $ui("Check {0}", invalid.toLowerCase())}
                 <ArrowRight size={14} /></button
               >{/if}
             {#if candidate && (changes.length || invalid)}
-              <button type="button" class="quiet-button" onclick={restore}>Restore settings</button>
+              <button type="button" class="quiet-button" onclick={restore}>{$ui("Restore settings")}</button>
             {/if}
             <button class="primary-button" type="button" onclick={generate} disabled={!!invalid || busy}>
-              {#if !candidate}Generate preview{:else if changes.length || invalid}Update preview{:else if expired}Regenerate
-                preview{:else}<Dices size={17} aria-hidden="true" /> Reroll{/if}
+              {#if !candidate}{$ui("Generate preview")}{:else if changes.length || invalid}{$ui("Update preview")}{:else if expired}{$ui("Regenerate preview")}{:else}<Dices size={17} aria-hidden="true" /> {$ui("Reroll")}{/if}
             </button>
             <span class="physical-hint"
               >{candidate && !changes.length && !expired && !invalid
-                ? "New seed, same settings"
-                : "Nothing is saved until you create a map"}</span>
+                ? $ui("New seed, same settings")
+                : $ui("Nothing is saved until you create a map")}</span>
           {/if}
         </div>
       {/if}
@@ -584,24 +586,24 @@ onMount(() => {
         <div class="physical-statusbar" role="status">
           {#if candidate}
             <span class="physical-status-progress"
-              >Seed {candidate.input.seed} · {presetLabel(candidate.input.settings.preset)} · {candidate.input.settings
-                .resolution}</span>
+              >{$ui("Seed {0} · {1} · {2}", candidate.input.seed, $ui(presetLabel(candidate.input.settings.preset)), candidate.input.settings
+                .resolution)}</span>
             {#if candidate.actualLandFractionPpm != null}
               <span class="coverage"
-                >Land {Number(
+                >{$ui("Land {0}%", Number(
                   (candidate.actualLandFractionPpm / 10000).toFixed(2),
-                )}%{#if candidate.input.settings.preset === "custom"}
-                  · Target {candidate.input.settings.targetLandFractionPpm / 10000}%{/if}</span>
+                ))}{#if candidate.input.settings.preset === "custom"}
+                  {$ui(" · Target {0}%", candidate.input.settings.targetLandFractionPpm / 10000)}{/if}</span>
             {/if}
-            {#if expired}<strong>Preview expired. Regenerate to review.</strong>{/if}
-            {#if changes.length}<strong>Previous preview · Changed {changes.join(", ")}</strong>
-            {:else if invalid}<strong>Previous preview · {invalid}</strong>{/if}
+            {#if expired}<strong>{$ui("Preview expired. Regenerate to review.")}</strong>{/if}
+            {#if changes.length}<strong>{$ui("Previous preview · Changed {0}", changes.join(", "))}</strong>
+            {:else if invalid}<strong>{$ui("Previous preview · {0}", $ui(invalid))}</strong>{/if}
           {:else if !running}
-            <span class="physical-status-progress">Choose your settings and generate a preview.</span>
+            <span class="physical-status-progress">{$ui("Choose your settings and generate a preview.")}</span>
           {/if}
           {#if running}
             <div class="physical-map-stage">
-              <strong>{status?.state === "completed" ? "Preparing preview" : (status?.stage ?? "Starting")}…</strong>
+              <strong>{$ui(status?.state === "completed" ? "Preparing preview" : (status?.stage ?? "Starting"))}…</strong>
               {#if status && status.state !== "completed" && status.total > 0}<span
                   >{status.completed} / {status.total}</span
                 >{/if}
@@ -614,12 +616,12 @@ onMount(() => {
                 type="button"
                 class="quiet-button"
                 disabled={busy}
-                onclick={() => changeDisplay(display)}>Redraw preview</button
+                onclick={() => changeDisplay(display)}>{$ui("Redraw preview")}</button
               >{/if}
           {/if}
           <div class="physical-map-help-anchor">
             {#if helpOpen}
-              <button type="button" class="physical-map-help-backdrop" aria-label="Close help" onclick={closeHelp}
+              <button type="button" class="physical-map-help-backdrop" aria-label={$ui("Close help")} onclick={closeHelp}
               ></button>
             {/if}
             <button
@@ -628,7 +630,7 @@ onMount(() => {
               class:unread={!helpSeen}
               aria-expanded={helpOpen}
               aria-controls="physical-map-help-panel"
-              aria-label="About this world"
+              aria-label={$ui("About this world")}
               onclick={toggleHelp}>?</button>
             {#if helpOpen}
               <div
@@ -637,18 +639,14 @@ onMount(() => {
                 role="dialog"
                 aria-labelledby="physical-map-help-title"
                 aria-modal="false">
-                <strong id="physical-map-help-title">About this world</strong>
+                <strong id="physical-map-help-title">{$ui("About this world")}</strong>
                 <p>
-                  This view is the generated world at the chosen resolution. Creating a map saves these coasts,
-                  elevation, climate, ice, rivers, and hazards as the map’s physical shape. Pan and zoom to explore
-                  before creating a map.
+                  {$ui("This view is the generated world at the chosen resolution. Creating a map saves these coasts, elevation, climate, ice, rivers, and hazards as the map’s physical shape. Pan and zoom to explore before creating a map.")}
                 </p>
                 <p class="physical-map-help-note">
-                  You can’t edit the base world directly; copy any region into an editable layer to change it. Planet
-                  settings drive temperature and seasons; results are generated world physics, not precise scientific
-                  prediction.
+                  {$ui("You can’t edit the base world directly; copy any region into an editable layer to change it. Planet settings drive temperature and seasons; results are generated world physics, not precise scientific prediction.")}
                 </p>
-                <button type="button" class="physical-map-help-dismiss" onclick={closeHelp}>Got it</button>
+                <button type="button" class="physical-map-help-dismiss" onclick={closeHelp}>{$ui("Got it")}</button>
               </div>
             {/if}
           </div>
@@ -669,13 +667,13 @@ onMount(() => {
         {#if reviewing}
           <div class="review-actions">
             <button type="button" class="quiet-button" onclick={backToPreview} disabled={creating || !!unresolved}
-              >Back to preview</button>
+              >{$ui("Back to preview")}</button>
             <button
               type="button"
               class="primary-button"
               onclick={accept}
               disabled={busy || (!unresolved && (!canReview || !name.trim()))}>
-              {creating ? "Creating map…" : unresolved ? "Check creation" : "Create map"}
+              {creating ? $ui("Creating map…") : unresolved ? $ui("Check creation") : $ui("Create map")}
             </button>
           </div>
         {/if}

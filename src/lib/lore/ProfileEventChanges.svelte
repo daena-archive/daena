@@ -1,4 +1,6 @@
 <script lang="ts">
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { ui } from "$lib/i18n/ui";
 import { untrack } from "svelte";
 import { saveDiscardDialog, confirmDialog } from "$lib/dialogs.svelte";
 import type { ModuleManifest, UUID } from "../../../packages/module-api/src/index";
@@ -176,20 +178,20 @@ export async function canLeave() {
 }
 </script>
 
-{#if loading}<p>Loading Profile changes…</p>
+{#if loading}<p>{$ui("Loading Profile changes…")}</p>
 {:else}
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#if !dated}<p>Set Starts on this event to date Profile changes.</p>{/if}
+  {#if error}<p role="alert">{$nativeErrorText(error)}</p>{/if}
+  {#if !dated}<p>{$ui("Set Starts on this event to date Profile changes.")}</p>{/if}
   <AsyncEntityPicker
     {search}
     entityTypes={ownerTypes}
     excludeIds={rows.map((r) => r.entityId)}
     disabled={saving || !dated}
-    placeholder="Add an entity…"
-    ariaLabel="Add entity Profile changes"
-    resultsSectionLabel="Entities"
+    placeholder={$ui("Add an entity…")}
+    ariaLabel={$ui("Add entity Profile changes")}
+    resultsSectionLabel={$ui("Entities")}
     onSelect={(entity) => void addEntity(entity.id)} />
-  {#if !rows.length}<p>No Profile changes on this event.</p>{/if}
+  {#if !rows.length}<p>{$ui("No Profile changes on this event.")}</p>{/if}
   <ul inert={saving}>
     {#each rows as row (row.entityId)}
       <li>
@@ -198,9 +200,9 @@ export async function canLeave() {
           <button
             type="button"
             onclick={() => replace(row, row.edit?.target ? { ...row, removing: !row.removing } : null)}
-            >{row.removing ? "Cancel removal" : "Remove"}</button>
+            >{row.removing ? $ui("Cancel removal") : $ui("Remove")}</button>
         </div>
-        {#if !row.profile}<p>This entity has no Profile.</p>
+        {#if !row.profile}<p>{$ui("This entity has no Profile.")}</p>
         {:else if row.profile.invalid}<p>{row.profile.error}</p>
         {:else if row.edit}
           <ProfileChangeForm
@@ -212,7 +214,7 @@ export async function canLeave() {
             class="primary-button"
             type="button"
             disabled={saving || (!row.removing && !editDirty(row.edit))}
-            onclick={() => saveRow(row)}>{row.removing ? "Confirm removal" : "Save changes"}</button>
+            onclick={() => saveRow(row)}>{row.removing ? $ui("Confirm removal") : $ui("Save changes")}</button>
         {/if}
       </li>
     {/each}

@@ -1,5 +1,6 @@
 <script lang="ts">
-import { importCount } from "./externalImportDisplay";
+import { ui } from "$lib/i18n/ui";
+import { attachmentSummary } from "./externalImportDisplay";
 import { CircleCheck } from "@lucide/svelte";
 import type { ExternalImportCommitReport } from "./project/client";
 let { report, entityName }: { report: ExternalImportCommitReport; entityName: (id: string) => string } = $props();
@@ -14,8 +15,8 @@ const rows = $derived.by(() => {
   }
   for (const item of report.created) add("Created", item.sourcePath, entityName(item.entityId));
   for (const item of report.mapped)
-    add("Mapped", item.sourcePath, entityName(item.entityId) + " · Existing text and fields kept");
-  for (const path of report.skippedSourcePaths) add("Skipped", path, "Skipped by choice");
+    add("Mapped", item.sourcePath, entityName(item.entityId) + " · " + $ui("Existing text and fields kept"));
+  for (const path of report.skippedSourcePaths) add("Skipped", path, $ui("Skipped by choice"));
   for (const item of report.assets)
     add("Attachments", item.sourcePath, item.filename + " → " + entityName(item.entityId));
   for (const item of report.relationships)
@@ -50,67 +51,61 @@ const filtered = $derived.by(() => {
 });
 </script>
 
-<section aria-label="Import report">
+<section aria-label={$ui("Import report")}>
   <header>
     <CircleCheck size={30} />
     <div>
       <h3>{report.source.display_name}</h3>
       <p>
-        {report.importer.name} · {report.created.length} created · {report.mapped.length} mapped to existing · {report
-          .skippedSourcePaths.length} skipped
+        {$ui("{0} · {1} created · {2} mapped to existing · {3} skipped", report.importer.name, report.created.length, report.mapped.length, report.skippedSourcePaths.length)}
       </p>
       <p>
-        {importCount(
-          report.assets.length,
-          "attachment",
-        )}{#if report.reusedAssetCount}{" added · "}{report.reusedAssetCount} reused{/if} · {importCount(
-          report.fields.length,
-          "field",
-        )} · {importCount(report.relationships.length, "relationship")}
+        {attachmentSummary(report.assets.length, report.reusedAssetCount, $ui)} ·
+        {$ui(report.fields.length === 1 ? "{0} field" : "{0} fields", report.fields.length.toLocaleString())} ·
+        {$ui(report.relationships.length === 1 ? "{0} relationship" : "{0} relationships", report.relationships.length.toLocaleString())}
       </p>
     </div>
   </header>
   {#if report.unsupported.length || report.missingReferences.length || report.warnings.length}
     <p class="attention">
-      {importCount(report.unsupported.length, "unsupported item")} · {importCount(
-        report.missingReferences.length,
-        "missing reference",
-      )} · {importCount(report.warnings.length, "acknowledged warning")}
+      {$ui(report.unsupported.length === 1 ? "{0} unsupported item" : "{0} unsupported items", report.unsupported.length.toLocaleString())} ·
+      {$ui(report.missingReferences.length === 1 ? "{0} missing reference" : "{0} missing references", report.missingReferences.length.toLocaleString())} ·
+      {$ui(report.warnings.length === 1 ? "{0} acknowledged warning" : "{0} acknowledged warnings", report.warnings.length.toLocaleString())}
     </p>
   {/if}
   <div class="tools">
     <input
       type="search"
-      aria-label="Search report"
-      placeholder="Search the import report"
+      aria-label={$ui("Search report")}
+      placeholder={$ui("Search the import report")}
       value={query}
       oninput={(event) => {
         query = event.currentTarget.value;
         start = 0;
       }} />
     <select
-      aria-label="Report category"
+      aria-label={$ui("Report category")}
       value={group}
       onchange={(event) => {
         group = event.currentTarget.value;
         start = 0;
       }}>
-      <option value="">All results ({rows.length})</option>
-      {#each Array.from(totals) as [category, count]}<option value={category}>{category} ({count})</option>{/each}
+      <option value="">{$ui("All results ({0})", rows.length)}</option>
+      {#each Array.from(totals) as [category, count]}<option value={category}>{$ui("{0} ({1})", $ui(category), count)}</option>{/each}
     </select>
   </div>
   {#key start + ":" + group + ":" + query}
     <div class="results">
       {#each filtered.slice(start, start + pageSize) as row}
-        <div><span>{row.category}</span><strong>{row.title}</strong><span>{row.detail}</span></div>
-      {:else}<p>No matching results</p>{/each}
+        <div><span>{$ui(row.category)}</span><strong>{row.title}</strong><span>{row.detail}</span></div>
+      {:else}<p>{$ui("No matching results")}</p>{/each}
     </div>
   {/key}
   <footer>
-    <button type="button" disabled={!start} onclick={() => (start -= pageSize)}>Previous</button>
-    {filtered.length ? start + 1 : 0}–{Math.min(start + pageSize, filtered.length)} of {filtered.length}
+    <button type="button" disabled={!start} onclick={() => (start -= pageSize)}>{$ui("Previous")}</button>
+    {$ui("{0}–{1} of {2}", filtered.length ? start + 1 : 0, Math.min(start + pageSize, filtered.length), filtered.length)}
     <button type="button" disabled={start + pageSize >= filtered.length} onclick={() => (start += pageSize)}
-      >Next</button>
+      >{$ui("Next")}</button>
   </footer>
 </section>
 

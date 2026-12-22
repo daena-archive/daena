@@ -1,4 +1,7 @@
 <script lang="ts">
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
+import { presetCopy } from "../i18n/profile-copy.ts";
+import { ui } from "$lib/i18n/ui";
 import ProfileDefaultPicker from "./ProfileDefaultPicker.svelte";
 import type { DefaultControls } from "./profileDefaults.ts";
 import type { ModuleManifest } from "../../../packages/module-api/src/index";
@@ -284,27 +287,31 @@ function resetPreset(preset: LoadedProfilePreset) {
   const seed = BUNDLED_PROFILE_PRESET_SEEDS.find((s) => s.id === preset.id);
   if (!seed) return;
   askConfirm(
-    "Reset preset?",
-    `Restore ${preset.document.name} to the shipped definition? ${presetDifference(preset.document, bundledPresetDocument(seed))} Existing Profiles are not changed.`,
-    "Reset",
+    $ui("Reset preset?"),
+    $ui(
+      "Restore {0} to the shipped definition? {1} Existing Profiles are not changed.",
+      preset.document.name,
+      presetDifference(preset.document, bundledPresetDocument(seed)),
+    ),
+    $ui("Reset"),
     () => resetBundledProfilePreset(context, preset).then(() => undefined),
   );
 }
 
 function removePreset(preset: LoadedProfilePreset) {
   askConfirm(
-    "Delete preset?",
-    `Delete ${preset.document.name}? Existing Profiles keep their values and are not changed.`,
-    "Delete preset",
+    $ui("Delete preset?"),
+    $ui("Delete {0}? Existing Profiles keep their values and are not changed.", preset.document.name),
+    $ui("Delete preset"),
     () => deleteProfilePreset(context, preset),
   );
 }
 
 function formTitle() {
-  if (saving) return "Save as Preset";
-  if (editing) return "Edit project preset";
-  if (creating) return "New preset";
-  return "Presets";
+  if (saving) return $ui("Save as Preset");
+  if (editing) return $ui("Edit project preset");
+  if (creating) return $ui("New preset");
+  return $ui("Presets");
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -323,7 +330,7 @@ function onKeydown(event: KeyboardEvent) {
 </script>
 
 <div class="overlay" role="presentation">
-  <button type="button" class="backdrop" tabindex="-1" aria-label="Close presets" onclick={leave}></button>
+  <button type="button" class="backdrop" tabindex="-1" aria-label={$ui("Close presets")} onclick={leave}></button>
   <div
     class="dialog"
     role="dialog"
@@ -334,38 +341,36 @@ function onKeydown(event: KeyboardEvent) {
     onkeydown={onKeydown}>
     <header>
       <div>
-        <span class="kicker">PRESETS</span>
+        <span class="kicker">{$ui("PRESETS")}</span>
         <h2 id="preset-manager-title">{formTitle()}</h2>
       </div>
-      <button type="button" class="close" aria-label="Close presets" onclick={leave}
+      <button type="button" class="close" aria-label={$ui("Close presets")} onclick={leave}
         ><X size={16} strokeWidth={1.8} /></button>
     </header>
-    {#if error}<p class="banner" role="alert">{error}</p>{/if}
+    {#if error}<p class="banner" role="alert">{$nativeErrorText(error)}</p>{/if}
     {#if loading}
-      <p class="body">Loading presets…</p>
+      <p class="body">{$ui("Loading presets…")}</p>
     {:else if formOpen}
       <div class="body" inert={busy}>
-        <p>Project preset · Changes apply to future Profiles only.</p>
+        <p>{$ui("Project preset · Changes apply to future Profiles only.")}</p>
         {#if saving}<p>
-            Review defaults before saving. Copied defaults are kept even if the original preset changed. Older Profiles
-            use the current preset or fall back to field minimums and unset values. History and personal scores are
-            excluded.
+            {$ui("Review defaults before saving. Copied defaults are kept even if the original preset changed. Older Profiles use the current preset or fall back to field minimums and unset values. History and personal scores are excluded.")}
           </p>{/if}
         <div class="metadata">
           <label>
-            Name
-            <input aria-label="Preset name" bind:value={name} required maxlength="80" />
+            {$ui("Name")}
+            <input aria-label={$ui("Preset name")} bind:value={name} required maxlength="80" />
           </label>
           <label>
-            Description
+            {$ui("Description")}
             <input bind:value={description} maxlength="200" />
           </label>
           <label>
-            Genre
-            <input bind:value={genre} list="preset-genres" placeholder="Optional" />
+            {$ui("Genre")}
+            <input bind:value={genre} list="preset-genres" placeholder={$ui("Optional")} />
           </label>
           <label>
-            Icon
+            {$ui("Icon")}
             <select bind:value={icon}>
               {#each PROFILE_PRESET_ICON_KEYS as key (key)}
                 <option value={key}>{iconLabels[key]}</option>
@@ -377,10 +382,10 @@ function onKeydown(event: KeyboardEvent) {
           </datalist>
         </div>
         <details>
-          <summary>Suggested types · {selectedTypes.length || "Universal"}</summary>
+          <summary>{$ui("Suggested types · {0}", selectedTypes.length || $ui("Universal"))}</summary>
           <fieldset>
-            <legend>Entity types</legend>
-            <p>Leave empty for a universal preset. Suggestions use these qualified types.</p>
+            <legend>{$ui("Entity types")}</legend>
+            <p>{$ui("Leave empty for a universal preset. Suggestions use these qualified types.")}</p>
             {#each typeOptions as option (option.id)}
               <label class="check">
                 <input
@@ -395,7 +400,7 @@ function onKeydown(event: KeyboardEvent) {
         <ProfileDefinitionEditor document={definition} onchange={(next) => (definition = next)} />
       </div>
       <footer>
-        <button class="quiet-button" type="button" disabled={busy} onclick={leave}>Cancel</button>
+        <button class="quiet-button" type="button" disabled={busy} onclick={leave}>{$ui("Cancel")}</button>
         {#if editing}
           <button
             class="quiet-button"
@@ -405,36 +410,36 @@ function onKeydown(event: KeyboardEvent) {
               editing = null;
               creating = true;
               name += " copy";
-            }}>Save as copy</button>
+            }}>{$ui("Save as copy")}</button>
         {/if}
         <button
           class="primary-button"
           type="button"
           disabled={busy || !!problems.length || !name.trim()}
-          onclick={() => saveForm()}>{busy ? "Saving…" : "Save preset"}</button>
+          onclick={() => saveForm()}>{busy ? $ui("Saving…") : $ui("Save preset")}</button>
       </footer>
     {:else}
       <div class="body" inert={!!pending || busy}>
         <ProfileDefaultPicker {preferences} {ondefault} {presets} {entityType} {entityTypeOptions} manage />
         <input
           type="search"
-          aria-label="Search project presets"
-          placeholder="Search project presets"
+          aria-label={$ui("Search project presets")}
+          placeholder={$ui("Search project presets")}
           bind:value={filter} />
         {#if savedId && onUse && presets.some((p) => p.id === savedId && !p.document.hidden)}
-          <button class="primary-button" type="button" onclick={() => usePreset(savedId)}>Use this preset</button>
+          <button class="primary-button" type="button" onclick={() => usePreset(savedId)}>{$ui("Use this preset")}</button>
         {/if}
         {#each managerGroups as group (group.genre ?? "")}
-          <section class="genre" aria-label={group.genre ? `${group.genre} presets` : "Presets"}>
+          <section class="genre" aria-label={group.genre ? $ui("{0} presets", group.genre) : $ui("Presets")}>
             {#if group.genre}<h3>{group.genre}</h3>{/if}
             <ul>
               {#each group.presets as preset (preset.id)}
                 <li>
                   <div>
-                    <strong>{preset.document.name}</strong>
+                    <strong>{presetCopy(preset.id, "name", preset.document.name)}</strong>
                     <span>
-                      {preset.document.builtin ? "Bundled" : "Yours"}
-                      {#if preset.document.hidden}· Hidden{/if}
+                      {preset.document.builtin ? $ui("Bundled") : $ui("Yours")}
+                      {#if preset.document.hidden}{$ui("· Hidden")}{/if}
                       <span class="badge">{entityBadge(preset)}</span>
                     </span>
                   </div>
@@ -442,31 +447,31 @@ function onKeydown(event: KeyboardEvent) {
                     {#if onUse && !preset.document.hidden}<button
                         type="button"
                         class="quiet-button"
-                        onclick={() => usePreset(preset.id)}>Use</button
+                        onclick={() => usePreset(preset.id)}>{$ui("Use")}</button
                       >{/if}
                     <button
                       type="button"
                       class="quiet-button"
                       disabled={busy}
-                      onclick={() => openDraft(preset.document, preset)}>Edit</button>
+                      onclick={() => openDraft(preset.document, preset)}>{$ui("Edit")}</button>
                     <button
                       type="button"
                       class="quiet-button"
                       disabled={busy}
-                      onclick={() => openDraft(duplicatedProfilePreset(preset.document))}>Duplicate</button>
+                      onclick={() => openDraft(duplicatedProfilePreset(preset.document))}>{$ui("Duplicate")}</button>
                     <button
                       type="button"
                       class="quiet-button"
                       disabled={busy}
                       onclick={() => void toggleHidden(preset)}>
-                      {preset.document.hidden ? "Show" : "Hide"}
+                      {preset.document.hidden ? $ui("Show") : $ui("Hide")}
                     </button>
                     {#if preset.document.builtin}
                       <button type="button" class="quiet-button" disabled={busy} onclick={() => resetPreset(preset)}
-                        >Reset</button>
+                        >{$ui("Reset")}</button>
                     {:else}
                       <button type="button" class="danger-button" disabled={busy} onclick={() => removePreset(preset)}
-                        >Delete</button>
+                        >{$ui("Delete")}</button>
                     {/if}
                   </div>
                 </li>
@@ -476,8 +481,8 @@ function onKeydown(event: KeyboardEvent) {
         {/each}
       </div>
       <footer inert={!!pending || busy}>
-        <button class="quiet-button" type="button" onclick={leave}>Done</button>
-        <button class="primary-button" type="button" disabled={busy} onclick={openCreate}>New preset</button>
+        <button class="quiet-button" type="button" onclick={leave}>{$ui("Done")}</button>
+        <button class="primary-button" type="button" disabled={busy} onclick={openCreate}>{$ui("New preset")}</button>
       </footer>
     {/if}
     {#if pending}
@@ -485,7 +490,7 @@ function onKeydown(event: KeyboardEvent) {
         <h3 id="preset-confirm-title">{pending.title}</h3>
         <p>{pending.message}</p>
         <div class="actions">
-          <button class="quiet-button" type="button" disabled={busy} onclick={() => (pending = null)}>Cancel</button>
+          <button class="quiet-button" type="button" disabled={busy} onclick={() => (pending = null)}>{$ui("Cancel")}</button>
           <button class="danger-button" type="button" disabled={busy} onclick={() => void runPending()}
             >{pending.confirmLabel}</button>
         </div>

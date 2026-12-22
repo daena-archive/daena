@@ -1,4 +1,6 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { Plus } from "@lucide/svelte";
 import type { AiConnection, AiSettings, ConnectionActions } from "$lib/project/types";
 import ProviderRow from "./ProviderRow.svelte";
@@ -50,10 +52,10 @@ async function save() {
   try {
     const previous = aiSettings.connections.length;
     await actions.saveConnection({ ...draft });
-    if (aiSettings.connections.length === previous) message = "This provider and address are already saved.";
+    if (aiSettings.connections.length === previous) message = $ui("This provider and address are already saved.");
     else {
       adding = false;
-      message = active ? "Provider saved. Choose Use in project when ready." : "Provider saved.";
+      message = active ? $ui("Provider saved. Choose Use in project when ready.") : $ui("Provider saved.");
     }
   } catch (cause) {
     message = String(cause);
@@ -78,7 +80,7 @@ async function select(connection: AiConnection) {
 
 <div class="connections">
   <div class="heading">
-    <strong>{active ? "Project provider" : "AI providers"}</strong>
+    <strong>{active ? $ui("Project provider") : $ui("AI providers")}</strong>
     {#if !adding}
       <button
         type="button"
@@ -88,14 +90,14 @@ async function select(connection: AiConnection) {
           message = "";
           draft = { ...presets[0] };
         }}>
-        <Plus size={14} /> Add provider
+        <Plus size={14} /> {$ui("Add provider")}
       </button>
     {/if}
   </div>
   <p>
     {active
-      ? "Switching stops current AI work and turns off automatic indexing. Your model choices are saved for each provider."
-      : "Save connections on this computer. Each project chooses its own provider and controls remote access."}
+      ? $ui("Switching stops current AI work and turns off automatic indexing. Your model choices are saved for each provider.")
+      : $ui("Save connections on this computer. Each project chooses its own provider and controls remote access.")}
   </p>
   {#if adding}
     <form
@@ -104,46 +106,45 @@ async function select(connection: AiConnection) {
         void save();
       }}>
       <label
-        >Provider
+        >{$ui("Provider")}
         <select value={draft.id} onchange={(e) => (draft = { ...presets[e.currentTarget.selectedIndex] })}>
           {#each presets as preset}<option value={preset.id}>{preset.name}</option>{/each}
         </select>
       </label>
-      <label>Display name <input bind:value={draft.name} required maxlength="100" /></label>
+      <label>{$ui("Display name")} <input bind:value={draft.name} required maxlength="100" /></label>
       <label class="wide"
-        >API base address
+        >{$ui("API base address")}
         <input
           type="url"
           bind:value={draft.endpoint}
           readonly={draft.id === "anthropic"}
           spellcheck="false"
           required
-          placeholder="https://example.org/v1" />
+          placeholder={$ui("https://example.org/v1")} />
       </label>
       <p class="wide">
         {#if draft.id === "anthropic"}
-          Choose Anthropic-compatible to use another Messages server.
+          {$ui("Choose Anthropic-compatible to use another Messages server.")}
         {:else if draft.adapter === "anthropic-compatible"}
-          Enter the API base including its version path, without /messages. Remote services use HTTPS and x-api-key.
-          Loopback HTTP uses no key.
+          {$ui("Enter the API base including its version path, without /messages. Remote services use HTTPS and x-api-key. Loopback HTTP uses no key.")}
         {:else}
-          Use HTTPS for remote services or HTTP for loopback. Save the address first, then add the key separately.
+          {$ui("Use HTTPS for remote services or HTTP for loopback. Save the address first, then add the key separately.")}
         {/if}
       </p>
       <div class="wide">
         <button class="save" type="submit" disabled={busy || !draft.name.trim() || !draft.endpoint.trim()}
-          >Save provider</button>
+          >{$ui("Save provider")}</button>
         <button
           type="button"
           disabled={busy}
           onclick={() => {
             adding = false;
             message = "";
-          }}>Cancel</button>
+          }}>{$ui("Cancel")}</button>
       </div>
     </form>
   {/if}
-  {#if message}<p role="status">{message}</p>{/if}
+  {#if message}<p role="status">{$nativeErrorText(message)}</p>{/if}
   {#each aiSettings.connections as connection (JSON.stringify( [connection.id, connection.adapter, connection.endpoint] ))}
     <ProviderRow
       {connection}
@@ -153,7 +154,7 @@ async function select(connection: AiConnection) {
       {busy}
       onKeyChange={actions.keyChanged} />
   {:else}
-    {#if !adding}<p>No providers saved yet.</p>{/if}
+    {#if !adding}<p>{$ui("No providers saved yet.")}</p>{/if}
   {/each}
 </div>
 

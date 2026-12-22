@@ -92,6 +92,14 @@ const ATLAS_PROGRESS_EVENT: &str = "atlas-progress";
 const ATLAS_STUDIO_PROGRESS_EVENT: &str = "atlas-studio-progress";
 static ATLAS_STUDIO: OnceLock<SharedAtlasStudio> = OnceLock::new();
 static EXTERNAL_IMPORTS: OnceLock<SharedExternalImports> = OnceLock::new();
+#[derive(Clone, Deserialize)]
+struct PluginWindowTitle {
+    source: String,
+    title: String,
+}
+
+static PLUGIN_TITLES: Mutex<BTreeMap<String, PluginWindowTitle>> = Mutex::new(BTreeMap::new());
+static PLUGIN_LANGUAGE: Mutex<String> = Mutex::new(String::new());
 static PLUGIN_APPEARANCE: OnceLock<SharedAppearance> = OnceLock::new();
 static CLOSE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static PROJECT_COMMANDS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
@@ -350,10 +358,119 @@ fn current_plugin_appearance() -> daena_plugin_api::PluginAppearance {
         .unwrap_or_else(daena_plugin_api::builtin_plugin_appearance)
 }
 
-fn plugin_webview_init_script() -> String {
+fn plugin_language_script() -> String {
+    let language = PLUGIN_LANGUAGE
+        .lock()
+        .ok()
+        .map(|stored| stored.clone())
+        .unwrap_or_default();
+    let language = if language.is_empty() { "en" } else { &language };
+    let json = serde_json::to_string(language).expect("language serializes as JSON");
+    format!(
+        r#"(function (language) {{
+  window.__DAENA_DISPLAY_LANGUAGE__ = language;
+  function apply() {{
+    document.documentElement.lang = window.__DAENA_DISPLAY_LANGUAGE__;
+    window.dispatchEvent(new Event("daena:language"));
+  }}
+  if (document.documentElement) apply();
+  else document.addEventListener("DOMContentLoaded", apply, {{ once: true }});
+}})({json});"#
+    )
+}
+
+fn valid_language_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    let first = parts.next().unwrap_or_default();
+    (2..=3).contains(&first.len())
+        && first.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|part| {
+            (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+#[tauri::command]
+fn plugin_language_sync(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    language: String,
+    menu: Option<std::collections::HashMap<String, String>>,
+    window_titles: BTreeMap<String, PluginWindowTitle>,
+) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = menu;
+    if webview.label() != "main" {
+        return Err("only the main window may change the display language".into());
+    }
+    if !valid_language_tag(&language) {
+        return Err("invalid display language".into());
+    }
+    *PLUGIN_LANGUAGE
+        .lock()
+        .map_err(|_| "language lock poisoned".to_string())? = language;
+    let script = plugin_language_script();
+    for (label, webview) in app.webviews() {
+        if label.starts_with("plugin:") {
+            let _ = webview.eval(&script);
+        }
+    }
+    let mut errors: Vec<String> = Vec::new();
+    #[cfg(target_os = "macos")]
+    if let Err(error) = app_menu::sync_language(&app, menu.as_ref()) {
+        errors.push(error.to_string());
+    }
+    let previous = {
+        let mut titles = PLUGIN_TITLES
+            .lock()
+            .map_err(|_| "language lock poisoned".to_string())?;
+        std::mem::replace(&mut *titles, window_titles.clone())
+    };
+    for (id, localized) in &window_titles {
+        if let Some(window) = app.get_webview_window(&plugin_window_label(id)) {
+            match window.title() {
+                Ok(current) => {
+                    if current == localized.source
+                        || previous.get(id).is_some_and(|old| old.title == current)
+                    {
+                        if let Err(error) = window.set_title(&localized.title) {
+                            errors.push(error.to_string());
+                        }
+                    }
+                }
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+    }
+    for (id, old) in &previous {
+        if window_titles.contains_key(id) {
+            continue;
+        }
+        if let Some(window) = app.get_webview_window(&plugin_window_label(id)) {
+            if window.title().ok().as_deref() == Some(old.title.as_str()) {
+                if let Err(error) = window.set_title(&old.source) {
+                    errors.push(error.to_string());
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+fn plugin_webview_init_script(catalogs: Option<&daena_plugin_host::package::PluginCatalogs>) -> String {
+    // Parse JSON as data, including message keys such as "__proto__".
+    let catalogs = catalogs.map(|catalogs| {
+        let json = serde_json::to_string(catalogs).expect("translation catalog serializes");
+        let literal = serde_json::to_string(&json).expect("JSON string serializes");
+        format!("window.__DAENA_PLUGIN_CATALOGS__ = JSON.parse({literal});")
+    }).unwrap_or_default();
     let json = serde_json::to_string(&current_plugin_appearance()).unwrap_or_else(|_| "{}".into());
     format!(
-        "{PLUGIN_WEBVIEW_ISOLATION_SCRIPT}\n{}({json});",
+        "{PLUGIN_WEBVIEW_ISOLATION_SCRIPT}\n{catalogs}\n{}\n{}({json});",
+        plugin_language_script(),
         plugin_appearance_apply_js()
     )
 }
@@ -764,6 +881,7 @@ pub fn run() {
             settings_get,
             settings_update,
             plugin_appearance_sync,
+            plugin_language_sync,
             ai::ai_provider_status,
             ai::ai_provider_models,
             ai::ai_provider_connect,

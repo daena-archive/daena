@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import type { Snippet } from "svelte";
 import { ENTITY_ACTIONS } from "../entity-lifecycle/vocabulary.ts";
 
@@ -38,12 +39,12 @@ $effect(() => {
 });
 </script>
 
-<div class="entry-actions" bind:this={root} role="group" aria-label="Entry actions">
+<div class="entry-actions" bind:this={root} role="group" aria-label={$ui("Entry actions")}>
   <button
     type="button"
     bind:this={trigger}
-    aria-label={`Actions for ${name}`}
-    title="Entry actions"
+    aria-label={$ui("Actions for {0}", name)}
+    title={$ui("Entry actions")}
     aria-expanded={open}
     onclick={() => {
       trigger.focus();

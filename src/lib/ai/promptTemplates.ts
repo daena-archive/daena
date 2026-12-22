@@ -111,6 +111,17 @@ export const BUNDLED_PROMPT_TEMPLATES: PromptTemplate[] = [
   },
 ];
 
+export function promptTemplateCopy(
+  translate: (source: string) => string,
+  template: { id: string; bundled?: boolean; label: string; instruction?: string },
+  field: "label" | "instruction",
+): string {
+  const value = template[field] ?? "";
+  // The Writing bridge omits bundled metadata. Built-in IDs are reserved by mergePromptTemplates.
+  const original = template.bundled !== false && BUNDLED_PROMPT_TEMPLATES.find((item) => item.id === template.id);
+  return original && original[field] === value ? translate(value) : value;
+}
+
 export function emptyAiProvider(): {
   id: string;
   name: string;
@@ -200,7 +211,7 @@ export function overlayFromTemplates(templates: PromptTemplate[]): PromptOverlay
   return { templates: records };
 }
 
-type NamedPrompt = Pick<PromptTemplate, "id" | "label">;
+type NamedPrompt = Pick<PromptTemplate, "id" | "label" | "bundled">;
 
 export function promptNameConflict(templates: readonly NamedPrompt[], label: string, exceptId?: string) {
   const normalized = label.trim().toLowerCase();
@@ -208,11 +219,17 @@ export function promptNameConflict(templates: readonly NamedPrompt[], label: str
 }
 
 /** Older projects may already have more than one command with the same name. */
-export function promptDisplayName(templates: readonly NamedPrompt[], item: NamedPrompt) {
-  const matches = templates.filter((other) => other.label.trim().toLowerCase() === item.label.trim().toLowerCase());
-  return matches.length > 1
-    ? item.label + " (" + (matches.findIndex((other) => other.id === item.id) + 1) + ")"
-    : item.label;
+export function promptDisplayName(
+  templates: readonly NamedPrompt[],
+  item: NamedPrompt,
+  translate: (source: string) => string = (source) => source,
+) {
+  const label = promptTemplateCopy(translate, item, "label");
+  const normalized = label.trim().toLowerCase();
+  const matches = templates.filter(
+    (other) => promptTemplateCopy(translate, other, "label").trim().toLowerCase() === normalized,
+  );
+  return matches.length > 1 ? label + " (" + (matches.findIndex((other) => other.id === item.id) + 1) + ")" : label;
 }
 
 export function instructionFor(templates: PromptTemplate[], id: string): string {

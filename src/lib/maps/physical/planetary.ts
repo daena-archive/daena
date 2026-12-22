@@ -1,5 +1,5 @@
+import { localizeUi } from "../../i18n/ui.ts";
 import mapperLimits from "./mapper-planet-limits.json" with { type: "json" };
-
 export type PlanetaryPreset = "earth-like" | "low-tilt" | "high-tilt" | "slow-rotating" | "close-orbit" | "custom";
 
 export interface PlanetaryConfiguration {
@@ -67,12 +67,12 @@ export function markPlanetaryCustom(configuration: PlanetaryConfiguration): Plan
 }
 
 export function validatePlanetary(configuration: PlanetaryConfiguration): string | null {
-  if (configuration.version !== 1) return "Unsupported planetary configuration version.";
+  if (configuration.version !== 1) return localizeUi("Unsupported planetary configuration version.");
   for (const key of Object.keys(PLANETARY_LIMITS) as (keyof typeof PLANETARY_LIMITS)[]) {
     const [min, max] = PLANETARY_LIMITS[key];
     const value = configuration[key];
     if (!Number.isFinite(value) || value < min || value > max) {
-      return "Planetary configuration is outside the supported range.";
+      return localizeUi("Planetary configuration is outside the supported range.");
     }
     if (!Number.isInteger(value)) return "Planetary settings must be whole numbers in their stored units.";
   }

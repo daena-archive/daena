@@ -1,4 +1,6 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { onMount, tick, untrack, type Snippet } from "svelte";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { SvelteMap } from "svelte/reactivity";
@@ -83,7 +85,7 @@ class FrameMap {
   }
   generation = 0;
   describe(source?: CanvasMap) {
-    this.name = source?.name ?? "Missing map";
+    this.name = source?.name ?? $ui("Missing map");
     this.archiveRevision = source?.archiveRevision ?? undefined;
     this.unavailable = !source || this.archived;
   }
@@ -108,7 +110,7 @@ class FrameMap {
   draft = $state.raw<CommandStack>();
   visited = $state(false);
   unavailable = $state(false);
-  name = $state("Loading…");
+  name = $state($ui("Loading…"));
   image = $state.raw<ReturnType<typeof preview>>();
   update = (doc: MapDocument) => {
     this.image = preview(doc, this.urls);
@@ -156,12 +158,12 @@ const copyTargets = $derived([
     return [
       {
         id: item.mapId,
-        name: repeated ? `${item.map.name} · Frame ${index + 1}` : item.map.name,
+        name: repeated ? $ui("{0} · Frame {1}", item.map.name, index + 1) : item.map.name,
         linked: !item.map.draft,
       },
     ];
   }),
-  ...(frames.length < 100 ? [{ id: "", name: "New independent frame", linked: false }] : []),
+  ...(frames.length < 100 ? [{ id: "", name: $ui("New independent frame"), linked: false }] : []),
 ]);
 const destination = $derived(importing?.target ? maps.get(importing.target) : undefined);
 // Every new preview must read the current stack, even for consecutive
@@ -171,7 +173,7 @@ const blocked = $derived(presenting || choosing || switching || opening || !!imp
 const noImages = new Map<string, string>();
 const added = $derived(frames.filter((f) => maps.get(f.mapId)?.draft));
 const dirty = $derived(!loading && (JSON.stringify(frames) !== baseline || (!revision && name !== "Untitled canvas")));
-const saveLabel = $derived(added.length ? "Save canvas and new maps" : revision ? "Save layout" : "Save canvas");
+const saveLabel = $derived(added.length ? $ui("Save canvas and new maps") : revision ? $ui("Save layout") : $ui("Save canvas"));
 
 const current = $derived(items.find((f) => f.id === selected));
 
@@ -193,14 +195,14 @@ const sheetFrames = $derived<SheetFrame[]>(
     load: async () => {
       const current = map.editor?.importTarget();
       if (current) return current;
-      if (map.session.current?.isDirty()) throw Error("Finish editing " + map.name + " before exporting.");
+      if (map.session.current?.isDirty()) throw Error($ui("Finish editing {0} before exporting.", map.name));
       return map.draft?.document ?? readDocument(mapId);
     },
     image: async (id: string) => {
       const staged = map.staged.find((image) => image.id === id);
       if (staged) return new Blob([imageBytes(staged)], { type: staged.mimeType });
       const asset = (await project.listAssets(mapId)).find((asset) => asset.id === id);
-      if (!asset) throw Error("Missing image in " + map.name + ".");
+      if (!asset) throw Error($ui("Missing image in {0}.", map.name));
       return new Blob([new Uint8Array(await project.readAssetBytes(id))], { type: asset.mime_type });
     },
   })),
@@ -241,7 +243,7 @@ async function loadPreview(mapId: string, summary?: CanvasMap) {
     if (stale()) return;
     map.update(map.editor?.importTarget() ?? document);
   } catch {
-    if (!stale() && !map.visited) map.name = "Preview unavailable";
+    if (!stale() && !map.visited) map.name = $ui("Preview unavailable");
   }
 }
 
@@ -250,7 +252,7 @@ async function openCanvas() {
     const field = (await project.listFields(id)).find((f) => f.namespace === "maps" && f.key === "canvasLayout");
     const layout = field?.value as Layout | undefined;
     if (!field?.revision || layout?.schemaVersion !== 1 || !Array.isArray(layout.frames))
-      throw new Error("This canvas has no supported layout.");
+      throw new Error($ui("This canvas has no supported layout."));
     const saved = new Map((await project.canvasMaps()).map((m) => [m.id, m]));
     if (disposed) return;
     revision = field.revision;
@@ -287,7 +289,7 @@ function history(redo: boolean) {
   const next = from[from.length - 1];
   const hidden = changedMaps().find((item) => !next.some((f) => f.id === item.id));
   if (hidden) {
-    failure = "Save your edits to " + hidden.map.name + " before removing its frame.";
+    failure = $ui("Save your edits to {0} before removing its frame.", hidden.map.name);
     return;
   }
   if (redo) {
@@ -304,12 +306,12 @@ function history(redo: boolean) {
 async function beginImport(target = "", path?: string, point?: { x: number; y: number }) {
   if (loading || saving || blocked || dialogState.open) return;
   if (!target && frames.length >= 100) {
-    failure = "Choose an existing map. The board has 100 frames.";
+    failure = $ui("Choose an existing map. The board has 100 frames.");
     return;
   }
   const map = maps.get(target);
   if (target && (!map || map.unavailable || map.session.current?.pendingTask?.() || map.session.current?.saving?.())) {
-    failure = "Finish the current edit or select an available frame before importing.";
+    failure = $ui("Finish the current edit or select an available frame before importing.");
     return;
   }
   opening = true;
@@ -333,12 +335,12 @@ function beginCopy(ids: string[]) {
   const source = maps.get(editing);
   const doc = source?.editor?.importTarget();
   if (!doc || !source || source.session.current?.pendingTask?.()) {
-    failure = "Finish the current edit before copying.";
+    failure = $ui("Finish the current edit before copying.");
     return;
   }
   const target = copyTargets[0];
   if (!target) {
-    failure = "Choose a canvas with room for another frame or restore a destination map.";
+    failure = $ui("Choose a canvas with room for another frame or restore a destination map.");
     return;
   }
   try {
@@ -362,15 +364,15 @@ async function acceptImport(plan: ImportPlan) {
   if (!request || disposed) return;
   const copy = request.file.kind === "geojson" && request.file.copy ? request.file : null;
   if (copy) {
-    if (!copyTargets.some((item) => item.id === request.target)) throw Error("This destination is unavailable.");
+    if (!copyTargets.some((item) => item.id === request.target)) throw Error($ui("This destination is unavailable."));
     const source = maps.get(editing);
     if (!source?.editor?.importTarget() || source.session.current?.pendingTask?.())
-      throw Error("Finish editing before copying.");
+      throw Error($ui("Finish editing before copying."));
   }
   if (request.target) {
     const map = maps.get(request.target);
     const frame = frames.find((f) => f.mapId === request.target);
-    if (!map?.editor || !frame) throw Error("The selected map is no longer available.");
+    if (!map?.editor || !frame) throw Error($ui("The selected map is no longer available."));
     await map.editor.applyImport(plan);
     if (disposed) return;
     if (plan.image) map.stage(plan.image);
@@ -382,7 +384,7 @@ async function acceptImport(plan: ImportPlan) {
   } else {
     const size = frameSize(coordinateSpaceFromDescriptor(plan.base.descriptor));
     const point = request.point ?? nextPosition();
-    if (copy && !(await maps.get(editing)?.editor?.leaveFrame())) throw Error("Finish editing before copying.");
+    if (copy && !(await maps.get(editing)?.editor?.leaveFrame())) throw Error($ui("Finish editing before copying."));
     if (disposed) return;
     add({ ...point, ...size }, plan);
     if (copy) edit(frames[frames.length - 1]);
@@ -410,22 +412,22 @@ function nativeDrop() {
           y = payload.position.y / window.devicePixelRatio;
         const hit = document.elementFromPoint(x, y);
         if (!hit || !workspace.contains(hit)) return;
-        const board = hit.closest('[aria-label="Canvas frames"]');
+        const board = hit.closest('[data-canvas-board], [aria-label="Canvas frames"]');
         const frameId = hit.closest<HTMLElement>("[data-id]")?.dataset.id;
         const frame = frames.find((f) => f.id === frameId);
         if (!editing && !board) return;
         // Never redirect a drop on a neighboring preview into the active map.
         if (editing && !focusMode && !hit.closest(".live-frame")) {
           if (payload.type === "drop")
-            failure = "Drop on the map being edited, or return to the board to import elsewhere.";
+            failure = $ui("Drop on the map being edited, or return to the board to import elsewhere.");
           return;
         }
         const target = editing || frame?.mapId || "";
-        hover = target ? "Add to " + maps.get(target)?.name : "Create new frame";
+        hover = target ? $ui("Add to {0}", maps.get(target)?.name ?? "") : $ui("Create new frame");
         if (payload.type !== "drop") return;
         hover = "";
         if (payload.paths.length !== 1) {
-          failure = "Drop one image or GeoJSON file at a time.";
+          failure = $ui("Drop one image or GeoJSON file at a time.");
           return;
         }
         void beginImport(target, payload.paths[0], target ? undefined : viewport?.dropPosition(x, y));
@@ -563,15 +565,15 @@ async function remove(f: Frame) {
   if (
     map.draft?.isDirty() &&
     !(await confirmDialog({
-      title: "Remove " + map.name + "?",
-      message: "This draft will be discarded when you save the layout. You can undo the removal before saving.",
-      confirmLabel: "Remove draft",
+      title: $ui("Remove {0}?", map.name),
+      message: $ui("This draft will be discarded when you save the layout. You can undo the removal before saving."),
+      confirmLabel: $ui("Remove draft"),
       danger: true,
     }))
   )
     return;
   if (!map.draft && map.session.current?.isDirty()) {
-    failure = "Save your edits to " + map.name + " before removing its frame.";
+    failure = $ui("Save your edits to {0} before removing its frame.", map.name);
     return;
   }
   selection = [];
@@ -583,10 +585,10 @@ function changedMaps() {
 }
 function changes() {
   return [
-    dirty ? "Canvas layout" : "",
-    added.length ? "New maps · " + added.map((f) => maps.get(f.mapId)!.name).join(", ") : "",
-    ...changedMaps().map((f) => "Edits to " + f.map.name),
-    pending() ? "Finish or cancel the " + pending() + " before saving." : "",
+    dirty ? $ui("Canvas layout") : "",
+    added.length ? $ui("New maps · {0}", added.map((f) => maps.get(f.mapId)!.name).join(", ")) : "",
+    ...changedMaps().map((f) => $ui("Edits to {0}", f.map.name)),
+    pending() ? $ui("Finish or cancel the {0} before saving.", $ui(pending()!)) : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -607,15 +609,15 @@ async function saveLayout(review = false) {
     return mapInput(f.mapId, map.name.trim(), map.draft!, referencedImages(map.draft!.document, map.staged));
   });
   if (!name.trim() || newMaps.some((map) => !map.name)) {
-    failure = "Name your canvas and each new map before saving.";
+    failure = $ui("Name your canvas and each new map before saving.");
     return false;
   }
   if (
     review &&
     !(await confirmDialog({
-      title: "Save canvas and new maps?",
+      title: $ui("Save canvas and new maps?"),
       message: newMaps.map((m) => m.name).join("\n"),
-      confirmLabel: "Save",
+      confirmLabel: $ui("Save"),
     }))
   )
     return false;
@@ -659,7 +661,7 @@ async function saveLayout(review = false) {
     const [entity, ...created] = await Promise.all(
       [id, ...newMaps.map((m) => m.id)].map((key) => project.getEntity(key)),
     );
-    if (!entity) throw new Error("The saved canvas is unavailable.");
+    if (!entity) throw new Error($ui("The saved canvas is unavailable."));
     if (!disposed)
       await onsaved(
         entity,
@@ -678,7 +680,7 @@ async function saveAll() {
   if (pending() || saving) return;
   const completed: string[] = [];
   if (dirty) {
-    if (!(await saveLayout())) throw new Error(failure || "Canvas was not saved.");
+    if (!(await saveLayout())) throw new Error(failure || $ui("Canvas was not saved."));
     completed.push(name);
   }
   saving = true;
@@ -686,8 +688,11 @@ async function saveAll() {
     for (const { map } of changedMaps()) {
       await map.session.current?.save();
       if (map.session.current?.isDirty()) {
-        const saved = completed.length ? "Saved " + completed.join(", ") + ". " : "";
-        throw new Error(saved + "Could not save " + map.name + ". Remaining changes · " + changes());
+        throw new Error(
+          completed.length
+            ? $ui("Saved {0}. Could not save {1}. Remaining changes · {2}", completed.join(", "), map.name, changes())
+            : $ui("Could not save {0}. Remaining changes · {1}", map.name, changes()),
+        );
       }
       completed.push(map.name);
     }
@@ -770,22 +775,22 @@ function onKey(event: KeyboardEvent) {
 <svelte:window onkeydown={onKey} />
 {#snippet navigation(disabled: boolean)}
   {#if frames.length && (!editing || frames.length > 1)}
-    <div class="navigator" role="group" aria-label="Frame navigation">
+    <div class="navigator" role="group" aria-label={$ui("Frame navigation")}>
       <button
         disabled={disabled || frames.length === 1}
-        aria-label="Previous frame"
-        title="Previous frame (Alt+[)"
+        aria-label={$ui("Previous frame")}
+        title={$ui("Previous frame (Alt+[)")}
         onclick={() => step(-1)}><ChevronLeft size={15} /></button>
       <select
-        aria-label="Select frame"
+        aria-label={$ui("Select frame")}
         {disabled}
         value={selected}
         onchange={(event) => void navigate(event.currentTarget.value)}>
-        <option value="" disabled>Select frame</option>
+        <option value="" disabled>{$ui("Select frame")}</option>
         {#each items as item (item.id)}
           <option value={item.id} disabled={!!editing && item.map.unavailable}>
             {item.map.name}{item.map.archived
-              ? " · Archived"
+              ? $ui(" · Archived")
               : item.map.draft || item.map.session.current?.isDirty()
                 ? " •"
                 : ""}
@@ -794,24 +799,24 @@ function onKey(event: KeyboardEvent) {
       </select>
       <button
         disabled={disabled || frames.length === 1}
-        aria-label="Next frame"
-        title="Next frame (Alt+])"
+        aria-label={$ui("Next frame")}
+        title={$ui("Next frame (Alt+])")}
         onclick={() => step(1)}><ChevronRight size={15} /></button>
     </div>
   {/if}
 {/snippet}
 {#snippet frameList()}
-  <nav class="frame-list" aria-label="Frames">
-    <div class="list-title">Frames <span>{items.length}</span></div>
+  <nav class="frame-list" aria-label={$ui("Frames")}>
+    <div class="list-title">{$ui("Frames")} <span>{items.length}</span></div>
     <div class="frame-rows">
       {#each items as item (item.id)}
         <button
           type="button"
           class="frame-row"
-          aria-label={"Go to " + item.map.name}
+          aria-label={$ui("Go to {0}", item.map.name)}
           aria-current={selected === item.id ? "true" : undefined}
           aria-pressed={selection.includes(item.id)}
-          title={editing ? item.map.name : "Shift-click to select multiple frames"}
+          title={editing ? item.map.name : $ui("Shift-click to select multiple frames")}
           disabled={!!editing && item.map.unavailable}
           onkeydown={(event) => {
             if (!editing && event.shiftKey && event.key === "Enter") {
@@ -837,14 +842,14 @@ function onKey(event: KeyboardEvent) {
           <span class="row-name"
             >{item.map.name}<small
               >{item.map.archived
-                ? "Archived"
+                ? $ui("Archived")
                 : item.map.unavailable
-                  ? "Unavailable"
+                  ? $ui("Unavailable")
                   : item.map.draft
-                    ? "New map"
+                    ? $ui("New map")
                     : item.map.session.current?.isDirty()
-                      ? "Linked · Unsaved"
-                      : "Linked map"}</small
+                      ? $ui("Linked · Unsaved")
+                      : $ui("Linked map")}</small
             ></span>
         </button>
       {/each}
@@ -876,7 +881,7 @@ function onKey(event: KeyboardEvent) {
   bind:this={workspace}
   bind:clientWidth={workspaceWidth}
   class="canvas-workspace"
-  aria-label="Map canvas"
+  aria-label={$ui("Map canvas")}
   aria-busy={saving}>
   {#if presenting}
     <CanvasExport
@@ -890,20 +895,20 @@ function onKey(event: KeyboardEvent) {
     <ExistingMapPicker {frames} {place} cancel={() => (choosing = false)} />
   {/if}
   {#if hover}<div class="drop-hint">{hover}</div>{/if}
-  {#if opening}<div role="status">Reading map file…</div>{/if}
+  {#if opening}<div role="status">{$ui("Reading map file…")}</div>{/if}
   {#if importing}
     {#if destination && !targetDocument}
       <div role="status">
-        Waiting for {destination.name} to load.
+        {$ui("Waiting for {0} to load.", destination.name)}
         {#if importing.file.kind === "geojson" && importing.file.copy}
           <select
-            aria-label="Copy destination"
+            aria-label={$ui("Copy destination")}
             value={importing.target}
             onchange={(event) => importing && chooseDestination(importing.file, event.currentTarget.value)}>
             {#each copyTargets as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
           </select>
         {/if}
-        <button onclick={() => (importing = undefined)}>Cancel</button>
+        <button onclick={() => (importing = undefined)}>{$ui("Cancel")}</button>
       </div>
     {:else}
       {#key importing.target}
@@ -913,50 +918,50 @@ function onKey(event: KeyboardEvent) {
           targetId={importing.target}
           chooseTarget={(target) => importing && chooseDestination(importing.file, target)}
           target={targetDocument}
-          destination={destination?.name ?? "New frame"}
+          destination={destination?.name ?? $ui("New frame")}
           urls={destination?.urls ?? noImages}
           accept={acceptImport}
           cancel={() => (importing = undefined)} />
       {/key}
     {/if}
   {/if}
-  {#if failure}<div role="alert">{failure} <button onclick={() => (failure = "")}>Dismiss</button></div>{/if}
+  {#if failure}<div role="alert">{$nativeErrorText(failure)} <button onclick={() => (failure = "")}>{$ui("Dismiss")}</button></div>{/if}
   <div class="layout" hidden={!!editing} inert={blocked || saving || !!editing}>
     <WorkspaceTopbar
-      title={revision ? name : "Map canvas"}
-      subtitle={loading ? "Opening…" : dirty ? "Unsaved layout" : revision ? "Saved layout" : "New canvas"}
+      title={revision ? name : $ui("Map canvas")}
+      subtitle={loading ? $ui("Opening…") : dirty ? $ui("Unsaved layout") : revision ? $ui("Saved layout") : $ui("New canvas")}
       icon={PanelsTopLeft}
       onBack={onback}
-      actionsLabel="Canvas actions">
-      <button title="Undo layout" aria-label="Undo layout" disabled={!before.length} onclick={() => history(false)}
+      actionsLabel={$ui("Canvas actions")}>
+      <button title={$ui("Undo layout")} aria-label={$ui("Undo layout")} disabled={!before.length} onclick={() => history(false)}
         ><Undo2 size={16} /></button>
-      <button title="Redo layout" aria-label="Redo layout" disabled={!after.length} onclick={() => history(true)}
+      <button title={$ui("Redo layout")} aria-label={$ui("Redo layout")} disabled={!after.length} onclick={() => history(true)}
         ><Redo2 size={16} /></button>
       <button aria-pressed={drawing} disabled={loading || frames.length >= 100} onclick={() => (drawing = !drawing)}
-        ><FrameIcon size={15} />Draw frame</button>
-      <button disabled={loading || frames.length >= 100} onclick={() => add()}><Plus size={16} />Draw a map</button>
-      <button disabled={loading || frames.length >= 100} onclick={() => void beginImport()}>Import file</button>
+        ><FrameIcon size={15} />{$ui("Draw frame")}</button>
+      <button disabled={loading || frames.length >= 100} onclick={() => add()}><Plus size={16} />{$ui("Draw a map")}</button>
+      <button disabled={loading || frames.length >= 100} onclick={() => void beginImport()}>{$ui("Import file")}</button>
       <button disabled={loading || frames.length >= 100} onclick={() => (choosing = true)}
-        ><Link2 size={15} />Add existing map</button>
+        ><Link2 size={15} />{$ui("Add existing map")}</button>
       <button disabled={loading || !items.some((item) => !item.map.unavailable)} onclick={() => (presenting = true)}
-        ><Download size={15} />Export</button>
+        ><Download size={15} />{$ui("Export")}</button>
       <button class="primary" disabled={loading || (!!revision && !dirty)} onclick={() => void saveLayout()}
-        >{saving ? "Saving…" : saveLabel}</button>
+        >{saving ? $ui("Saving…") : saveLabel}</button>
     </WorkspaceTopbar>
     {#if !loading}
       <div class="summary">
-        {#if !revision}<input aria-label="Canvas name" maxlength="200" bind:value={name} />{/if}
+        {#if !revision}<input aria-label={$ui("Canvas name")} maxlength="200" bind:value={name} />{/if}
         {#if frames.length}
           <button
             type="button"
-            title="Frames and properties"
-            aria-label="Frames and properties"
+            title={$ui("Frames and properties")}
+            aria-label={$ui("Frames and properties")}
             aria-pressed={showPanels}
-            onclick={() => (boardPanels = !showPanels)}><PanelLeft size={15} />Panels</button>
+            onclick={() => (boardPanels = !showPanels)}><PanelLeft size={15} />{$ui("Panels")}</button>
         {/if}
         {@render navigation(false)}
-        <span>{frames.length} / 100 frames</span>
-        {#if added.length}<span class="new">New maps · {added.map((f) => maps.get(f.mapId)!.name).join(", ")}</span
+        <span>{$ui("{0} / 100 frames", frames.length)}</span>
+        {#if added.length}<span class="new">{$ui("New maps · {0}", added.map((f) => maps.get(f.mapId)!.name).join(", "))}</span
           >{/if}
       </div>
       <div class="board-workspace">
@@ -973,21 +978,20 @@ function onKey(event: KeyboardEvent) {
           {remove}
           {change} />
         {#if showPanels && items.length && workspaceWidth > 1040}
-          <aside class="properties" aria-label="Frame properties">
+          <aside class="properties" aria-label={$ui("Frame properties")}>
             {#if selection.length > 1}
-              <h3>{selection.length} frames selected</h3>
+              <h3>{$ui("{0} frames selected", selection.length)}</h3>
               <p>
-                Drag or use arrow keys to move the group. Align edges or centers with the board controls. To distribute,
-                leave room between the end frames.
+                {$ui("Drag or use arrow keys to move the group. Align edges or centers with the board controls. To distribute, leave room between the end frames.")}
               </p>
-              <p>Shift-click to change the selection. Escape clears it.</p>
+              <p>{$ui("Shift-click to change the selection. Escape clears it.")}</p>
             {:else if current}
               <FrameProperties
                 item={current}
                 update={(rect) => change(frames.map((f) => (f.id === selected ? { ...f, ...rect } : f)))} />
             {:else}
-              <h3>Properties</h3>
-              <p>Select a frame to see its position and size.</p>
+              <h3>{$ui("Properties")}</h3>
+              <p>{$ui("Select a frame to see its position and size.")}</p>
             {/if}
           </aside>
         {/if}

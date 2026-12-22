@@ -1,3 +1,4 @@
+import { localizeUi } from "./i18n/ui.ts";
 type PendingConfirm = {
   kind: "confirm";
   title: string;
@@ -29,7 +30,7 @@ type PendingSave = {
 type PendingDialog = PendingConfirm | PendingPrompt | PendingSave;
 
 export function saveDiscardDialog(title: string, message: string): Promise<"save" | "discard" | null> {
-  return new Promise((resolve) => enqueue({ kind: "save", title, message, confirmLabel: "Save", resolve }));
+  return new Promise((resolve) => enqueue({ kind: "save", title, message, confirmLabel: localizeUi("Save"), resolve }));
 }
 
 type DialogState = {
@@ -70,9 +71,9 @@ export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
       kind: "confirm",
       title: options.title,
       message: options.message,
-      confirmLabel: options.confirmLabel ?? "Confirm",
+      confirmLabel: options.confirmLabel ?? localizeUi("Confirm"),
       danger: options.danger ?? false,
-      cancelLabel: options.cancelLabel ?? "Cancel",
+      cancelLabel: options.cancelLabel ?? localizeUi("Cancel"),
       resolve,
     };
     enqueue(request);
@@ -91,7 +92,7 @@ export function promptDialog(options: PromptOptions): Promise<string | null> {
       message: options.message,
       value: options.value ?? "",
       placeholder: options.placeholder ?? "",
-      confirmLabel: options.confirmLabel ?? "OK",
+      confirmLabel: options.confirmLabel ?? localizeUi("OK"),
       resolve,
     };
     enqueue(request);

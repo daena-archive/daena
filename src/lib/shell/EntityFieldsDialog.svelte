@@ -1,4 +1,6 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
+import { messages } from "$lib/i18n";
 import type { Snippet } from "svelte";
 import { ArrowLeftRight, History, Link, MapPin, Paperclip, UserRound, X } from "@lucide/svelte";
 import { trapModalTab } from "./modalFocus";
@@ -7,7 +9,7 @@ import type { EntityFieldsTab, EntityFieldsTabId } from "./entityFields";
 let {
   title,
   subtitle = null,
-  kicker = "FIELDS",
+  kicker,
   tabs,
   activeTab = $bindable(),
   relationships,
@@ -133,20 +135,20 @@ function onTabKeydown(event: KeyboardEvent) {
     onkeydown={onKeydown}>
     <div class="heading">
       <div class="heading-copy">
-        <span class="panel-kicker">{kicker}</span>
+        <span class="panel-kicker">{kicker ?? $ui("FIELDS")}</span>
         <strong id="entity-fields-title">{title}</strong>
         {#if subtitle}
           <p id="entity-fields-subtitle" class="subtitle">{subtitle}</p>
         {/if}
       </div>
-      <button type="button" class="close" aria-label="Close fields" onclick={() => void leave()}
+      <button type="button" class="close" aria-label={$messages.inspector.closeFields} onclick={() => void leave()}
         ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
     </div>
     {#if tabs.length > 0}
       <div
         class="tabs"
         role="tablist"
-        aria-label="Field sections"
+        aria-label={$messages.inspector.fieldSections}
         tabindex="-1"
         bind:this={tabListEl}
         onkeydown={onTabKeydown}>
@@ -186,13 +188,13 @@ function onTabKeydown(event: KeyboardEvent) {
       <p class="save-hint">
         <span class="save-dot" aria-hidden="true"></span>
         {currentTab?.id === "profile" && beforeLeaveProfile
-          ? "Save changes for each person or save when leaving."
-          : "Changes save automatically"}{#if totalCount > 0}
-          · {totalCount} linked{/if}
+          ? $ui("Save changes for each person or save when leaving.")
+          : $ui("Changes save automatically")}{#if totalCount > 0}
+          {$ui("· {0} linked", totalCount)}{/if}
       </p>
       <div class="footer-actions">
-        <span class="esc-hint" aria-hidden="true"><kbd>Esc</kbd> to close</span>
-        <button type="button" class="done" onclick={() => void leave()}>Done</button>
+        <span class="esc-hint" aria-hidden="true"><kbd>{$ui("Esc")}</kbd> {$messages.inspector.escToClose}</span>
+        <button type="button" class="done" onclick={() => void leave()}>{$messages.inspector.done}</button>
       </div>
     </div>
   </div>

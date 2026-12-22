@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import vm from "node:vm";
 import { Window } from "happy-dom";
 import { compareRuntimeTimestamps } from "../src/lib/date.ts";
+import { en } from "../src/lib/i18n/en.ts";
 import { workspaceModuleId } from "../src/lib/modules/workspace.ts";
 import * as tabs from "../src/lib/navigation/tabs.ts";
 import { shellHistoryBack, shellHistoryForward } from "../src/lib/navigation/history.ts";
@@ -18,6 +19,9 @@ function shell(names, overrides) {
     shellHistoryBack,
     shellHistoryForward,
     ready: true,
+    $messages: en,
+    $ui: (source, ...values) =>
+      source.replace(/\{(\d+)\}/g, (token, index) => (index < values.length ? String(values[index] ?? "") : token)),
     shellNavigationBusy: false,
     modalOverlayOpen: false,
     dismissTransientMenus: () => false,
@@ -516,7 +520,11 @@ for (const target of [
   const row = (id) => route.statusCenterItems().find((item) => item.id === id);
   assert.equal(row("checkpoint").tone, "busy");
   assert.equal(row("snapshot").tone, "warning");
+  assert.match(row("checkpoint").detail, /2 portable changes waiting to be written/);
   assert.match(row("snapshot").detail, /1 project change outside snapshots/);
+  route.gitStatus.canonical_changes = [];
+  assert.match(row("snapshot").detail, /0 project changes outside snapshots/);
+  route.gitStatus.canonical_changes = ["document.md"];
   assert.equal(indicator().tone, "success");
   right.hasUnsavedChanges = true;
   assert.equal(indicator().summary, "Unsaved changes");
@@ -537,6 +545,9 @@ for (const target of [
   route.$backupView.error = "";
   route.gitStatus.unmerged_paths = ["document.md"];
   assert.equal(indicator().summary, "Needs attention");
+  assert.match(row("snapshot").detail, /1 unresolved Git conflict\. Review it in Snapshots/);
+  route.gitStatus.unmerged_paths.push("other.md");
+  assert.match(row("snapshot").detail, /2 unresolved Git conflicts\. Review them in Snapshots/);
   route.gitStatus.unmerged_paths = [];
   route.projectInfo.sync.export_error = "Cannot write checkpoint";
   assert.equal(indicator().tone, "danger");

@@ -488,7 +488,11 @@ fn rediscovery_rehashes_installed_packages_after_restart() {
     archive(
         &archive_path,
         &manifest("1.0.0"),
-        &[("dist/index.html", b"ok")],
+        &[
+            ("dist/index.html", b"ok"),
+            ("locales/ja.json", br#"{"Test":"translated"}"#),
+            ("locales/private/ja.json", br#"{"ui":{"title":"private"}}"#),
+        ],
     );
     let install_root = dir.path().join("installed");
     let mut first = PackageCatalog::default();
@@ -512,11 +516,11 @@ fn rediscovery_rehashes_installed_packages_after_restart() {
         )
         .unwrap();
     assert!(rejected.is_empty(), "{rejected:?}");
-    assert_eq!(restarted.list("com.example.test").count(), 1);
+    assert_eq!(restarted.get("com.example.test", "1.0.0").unwrap().translations["ja"]["Test"], "translated");
 
     fs::write(
-        install_root.join("com.example.test/1.0.0/dist/index.html"),
-        b"tampered",
+        install_root.join("com.example.test/1.0.0/locales/ja.json"),
+        br#"{"Test":"other"}"#,
     )
     .unwrap();
     let mut tampered = PackageCatalog::load(&state_path).unwrap();
@@ -542,7 +546,7 @@ fn failed_code_removal_keeps_catalog_entry() {
         [(
             "1.0.0".into(),
             InstalledVersion {
-                plugin_id: "com.example.test".into(),
+                translations: Default::default(),                plugin_id: "com.example.test".into(),
                 version: "1.0.0".into(),
                 digest: "digest".into(),
                 root,
@@ -1222,6 +1226,8 @@ fn plugin_cli_signed_archive_verifies_on_the_host() {
     assert!(verified.signed);
     assert_eq!(verified.manifest.publisher, "com.example");
     assert_eq!(verified.digest.len(), 64);
+    assert_eq!(verified.translations["ja"]["Field Notes"], "観察ノート");
+    assert_eq!(development_catalogs(&fixture).unwrap(), verified.translations);
 }
 
 fn run_node(args: &[&str]) {
@@ -1247,4 +1253,63 @@ fn copy_dir(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), target).unwrap();
         }
     }
+}
+
+#[test]
+fn package_translation_files_validate_before_install() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("bad.daenaplugin");
+    archive(&file, &manifest("1.0.0"), &[("dist/index.html", b"ok"), ("locales/ja.json", br#"{"Test":42}"#)]);
+    let root = dir.path().join("installed");
+    let result = PackageCatalog::default().install(&file, &root, ArchiveLimits::default(), VerificationPolicy::with_unsigned_consent());
+    assert!(result.unwrap_err().0.contains("invalid translation catalog"));
+    assert!(!root.join("com.example.test/1.0.0").exists());
+}
+
+#[test]
+fn development_catalogs_enforce_bounded_size() {
+    let dir = tempdir().unwrap();
+    let locales = dir.path().join("locales");
+    fs::create_dir_all(&locales).unwrap();
+    let oversized = format!(r#"{{"Big":"{}"}}"#, "x".repeat(MAX_CATALOG_TEXT_BYTES));
+    fs::write(locales.join("ja.json"), oversized).unwrap();
+    let err = development_catalogs(dir.path()).unwrap_err();
+    assert!(err.0.contains("exceed 1 MiB"), "{err}");
+}
+
+#[test]
+fn package_catalogs_reject_duplicate_and_invalid_locale_tags() {
+    let dup = vec![
+        ("locales/ja.json".into(), br#"{"Test":"a"}"#.to_vec()),
+        ("locales/JA.json".into(), br#"{"Test":"b"}"#.to_vec()),
+    ];
+    let err = package_catalogs(&dup).unwrap_err();
+    assert!(err.0.contains("duplicate translation locale"), "{err}");
+
+    let bad_tag = vec![("locales/toolong.json".into(), br#"{"Test":"a"}"#.to_vec())];
+    let err = package_catalogs(&bad_tag).unwrap_err();
+    assert!(err.0.contains("invalid translation locale"), "{err}");
+}
+
+#[test]
+fn translations_for_falls_back_to_development_catalog_when_package_empty() {
+    let dir = tempdir().unwrap();
+    let archive_path = dir.path().join("empty-locales.daenaplugin");
+    archive(&archive_path, &manifest("1.0.0"), &[("dist/index.html", b"ok")]);
+    let mut host = crate::PluginHost::new();
+    host.install_package(
+        archive_path,
+        dir.path().join("installed"),
+        ArchiveLimits::default(),
+        VerificationPolicy::with_unsigned_consent(),
+    )
+    .unwrap();
+    let parsed = parse_manifest(&manifest("1.0.0")).unwrap();
+    assert!(host.translations_for(&parsed).is_none());
+    host.catalog.development_translations.insert(
+        parsed.id.clone(),
+        BTreeMap::from([("ja".into(), BTreeMap::from([("Test".into(), "開発訳".into())]))]),
+    );
+    let catalogs = host.translations_for(&parsed).expect("development catalog fallback");
+    assert_eq!(catalogs["ja"]["Test"], "開発訳");
 }

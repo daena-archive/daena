@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { enabledProfileType, type DefaultControls } from "./profileDefaults.ts";
 import { groupProfilePresets, type LoadedProfilePreset } from "./profilePresets.ts";
 
@@ -54,10 +55,10 @@ async function apply(id: string) {
 {#if type}
   <div class="preference">
     <div class="row">
-      <strong>Project default</strong>
+      <strong>{$ui("Project default")}</strong>
       {#if manage && entityTypeOptions.length}
         <select
-          aria-label="Default entity type"
+          aria-label={$ui("Default entity type")}
           value={type}
           disabled={busy}
           onchange={(event) => {
@@ -70,24 +71,23 @@ async function apply(id: string) {
           {/each}
         </select>
       {/if}
-      <span role="status">{label} · {current?.document.name ?? "Automatic suggestions"}</span>
+      <span role="status">{label} · {current?.document.name ?? $ui("Automatic suggestions")}</span>
     </div>
     {#if preferences.error}
-      <span role="alert">Couldn’t load defaults. {preferences.error} Reopen to retry.</span>
+      <span role="alert">{$ui("Couldn’t load defaults. {0} Reopen to retry.", preferences.error)}</span>
     {:else}
       {#if saved && !current}
         <span
-          >The saved preset is hidden, missing or no longer suggested for {label}. Automatic suggestions apply until it
-          returns or you change the default.</span>
+          >{$ui("The saved preset is hidden, missing or no longer suggested for {0}. Automatic suggestions apply until it returns or you change the default.", label)}</span>
       {/if}
       <div class="row">
         {#if choices.length}
           <select
-            aria-label="Default preset for {label}"
+            aria-label={$ui("Default preset for {0}", label)}
             disabled={busy}
             value={candidate?.id ?? ""}
             onchange={(event) => (choice = event.currentTarget.value)}>
-            <option value="" disabled>Choose a preset</option>
+            <option value="" disabled>{$ui("Choose a preset")}</option>
             {#each choices as preset (preset.id)}
               <option value={preset.id}>{preset.document.name}</option>
             {/each}
@@ -95,14 +95,14 @@ async function apply(id: string) {
           <button
             type="button"
             disabled={busy || !candidate || candidate.id === saved}
-            onclick={() => candidate && apply(candidate.id)}>Use by default for {label}</button>
+            onclick={() => candidate && apply(candidate.id)}>{$ui("Use by default for {0}", label)}</button>
         {/if}
         {#if saved}
-          <button type="button" disabled={busy} onclick={() => apply("")}>Clear default</button>
+          <button type="button" disabled={busy} onclick={() => apply("")}>{$ui("Clear default")}</button>
         {/if}
       </div>
       {#if error}<span role="alert">{error}</span>{/if}
-      <small>Applies to future setups in this project. Open drafts stay unchanged.</small>
+      <small>{$ui("Applies to future setups in this project. Open drafts stay unchanged.")}</small>
     {/if}
   </div>
 {/if}

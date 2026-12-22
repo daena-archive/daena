@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { onMount } from "svelte";
 import type { CheckpointChoice, CheckpointReview } from "./project/client";
 
@@ -24,56 +25,55 @@ onMount(() => {
     event.preventDefault();
     choose(null);
   }}>
-  <h2 id="review-heading">Review portable files</h2>
+  <h2 id="review-heading">{$ui("Review portable files")}</h2>
   <p>
-    Local includes your saved drafts. Portable shows the files on disk. Choose one version for the whole project. Daena
-    will save both copies under <code>.daena/conflicts/</code> before replacing anything.
+    {$ui("Local includes your saved drafts. Portable shows the files on disk. Choose one version for the whole project. Daena will save both copies under {0} before replacing anything.", ".daena/conflicts/")}
   </p>
   {#if review.differences.length}
-    <section aria-label="Changed files">
+    <section aria-label={$ui("Changed files")}>
       {#each review.differences as difference (difference.path)}
         <details open={review.differences.length === 1}>
           <summary>{difference.path}</summary>
           <div class="versions">
             <div>
-              <strong>Local</strong>
-              <pre>{difference.local ?? "File absent"}</pre>
+              <strong>{$ui("Local")}</strong>
+              <pre>{difference.local ?? $ui("File absent")}</pre>
             </div>
             <div>
-              <strong>Portable</strong>
-              <pre>{difference.external ?? "File absent"}</pre>
+              <strong>{$ui("Portable")}</strong>
+              <pre>{difference.external ?? $ui("File absent")}</pre>
             </div>
           </div>
         </details>
       {/each}
     </section>
   {:else}
-    <p>The file contents match. Keep local to refresh the checkpoint inventory.</p>
+    <p>{$ui("The file contents match. Keep local to refresh the checkpoint inventory.")}</p>
   {/if}
-  {#if review.localError}<p role="alert">Local version unavailable. {review.localError}</p>{/if}
-  {#if review.externalError}<p role="alert">Portable version unavailable. {review.externalError}</p>{/if}
+  {#if review.localError}<p role="alert">{$ui("Local version unavailable. {0}", review.localError)}</p>{/if}
+  {#if review.externalError}<p role="alert">{$ui("Portable version unavailable. {0}", review.externalError)}</p>{/if}
   {#if selection}
     <p role="status">
       {selection === "local"
-        ? "Replace the portable files with the local version?"
-        : "Replace the local project with the portable files? Missing entries will be removed from the active project."}
+        ? $ui("Replace the portable files with the local version?")
+        : $ui("Replace the local project with the portable files? Missing entries will be removed from the active project.")}
     </p>
   {/if}
   <footer>
-    <button type="button" class="quiet-button" onclick={() => choose(null)}>Cancel</button>
+    <button type="button" class="quiet-button" onclick={() => choose(null)}>{$ui("Cancel")}</button>
     {#if selection}
-      <button type="button" class="quiet-button" onclick={() => (selection = null)}>Back</button>
-      <button type="button" class="primary-button" onclick={() => choose(selection)}>Save both and apply</button>
+      <button type="button" class="quiet-button" onclick={() => (selection = null)}>{$ui("Back")}</button>
+      <button type="button" class="primary-button" onclick={() => choose(selection)}>{$ui("Save both and apply")}</button>
     {:else}
       {#if review.differences.length}
         <button
           type="button"
           class="quiet-button"
           disabled={!!review.externalError}
-          onclick={() => (selection = "external")}>Use portable files</button>
+          onclick={() => (selection = "external")}>{$ui("Use portable files")}</button>
       {/if}
       <button type="button" class="primary-button" disabled={!!review.localError} onclick={() => (selection = "local")}
-        >Keep local</button>
+        >{$ui("Keep local")}</button>
     {/if}
   </footer>
 </dialog>

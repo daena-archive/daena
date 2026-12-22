@@ -1,4 +1,6 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
+import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { onMount } from "svelte";
 import { Link2, Plus } from "@lucide/svelte";
 import { project } from "$lib/project/client";
@@ -22,44 +24,44 @@ onMount(() => {
 });
 </script>
 
-<dialog bind:this={dialog} aria-label="Add existing map" oncancel={cancel}>
-  <h2><Link2 size={18} />Add existing map</h2>
+<dialog bind:this={dialog} aria-label={$ui("Add existing map")} oncancel={cancel}>
+  <h2><Link2 size={18} />{$ui("Add existing map")}</h2>
   <p>
-    Each frame links to the original map. Saving edits updates that map everywhere. Removing the frame keeps the map.
+    {$ui("Each frame links to the original map. Saving edits updates that map everywhere. Removing the frame keeps the map.")}
   </p>
   <input
     type="search"
     bind:this={search}
-    aria-label="Search saved maps"
-    placeholder="Search saved maps"
+    aria-label={$ui("Search saved maps")}
+    placeholder={$ui("Search saved maps")}
     bind:value={query} />
   <div class="results">
-    {#if failure}<p role="alert">{failure}</p>
-    {:else if !matches}<p role="status">Loading maps…</p>
+    {#if failure}<p role="alert">{$nativeErrorText(failure)}</p>
+    {:else if !matches}<p role="status">{$ui("Loading maps…")}</p>
     {:else}
       {#each matches as map (map.id)}
         {@const placed = frames.some((f) => f.mapId === map.id)}
-        <button disabled={placed} aria-label={"Place " + map.name} onclick={() => place(map)}>
+        <button disabled={placed} aria-label={$ui("Place {0}", map.name)} onclick={() => place(map)}>
           <span
             >{map.name}<small
-              >{map.coordinateSpace.kind === "image"
-                ? "Image"
+              >{$ui("{0} · {1}", map.coordinateSpace.kind === "image"
+                ? $ui("Image")
                 : map.coordinateSpace.kind === "geographic"
-                  ? "Geographic"
-                  : "Local"} · {map.canvases.length ? map.canvases.join(", ") : "Standalone"}</small
+                  ? $ui("Geographic")
+                  : $ui("Local"), map.canvases.length ? map.canvases.join(", ") : $ui("Standalone"))}</small
             ></span>
-          {#if placed}<small>On canvas</small>{:else}<Plus size={16} />{/if}
+          {#if placed}<small>{$ui("On canvas")}</small>{:else}<Plus size={16} />{/if}
         </button>
       {:else}
         <p role="status">
           {maps?.length
-            ? "No maps match your search."
-            : "No saved authored maps yet. Draw a map or import a file to get started."}
+            ? $ui("No maps match your search.")
+            : $ui("No saved authored maps yet. Draw a map or import a file to get started.")}
         </p>
       {/each}
     {/if}
   </div>
-  <button class="cancel" onclick={cancel}>Cancel</button>
+  <button class="cancel" onclick={cancel}>{$ui("Cancel")}</button>
 </dialog>
 
 <style>

@@ -1,4 +1,6 @@
 <script lang="ts">
+import { profileComponentCopy } from "../i18n/profile-copy.ts";
+import { ui } from "$lib/i18n/ui";
 import { tick } from "svelte";
 import { ArrowLeft, ChevronRight, Pin, ChartNoAxesColumn, List } from "@lucide/svelte";
 import {
@@ -127,21 +129,26 @@ async function closeDetail() {
 
 {#snippet measure(item: OverviewField)}
   {@const field = item.field}
+  {@const displayName = profileComponentCopy(profile.presetOrigin, field.id, field.name)}
   <button
     class="measure"
     class:scaled={!!item.scale}
     type="button"
     data-score={field.id}
-    aria-label={"View progression for " +
-      field.name +
-      ", " +
-      item.now.text +
-      (item.scale ? ", scale " + (item.scale.ranks?.join(", ") ?? item.scale.min + " to " + item.scale.max) : "") +
-      (item.highlight ? ", " + item.highlight : "") +
-      (dated ? ", starting value " + item.start.text : "") +
-      (item.prior ? ", compared with " + item.prior.text : "")}
+    aria-label={$ui("View progression for {0}, {1}", displayName, item.now.text) +
+      (item.scale
+        ? $ui(
+            ", scale {0}",
+            item.scale.ranks
+              ? item.scale.ranks.map((r) => profileComponentCopy(profile.presetOrigin, field.id, r)).join(", ")
+              : $ui("{0} to {1}", item.scale.min, item.scale.max),
+          )
+        : "") +
+      (item.highlight ? $ui(", {0}", item.highlight === "Strength" ? $ui("Strength") : $ui("Weakness")) : "") +
+      (dated ? $ui(", starting value {0}", item.start.text) : "") +
+      (item.prior ? $ui(", compared with {0}", item.prior.text) : "")}
     onclick={(e) => inspect(item, e.currentTarget)}>
-    <span class="name">{field.name}</span>
+    <span class="name">{displayName}</span>
     {#if item.scale}
       <span
         class="track"
@@ -153,7 +160,7 @@ async function closeDetail() {
         {#if item.scale.ranks}
           {#each item.scale.ranks as rank, index}
             <i
-              title={rank}
+              title={profileComponentCopy(profile.presetOrigin, field.id, rank)}
               class:filled={item.now.score !== null && index < item.now.score}
               class:marked={dated && index + 1 === item.start.score}></i>
           {/each}
@@ -168,33 +175,35 @@ async function closeDetail() {
       {#if item.prior && item.prior.text !== item.now.text}
         <small
           >{item.delta === null
-            ? "was " + item.prior.text
-            : (item.delta > 0 ? "+" : "") +
-              item.delta +
-              (item.scale?.ranks ? (Math.abs(item.delta) === 1 ? " rank" : " ranks") : "")}</small>
+            ? $ui("was {0}", item.prior.text)
+            : item.scale?.ranks
+              ? Math.abs(item.delta) === 1
+                ? $ui("{0} rank", (item.delta > 0 ? "+" : "") + item.delta)
+                : $ui("{0} ranks", (item.delta > 0 ? "+" : "") + item.delta)
+              : (item.delta > 0 ? "+" : "") + item.delta}</small>
       {/if}
     </span>
     <ChevronRight size={14} aria-hidden="true" />
   </button>
 {/snippet}
 
-<section bind:this={root} class="profile-card" class:compact={!detailed} aria-label="Profile">
+<section bind:this={root} class="profile-card" class:compact={!detailed} aria-label={$ui("Profile")}>
   <header>
     <div>
-      <strong>{asOfLabel || "Profile"}</strong>
+      <strong>{asOfLabel || $ui("Profile")}</strong>
       {#if origin}<span class="muted">{origin}</span>{/if}
     </div>
     {#if !active && items.length}
       <button type="button" bind:this={viewButton} onclick={() => (list = !list)}>
-        {#if list}<ChartNoAxesColumn size={14} aria-hidden="true" />Visual overview{:else}<List
+        {#if list}<ChartNoAxesColumn size={14} aria-hidden="true" />{$ui("Visual overview")}{:else}<List
             size={14}
-            aria-hidden="true" />Text list{/if}
+            aria-hidden="true" />{$ui("Text list")}{/if}
       </button>
     {/if}
   </header>
   {#if active}
     <button class="back" bind:this={back} type="button" onclick={closeDetail}
-      ><ArrowLeft size={14} aria-hidden="true" />Back to overview</button>
+      ><ArrowLeft size={14} aria-hidden="true" />{$ui("Back to overview")}</button>
     {#key JSON.stringify(cutoff)}
       <ProfileProgress item={active} {sequence} {names} {cutoff} {onentry} {oncustomize} />
     {/key}
@@ -205,14 +214,14 @@ async function closeDetail() {
       {#each highlights as group}
         {#if group.rows.length}
           <section class:strength={group.title === "Strengths"} class:weakness={group.title === "Weaknesses"}>
-            <h4>{group.title} <span>· Score rules</span></h4>
+            <h4>{group.title === "Strengths" ? $ui("Strengths") : $ui("Weaknesses")} <span>{$ui("· Score rules")}</span></h4>
             <div class="chips">
               {#each group.rows.slice(0, limit) as item}
                 <button
                   type="button"
                   data-score={item.field.id}
                   data-source="highlight"
-                  onclick={(e) => inspect(item, e.currentTarget)}>{item.field.name}<b>{item.now.text}</b></button>
+                  onclick={(e) => inspect(item, e.currentTarget)}>{profileComponentCopy(profile.presetOrigin, item.field.id, item.field.name)}<b>{item.now.text}</b></button>
               {/each}
             </div>
           </section>
@@ -220,14 +229,14 @@ async function closeDetail() {
       {/each}
       {#if pins.length}
         <section class="pins">
-          <h4><Pin size={13} aria-hidden="true" /> Author pins <span>· All dates</span></h4>
+          <h4><Pin size={13} aria-hidden="true" /> {$ui("Author pins")} <span>{$ui("· All dates")}</span></h4>
           <div class="chips">
             {#each pins.slice(0, limit) as item}
               <button
                 type="button"
                 data-score={item.field.id}
                 data-source="pin"
-                onclick={(e) => inspect(item, e.currentTarget)}>{item.field.name} · {item.field.pin?.kind}</button>
+                onclick={(e) => inspect(item, e.currentTarget)}>{profileComponentCopy(profile.presetOrigin, item.field.id, item.field.name)} · {item.field.pin?.kind === "strength" ? $ui("strength") : $ui("weakness")}</button>
             {/each}
           </div>
         </section>
@@ -235,32 +244,32 @@ async function closeDetail() {
     </div>
     {#if limitHighlights}
       <button type="button" class="more" aria-expanded={allHighlights} onclick={() => (allHighlights = !allHighlights)}
-        >{allHighlights ? "Show fewer highlights" : "Show all highlights"}</button>
+        >{allHighlights ? $ui("Show fewer highlights") : $ui("Show all highlights")}</button>
     {/if}
     {#if detailed && !items.some((i) => i.field.bands || i.field.pin) && items.length}
-      <p class="hint">Select a field to see its history, pin a strength or weakness, or set score rules.</p>
+      <p class="hint">{$ui("Select a field to see its history, pin a strength or weakness, or set score rules.")}</p>
     {/if}
     {#if dated}
       <div class="compare">
         {#if shown.some((i) => i.scale && i.marker !== null)}<span class="muted"
-            ><i class="key"></i> Starting value</span
+            ><i class="key"></i> {$ui("Starting value")}</span
           >{/if}
         {#if detailed}
           <label
-            >Compare with
+            >{$ui("Compare with")}
             <select
-              aria-label="Compare with"
+              aria-label={$ui("Compare with")}
               value={compare}
               onchange={(event) => (compare = event.currentTarget.value as typeof compare)}>
-              <option value="start">Starting values</option><option value="date">Another date</option><option
-                value="off">No comparison</option>
+              <option value="start">{$ui("Starting values")}</option><option value="date">{$ui("Another date")}</option><option
+                value="off">{$ui("No comparison")}</option>
             </select>
           </label>
         {/if}
       </div>
       {#if detailed && compare === "date"}
         <DateEditor
-          label="Compare since"
+          label={$ui("Compare since")}
           value={since}
           calendars={calendarCache.snapshot().entities}
           calendar={calendarCache.getDefinition(calendar)}
@@ -272,21 +281,21 @@ async function closeDetail() {
             if (since) since = { ...since, calendar: id };
           }}
           onInvalidChange={(bad) => (invalid = bad)} />
-        {#if tooLate}<p role="alert">Choose a comparison date on or before {formatCalendarDate(cutoff)}.</p>{/if}
+        {#if tooLate}<p role="alert">{$ui("Choose a comparison date on or before {0}.", formatCalendarDate(cutoff))}</p>{/if}
       {/if}
     {/if}
     {#each groups as group}
       <section class="group">
         <h4>
-          {group.title}
+          {$ui(group.title)}
           {#if group.scale}
-            <span>{group.scale.ranks?.[0] ?? group.scale.min} – {group.scale.ranks?.at(-1) ?? group.scale.max}</span>
+            <span>{group.scale.ranks?.length ? profileComponentCopy(profile.presetOrigin, group.rows[0].field.id, group.scale.ranks[0]) : group.scale.min} – {group.scale.ranks?.length ? profileComponentCopy(profile.presetOrigin, group.rows[0].field.id, group.scale.ranks.at(-1)!) : group.scale.max}</span>
           {/if}
         </h4>
         {#each group.rows as item (item.field.id)}{@render measure(item)}{/each}
       </section>
     {:else}
-      <p class="hint">No profile values yet.</p>
+      <p class="hint">{$ui("No profile values yet.")}</p>
     {/each}
     {#if items.length > (detailed ? visible : compactItems).length}
       <button class="more" type="button" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>

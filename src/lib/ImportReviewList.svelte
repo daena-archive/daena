@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { tick } from "svelte";
 import { Search, FileText, Paperclip, AlertTriangle, FileQuestion, ChevronLeft, ChevronRight } from "@lucide/svelte";
 import { filterRows, filters, type ReviewFilter, type ReviewRow, type BulkChange } from "./externalImportReview";
@@ -63,30 +64,30 @@ function apply() {
   clearSelection();
 }
 function status(row: ReviewRow) {
-  if (row.kind !== "object") return filters[row.kind];
-  if (row.missingTarget) return "Select a target";
-  if (row.action === "skip") return "Skip";
-  if (row.action === "map_to_existing") return "Map to existing";
-  if (row.duplicates?.length && !row.explicit) return "Duplicate";
-  if (row.needsType) return "Needs a type";
-  return "Create · " + (labels.get(row.entityType ?? "") ?? row.entityType);
+  if (row.kind !== "object") return $ui(filters[row.kind]);
+  if (row.missingTarget) return $ui("Select a target");
+  if (row.action === "skip") return $ui("Skip");
+  if (row.action === "map_to_existing") return $ui("Map to existing");
+  if (row.duplicates?.length && !row.explicit) return $ui("Duplicate");
+  if (row.needsType) return $ui("Needs a type");
+  return $ui("Create · {0}", labels.get(row.entityType ?? "") ?? row.entityType);
 }
 </script>
 
-<section aria-label="Staged items">
+<section aria-label={$ui("Staged items")}>
   <div class="tools">
     <label class="search"
       ><Search size={15} /><input
         type="search"
-        aria-label="Search staged items"
-        placeholder="Search titles, paths or tags"
+        aria-label={$ui("Search staged items")}
+        placeholder={$ui("Search titles, paths or tags")}
         value={query}
         oninput={(event) => changeFilter(filter, event.currentTarget.value)} /></label>
     <select
-      aria-label="Filter staged items"
+      aria-label={$ui("Filter staged items")}
       value={filter}
       onchange={(event) => changeFilter(event.currentTarget.value as ReviewFilter, query)}>
-      {#each Object.entries(filters) as [key, label]}<option value={key}>{label}</option>{/each}
+      {#each Object.entries(filters) as [key, label]}<option value={key}>{$ui(label)}</option>{/each}
     </select>
     <div class="select-line">
       {#if matchedIds.length}
@@ -98,37 +99,36 @@ function status(row: ReviewRow) {
             onchange={() => {
               if (allChecked) clearSelection();
               else checked = matchedIds.slice();
-            }} />Select all {matchedIds.length}
-          {matchedIds.length === 1 ? "document" : "documents"}</label>
-      {:else}<span>{filtered.length} {filtered.length === 1 ? "match" : "matches"}</span>{/if}
-      {#if query || filter !== "all"}<button type="button" onclick={() => changeFilter("all", "")}>Clear filter</button
+            }} />{$ui(matchedIds.length === 1 ? "Select all {0} document" : "Select all {0} documents", matchedIds.length)}</label>
+      {:else}<span>{$ui(filtered.length === 1 ? "{0} match" : "{0} matches", filtered.length)}</span>{/if}
+      {#if query || filter !== "all"}<button type="button" onclick={() => changeFilter("all", "")}>{$ui("Clear filter")}</button
         >{/if}
     </div>
     {#if checked.length}
       <div class="batch">
         <div class="select-line">
-          <strong>{checked.length} selected</strong><button type="button" onclick={clearSelection}
-            >Clear selection</button>
+          <strong>{$ui("{0} selected", checked.length)}</strong><button type="button" onclick={clearSelection}
+            >{$ui("Clear selection")}</button>
         </div>
-        {#if hidden}<span>Selection changed. Clear it and select matching items again.</span>{:else}
+        {#if hidden}<span>{$ui("Selection changed. Clear it and select matching items again.")}</span>{:else}
           <div class="actions">
             <select
-              aria-label="Bulk action"
+              aria-label={$ui("Bulk action")}
               value={operation}
               onchange={(event) => (operation = event.currentTarget.value)}>
-              <option value="">Choose an action</option>
-              <option value="skip">Skip selected</option>
-              <option value="create">Create new entities</option>
-              <option value="default">Reset import action</option>
-              <optgroup label="Set item type">
+              <option value="">{$ui("Choose an action")}</option>
+              <option value="skip">{$ui("Skip selected")}</option>
+              <option value="create">{$ui("Create new entities")}</option>
+              <option value="default">{$ui("Reset import action")}</option>
+              <optgroup label={$ui("Set item type")}>
                 {#each types as type}<option value={"type:" + type.id}>{type.moduleName} · {type.label}</option>{/each}
               </optgroup>
             </select>
-            <button class="apply" type="button" disabled={!operation} onclick={apply}>Apply</button>
+            <button class="apply" type="button" disabled={!operation} onclick={apply}>{$ui("Apply")}</button>
           </div>
-          {#if operation === "create"}<span>Creates a new entity even for previously imported documents.</span>
+          {#if operation === "create"}<span>{$ui("Creates a new entity even for previously imported documents.")}</span>
           {:else if operation.startsWith("type:")}<span
-              >Overrides broader type mappings. Skip and map decisions stay unchanged.</span
+              >{$ui("Overrides broader type mappings. Skip and map decisions stay unchanged.")}</span
             >{/if}
         {/if}
       </div>
@@ -141,7 +141,7 @@ function status(row: ReviewRow) {
         {#if row.objectId}
           <input
             type="checkbox"
-            aria-label={"Select " + row.path}
+            aria-label={$ui("Select {0}", row.path)}
             checked={selectedIds.has(row.objectId)}
             onchange={(event) => {
               checked = event.currentTarget.checked
@@ -162,30 +162,30 @@ function status(row: ReviewRow) {
               (!row.explicit && row.duplicates?.length) ||
               row.kind === "diagnostic" ||
               row.kind === "unsupported"}
-            >{status(row)}{row.unresolved ? " · Link issues" : ""}{row.hasDiagnostics ? " · Diagnostics" : ""}</span>
+            >{status(row)}{row.unresolved ? $ui(" · Link issues") : ""}{row.hasDiagnostics ? $ui(" · Diagnostics") : ""}</span>
         </button>
       </div>
     {:else}
       <p>
         {loading
-          ? "Preparing preview…"
+          ? $ui("Preparing preview…")
           : rows.length
-            ? "No items match. Try another search or filter."
-            : "This source contains no items."}
+            ? $ui("No items match. Try another search or filter.")
+            : $ui("This source contains no items.")}
       </p>
     {/each}
   </div>
   <div class="pager">
-    <button type="button" disabled={!offset} aria-label="Previous page" onclick={() => page(offset - size)}
+    <button type="button" disabled={!offset} aria-label={$ui("Previous page")} onclick={() => page(offset - size)}
       ><ChevronLeft size={16} /></button>
     {#if selected >= 0 && !checked.length && !visible.some((row) => row.offset === selected)}
-      <button type="button" onclick={() => reveal(selected)}>Show current item</button>
+      <button type="button" onclick={() => reveal(selected)}>{$ui("Show current item")}</button>
     {/if}
-    <span aria-live="polite">{filtered.length ? offset + 1 : 0}–{offset + visible.length} of {filtered.length}</span>
+    <span aria-live="polite">{$ui("{0}–{1} of {2}", filtered.length ? offset + 1 : 0, offset + visible.length, filtered.length)}</span>
     <button
       type="button"
       disabled={offset + size >= filtered.length}
-      aria-label="Next page"
+      aria-label={$ui("Next page")}
       onclick={() => page(offset + size)}><ChevronRight size={16} /></button>
   </div>
 </section>

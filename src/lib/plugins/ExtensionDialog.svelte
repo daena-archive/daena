@@ -1,5 +1,6 @@
 <script lang="ts">
 import { onMount, tick, type Snippet } from "svelte";
+import { ui } from "$lib/i18n/ui";
 import { X } from "@lucide/svelte";
 
 let {
@@ -75,10 +76,10 @@ onMount(() => {
     event.preventDefault();
     if (!busy) cancel();
   }}>
-  <div class="body" tabindex="-1" role="region" aria-label="Review details">
+  <div class="body" tabindex="-1" role="region" aria-label={$ui("Review details")}>
     <header>
       <h2 id="{id}-title">{title}</h2>
-      <button class="close" disabled={busy} aria-label="Close {title}" onclick={cancel}
+      <button class="close" disabled={busy} aria-label={$ui("Close {0}", title)} onclick={cancel}
         ><X size={18} aria-hidden="true" /></button>
     </header>
     <p id="{id}-intro">{intro}</p>
@@ -86,10 +87,10 @@ onMount(() => {
   </div>
   <div role="alert">{error}</div>
   <footer>
-    <button bind:this={cancelButton} disabled={busy} onclick={cancel}>{confirm ? "Cancel" : "Done"}</button>
+    <button bind:this={cancelButton} disabled={busy} onclick={cancel}>{confirm ? $ui("Cancel") : $ui("Done")}</button>
     {#if confirm}
       <button class="primary" class:danger disabled={disabled || busy} onclick={confirm}>
-        {busy ? "Working…" : confirmLabel}
+        {busy ? $ui("Working…") : confirmLabel}
       </button>
     {/if}
   </footer>

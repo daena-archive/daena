@@ -1130,7 +1130,7 @@ function parseDerivedCollection(text: string): VectorFeatureCollection {
     },
   });
   if (skipped > 0) {
-    notice = $ui("{0} derived feature{1} skipped because of degenerate geometry.", skipped, skipped === 1 ? "" : $ui("s"));
+    notice = $ui(skipped === 1 ? "{0} derived feature skipped because of degenerate geometry." : "{0} derived features skipped because of degenerate geometry.", skipped);
   }
   return collection;
 }
@@ -2871,7 +2871,14 @@ async function confirmDetach(scope: PhysicalDetachScope) {
   setTool("select");
   await tick();
   editor?.selectFeatureIds(plan.copies.map((feature) => feature.id));
-  notice = $ui("Detached {0} features from {1} at {2}. Save to commit the snapshot.", plan.copies.length, plan.sourceLayerName, formatEpoch(plan.epochOffsetYears));
+  notice = $ui(
+    plan.copies.length === 1
+      ? "Detached {0} feature from {1} at {2}. Save to commit the snapshot."
+      : "Detached {0} features from {1} at {2}. Save to commit the snapshot.",
+    plan.copies.length,
+    plan.sourceLayerName,
+    formatEpoch(plan.epochOffsetYears),
+  );
 }
 
 function toggleLock(layer: MapLayerDefinition) {
@@ -2943,15 +2950,20 @@ function removeLayer(layer: MapLayerDefinition) {
   if ((physicalMap && immutablePhysicalLayerIds.has(layer.id)) || !commandStack || layer.locked) return;
   const savedCount = featureCountForLayer(loaded, layer.id);
   const draftCount = featureCountForLayer(draft, layer.id);
-  const extra = isRasterLayer(layer)
-    ? " The raster asset stays in the project."
-    : draftCount === savedCount
-      ? ""
-      : ` Unsaved draft features on this layer (${draftCount}) will be discarded.`;
-  const countLabel = isRasterLayer(layer)
-    ? $ui("this raster layer")
-    : $ui("{0} saved feature{1} from the map", savedCount, savedCount === 1 ? "" : $ui("s"));
-  if (!confirm($ui("Delete {0}? This removes {1}.{2}", layer.name, countLabel, extra))) return;
+  const raster = isRasterLayer(layer);
+  let warning = raster
+    ? $ui("Delete raster layer {0}? The raster asset stays in the project.", layer.name)
+    : $ui(
+        savedCount === 1
+          ? "Delete {0}? This removes {1} saved feature from the map."
+          : "Delete {0}? This removes {1} saved features from the map.",
+        layer.name,
+        savedCount,
+      );
+  if (!raster && draftCount !== savedCount) {
+    warning += " " + $ui("Unsaved draft features on this layer ({0}) will be discarded.", draftCount);
+  }
+  if (!confirm(warning)) return;
   const removedFeatures = commandStack.document.collection.features.filter(
     (feature) => featureLayerId(feature) === layer.id,
   );

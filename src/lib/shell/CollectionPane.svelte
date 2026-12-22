@@ -1,12 +1,13 @@
 <script lang="ts">
-import { displayLanguage, messages } from "$lib/i18n";
+import { messages } from "$lib/i18n";
 import type { Snippet } from "svelte";
-import { collectionCountLabel, type CollectionViewMode } from "$lib/modules/workspace";
+import type { CollectionViewMode } from "$lib/modules/workspace";
 
 interface Props {
   kicker: string;
   count: number;
   label: string;
+  singularLabel: string;
   viewMode: CollectionViewMode;
   groupedAriaLabel?: string;
   controls: Snippet;
@@ -24,6 +25,7 @@ let {
   kicker,
   count,
   label,
+  singularLabel,
   viewMode,
   groupedAriaLabel,
   controls,
@@ -46,7 +48,7 @@ let {
   aria-label={$messages.workspace.collection(label)}>
   <div class="panel-heading">
     <div>
-      <span class="panel-kicker">{kicker}</span><strong>{$displayLanguage === "en" ? collectionCountLabel(count, label) : $messages.workspace.count(count, label)}</strong>
+      <span class="panel-kicker">{kicker}</span><strong>{$messages.workspace.count(count, singularLabel, label)}</strong>
     </div>
     <div class="view-mode-toggle">
       <button

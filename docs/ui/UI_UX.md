@@ -28,6 +28,24 @@ traits). **Portrait** is the entity image. Storage for that image remains asset
 `role: profile`. Do not use “Sheet” or “Stats” as the product name. See
 [`ADR 0006`](../adr/0006-lore-profiles.md).
 
+## Display language
+
+**Settings → General → Display language** changes the shell, bundled views and
+macOS menus without reopening the project. English is the default. Japanese is
+available as **Alpha**. The preference applies across projects on this device.
+If local storage is unavailable, the choice lasts for the current session.
+
+New or revised UI may appear in English while translation work catches up.
+Plain English labels remain visible in every language. Missing translations
+use the English message. Names, manuscript text,
+project-specific labels and stored values stay as the author entered them.
+For example, switching to Japanese translates the built-in Person label but
+keeps a project override such as Hero. Installed extensions supply their own
+[translation catalogs](../plugins/PLUGIN_SDK.md#localizing-a-plugin).
+
+See the [development checks](../../README.DEV.md#ui-translation-checks) and
+[work before a third language](../plans/localization.md).
+
 ## Shared lifecycle
 
 Every first-party workspace uses the same actions:

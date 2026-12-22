@@ -160,7 +160,7 @@ async function add(field: ProfileComponent) {
     <strong
       >{p.name}{#if selected === preset.id}<Check size={15} aria-hidden="true" />{/if}</strong>
     <span
-      >{$ui("{0} · {1} fields", types(p.entityTypes), p.components.length)}{#if p.allocation}
+      >{$ui(p.components.length === 1 ? "{0} · {1} field" : "{0} · {1} fields", types(p.entityTypes), p.components.length)}{#if p.allocation}
         {$ui(" · {0} pts", p.allocation.pool)}{/if}</span>
     {#if p.description}<span>{p.description}</span>{/if}
   </button>
@@ -238,7 +238,7 @@ async function add(field: ProfileComponent) {
 {#if errors.length}<p class="error" role="alert">{errors[0]}</p>{/if}
 <footer class="dialog-footer">
   <button type="button" disabled={busy} onclick={onmanage}>{$ui("Presets")}</button>
-  <span>{$ui("{0} · {1} fields · {2} set", entityName, draft.components.length, filled)}</span>
+  <span>{$ui(draft.components.length === 1 ? "{0} · {1} field · {2} set" : "{0} · {1} fields · {2} set", entityName, draft.components.length, filled)}</span>
   <button type="button" disabled={busy} onclick={oncancel}>{$ui("Cancel")}</button>
   <button
     class="primary-button"

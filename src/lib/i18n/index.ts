@@ -1,5 +1,5 @@
 import { derived, writable } from "svelte/store";
-import { en } from "./en.ts";
+import { en, withEnglishFallback } from "./en.ts";
 import { ja } from "./ja.ts";
 import japaneseMenu from "./menu-ja.json" with { type: "json" };
 
@@ -11,7 +11,7 @@ export const languageOptions = [
 export type DisplayLanguage = (typeof languageOptions)[number]["value"];
 
 const FALLBACK_LANGUAGE = "en" satisfies DisplayLanguage;
-const catalogs = { en, ja } satisfies Record<DisplayLanguage, typeof en>;
+const catalogs = { en, ja: withEnglishFallback(en, ja) } satisfies Record<DisplayLanguage, typeof en>;
 export const menuCatalogs: Record<DisplayLanguage, Record<string, string>> = { en: {}, ja: japaneseMenu };
 const storageKey = "daena:display-language";
 

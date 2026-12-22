@@ -97,7 +97,7 @@ $effect(() => {
       <details class="preview-more" open>
         <summary>
           <strong>{$ui("More details")}</strong>
-          <small> {$ui("{0} optional {1}", optionalFields.length, optionalFields.length === 1 ? $ui("field") : $ui("fields"))} {#if showDocument}
+          <small> {$ui(optionalFields.length === 1 ? "{0} optional field" : "{0} optional fields", optionalFields.length)} {#if showDocument}
               {optionalFields.length > 0 ? $ui(" and an opening note") : $ui("Opening note")}
             {/if}
           </small>

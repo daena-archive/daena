@@ -26,7 +26,7 @@ Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
-const { mount, unmount, flushSync, ExternalImportDialog } = await import(
+const { mount, unmount, flushSync, ExternalImportDialog, setDisplayLanguage } = await import(
   pathToFileURL(resolve(outDir, "dialog.js")).href
 );
 const item = {
@@ -245,6 +245,7 @@ try {
     [[0, 1]],
     "load only the selected source body",
   );
+  assert.match(document.querySelector(".source-stats").textContent, /0 folders ·\s+0 warnings ·\s+0 errors/);
   choose(".mapping-card select", "note");
   button("Validate plan").click();
   await settle();
@@ -258,8 +259,28 @@ try {
   button("Validate plan").click();
   await settle();
   assert.deepEqual(calls[1], { a: { kind: "skip" } });
-  finishValidation({ ...validation, createCount: 0, skipCount: 1, validationId: "skip-A" });
+  finishValidation({
+    ...validation,
+    createCount: 0,
+    skipCount: 1,
+    assetCount: 1,
+    relationshipCount: 2,
+    validationId: "skip-A",
+  });
   await settle();
+  assert.match(
+    document.querySelector(".validation-panel").textContent,
+    /1 attachment ·\s+2 relationships ·\s+0 warnings/,
+  );
+  if (process.env.DAENA_CHECK_TRANSLATIONS) {
+    flushSync(() => setDisplayLanguage("ja"));
+    assert.match(document.querySelector(".validation-panel").textContent, /添付ファイル 1件 ·\s+関連 2件 ·\s+警告0件/);
+    flushSync(() => setDisplayLanguage("en"));
+    assert.match(
+      document.querySelector(".validation-panel").textContent,
+      /1 attachment ·\s+2 relationships ·\s+0 warnings/,
+    );
+  }
   assert.ok(button("Review commit"));
   choose(".decision-card select", "");
   assert.ok(document.querySelector(".mapping-card"), "default action restores mapping");
@@ -271,6 +292,7 @@ try {
   await settle();
   button("Review commit").click();
   await settle();
+  assert.match(document.querySelector(".commit-confirmation").textContent, /I reviewed and accept the 1 warning\./);
   document.querySelector(".commit-confirmation input").click();
   await settle();
   assert.equal(button("Commit import").disabled, false);
@@ -347,6 +369,7 @@ try {
     ],
   });
   await settle();
+  assert.match(document.querySelector(".validation-panel").textContent, /1 blocking issue\b/);
   button("Book/54.md").click();
   await settle();
   assert.equal(previews.at(-1).offset, 54);

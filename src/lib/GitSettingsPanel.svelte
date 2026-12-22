@@ -1196,7 +1196,7 @@ onDestroy(() => {
         {status?.branch || (status?.repository ? $ui("Detached HEAD") : $ui("No repo"))}</span>
       <span class="stat-pill"
         ><History size={12} strokeWidth={1.8} aria-hidden="true" /> {hasOlder ? $ui("{0}+ snapshots", log.length) : $ui("{0} snapshots", log.length)}</span>
-      <span class="stat-pill"><Cable size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui("{0} remotes", remotes.length)}</span>
+      <span class="stat-pill"><Cable size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui(remotes.length === 1 ? "{0} remote" : "{0} remotes", remotes.length)}</span>
     </div>
   </div>
 
@@ -1284,11 +1284,11 @@ onDestroy(() => {
                   ? $ui("Checking project files")
                   : totalChangeCount === 0
                     ? $ui("No snapshot-ready changes")
-                    : $ui("{0} snapshot-ready changes", totalChangeCount)}</small>
+                    : $ui(totalChangeCount === 1 ? "{0} snapshot-ready change" : "{0} snapshot-ready changes", totalChangeCount)}</small>
       </div>
       <div class:git-overview-warn={!preflight?.ready || totalChangeCount > 0} class="git-overview-stat">
         <strong>{conflicts.length || (preflight ? totalChangeCount : "–")}</strong>
-        <small>{conflicts.length ? $ui(conflicts.length === 1 ? "conflict" : "conflicts") : $ui("project changes")}</small>
+        <small>{conflicts.length ? $ui(conflicts.length === 1 ? "conflict" : "conflicts") : $ui(totalChangeCount === 1 ? "project change" : "project changes")}</small>
       </div>
       <button type="button" class="quiet-button" disabled={busy || loading} onclick={() => void refresh()}
         >{loading ? $ui("Refreshing…") : $ui("Refresh")}</button>
@@ -1389,7 +1389,7 @@ onDestroy(() => {
               onclick={() => (changesExpanded = !changesExpanded)}>
               <span class="git-disclosure-copy">
                 <strong>{$ui("Changes")}</strong>
-                <small>{$ui("{0} of {1} files selected", selectedFileCount, totalChangeCount)}</small>
+                <small>{$ui(totalChangeCount === 1 ? "{0} of {1} file selected" : "{0} of {1} files selected", selectedFileCount, totalChangeCount)}</small>
               </span>
               <span class="git-disclosure-chevron" aria-hidden="true">
                 {#if changesExpanded}<ChevronDown size={16} strokeWidth={1.8} />{:else}<ChevronRight
@@ -1516,7 +1516,7 @@ onDestroy(() => {
             {/if}
             <div class="git-commit-footer">
               <span class:ready={!snapshotBlockReason} role="status">
-                {snapshotBlockReason || $ui("{0} {1} ready", selectedFileCount, selectedFileCount === 1 ? $ui("file") : $ui("files"))}
+                {snapshotBlockReason || $ui(selectedFileCount === 1 ? "{0} file ready" : "{0} files ready", selectedFileCount)}
               </span>
               <button
                 type="button"
@@ -1685,7 +1685,7 @@ onDestroy(() => {
             </div>
             <div class="git-snapshot-summary">
               <div>
-                <strong>{$ui("{0} changed {1}", snapshotChanges.length, snapshotChanges.length === 1 ? $ui("file") : $ui("files"))}</strong>
+                <strong>{$ui(snapshotChanges.length === 1 ? "{0} changed file" : "{0} changed files", snapshotChanges.length)}</strong>
                 <span>{snapshotEntry?.parents.length ? $ui("Compared with the first parent") : $ui("First snapshot")}</span>
               </div>
               <button type="button" class="danger-button" disabled={blocked} onclick={() => askReset(selectedCommit!)}

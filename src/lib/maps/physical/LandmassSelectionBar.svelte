@@ -37,7 +37,7 @@ let {
 {/if}
 {#if selection}
   <p class="note" role="status">{epochNotice(selection.epochOffsetYears)}</p>
-  <p class="note">{$ui("{0} · {1} cells", selection.label, selection.cellCount.toLocaleString($displayLanguage))}</p>
+  <p class="note">{$ui(selection.cellCount === 1 ? "{0} · {1} cell" : "{0} · {1} cells", selection.label, selection.cellCount.toLocaleString($displayLanguage))}</p>
   {#if showIncludeOccupied}
     <label class="include">
       <input type="checkbox" bind:checked={includeOccupied} disabled={busy} /> {$ui("Include existing regions")} </label>

@@ -1882,11 +1882,13 @@ function fieldExtrasLabel(field: FieldDefinition): string {
   const f: any = field;
   if (field.type === "enum") {
     const opts = (f.options as string[] | undefined) ?? [];
-    return $ui("{0} options{1}", opts.length, f.multiple ? " · multiple" : "");
+    return f.multiple
+      ? $ui(opts.length === 1 ? "{0} option · multiple" : "{0} options · multiple", opts.length)
+      : $ui(opts.length === 1 ? "{0} option" : "{0} options", opts.length);
   }
   if (field.type === "oneof") {
     const variants = (f.oneOf as any[] | undefined) ?? [];
-    return $ui("{0} variants", variants.length);
+    return $ui(variants.length === 1 ? "{0} variant" : "{0} variants", variants.length);
   }
 
   if (field.type === "relationship") {
@@ -2012,6 +2014,10 @@ function removeCustomTemplate(id: string) {
     customTemplates: (draft.customTemplates ?? []).filter((template) => template.id !== id),
   });
 }
+
+const typeCount = $derived(effectiveTypes().length);
+const fieldCount = $derived((draft.customFields ?? []).length + packageFields.length - (draft.disabledFields?.length ?? 0));
+const templateCount = $derived((draft.customTemplates ?? []).length + packageTemplates.length - (draft.disabledTemplates?.length ?? 0));
 </script>
 
 <section class="module-schema-panel" class:detail-selected={selectedItemId !== null}>
@@ -2026,11 +2032,11 @@ function removeCustomTemplate(id: string) {
     </div>
     <div class="hero-stats" aria-label={$ui("Overlay summary")}>
       <span class="stat-pill"
-        ><Layers size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui("{0} types", effectiveTypes().length)}</span>
+        ><Layers size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui(typeCount === 1 ? "{0} type" : "{0} types", typeCount)}</span>
       <span class="stat-pill"
-        ><TextQuote size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui("{0} fields", (draft.customFields ?? []).length + packageFields.length - (draft.disabledFields?.length ?? 0))}</span>
+        ><TextQuote size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui(fieldCount === 1 ? "{0} field" : "{0} fields", fieldCount)}</span>
       <span class="stat-pill"
-        ><LayoutTemplate size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui("{0} templates", (draft.customTemplates ?? []).length + packageTemplates.length - (draft.disabledTemplates?.length ?? 0))}</span>
+        ><LayoutTemplate size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui(templateCount === 1 ? "{0} template" : "{0} templates", templateCount)}</span>
     </div>
   </header>
 

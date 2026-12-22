@@ -490,7 +490,7 @@ $effect(() => {
 
 let recentRequest = 0;
 let publishedTotal = $state(0);
-const publishedLabel = $derived(`${publishedTotal} published ${publishedTotal === 1 ? "page" : "pages"}`);
+const publishedLabel = $derived($ui(publishedTotal === 1 ? "{0} published page" : "{0} published pages", publishedTotal));
 $effect(() => {
   refreshEpoch;
   void loadAll();
@@ -724,10 +724,8 @@ function handleEdit() {
   <WorkspaceTopbar
     title={$ui("{0} knowledge base", $manifestText(manifest.id, "module", manifest.id, manifest.name))}
     subtitle={tocSearch.trim()
-      ? `${wikiTotal === 1 ? $ui("{0} match", wikiTotal) : $ui("{0} matches", wikiTotal)} · ${$displayLanguage === "en" ? publishedLabel : $ui("{0} published pages", publishedTotal)}`
-      : $displayLanguage === "en"
-        ? publishedLabel
-        : $ui("{0} published pages", publishedTotal)}
+      ? `${$ui(wikiTotal === 1 ? "{0} match" : "{0} matches", wikiTotal)} · ${publishedLabel}`
+      : publishedLabel}
     icon={BookOpen}
     onBack={onClose}
     {nav}

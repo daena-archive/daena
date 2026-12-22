@@ -23,7 +23,7 @@ const members = $derived(data?.memberIds ?? []);
     <button
       type="button"
       class="dot nodrag nopan"
-      aria-label={$ui("Add child to this union — {0} parents", members.length)}
+      aria-label={$ui(members.length === 1 ? "Add child to this union — {0} parent" : "Add child to this union — {0} parents", members.length)}
       title={$ui("Add child")}
       onclick={(event) => {
         event.stopPropagation();

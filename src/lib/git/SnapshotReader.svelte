@@ -240,7 +240,7 @@ onMount(() => {
           <h3>{$ui("Attachments")}</h3>
           {#each files as file}
             <figure>
-              <figcaption>{$ui("{0} · {1} bytes", file.filename, file.size.toLocaleString())}</figcaption>
+              <figcaption>{$ui(file.size === 1 ? "{0} · {1} byte" : "{0} · {1} bytes", file.filename, file.size.toLocaleString())}</figcaption>
               {#if result.images[file.path]}
                 <img src={result.images[file.path]} alt={file.filename} loading="lazy" />
               {/if}

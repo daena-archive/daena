@@ -1610,6 +1610,7 @@ function observePanel(panel: HTMLElement) {
         kicker={collectionKicker()}
         count={collectionHeadingCount()}
         label={collectionLabel()}
+        singularLabel={loc.section === "lore" ? $ui("entry") : workspace.createLabel()}
         viewMode={loc.collectionQuery.viewMode}
         groupedAriaLabel={loc.section === "writing" && loc.writingView === "manuscripts"
           ? $messages.workspace.groupedByStructure

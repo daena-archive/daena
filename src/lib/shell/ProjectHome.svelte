@@ -1,5 +1,5 @@
 <script lang="ts">
-import { displayLanguage, messages } from "$lib/i18n";
+import { messages } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
 import type { Entity, EntityTypeColor, IconRef } from "$lib/project/client";
 import type { WorkspaceSection } from "$lib/modules/workspace";
@@ -127,15 +127,15 @@ function sectionIcon(section: WorkspaceSection) {
   <div class="project-home-stats" aria-label={$messages.workspace.projectSummary}>
     <div>
       <strong>{activeEntityCount}</strong>
-      <span>{$displayLanguage === "en" ? (activeEntityCount === 1 ? "active entry" : "active entries") : $messages.workspace.activeEntries}</span>
+      <span>{$ui(activeEntityCount === 1 ? "active entry" : "active entries")}</span>
     </div>
     <div>
       <strong>{workspaces.length}</strong>
-      <span>{$displayLanguage === "en" ? (workspaces.length === 1 ? "enabled workspace" : "enabled workspaces") : $messages.workspace.enabledWorkspaces}</span>
+      <span>{$ui(workspaces.length === 1 ? "enabled workspace" : "enabled workspaces")}</span>
     </div>
     <div class:attention={snapshotChangeCount > 0}>
       <strong>{snapshotChangeCount}</strong>
-      <span>{$displayLanguage === "en" ? (snapshotChangeCount === 1 ? "snapshot-ready change" : "snapshot-ready changes") : $messages.workspace.snapshotReady}</span>
+      <span>{$ui(snapshotChangeCount === 1 ? "snapshot-ready change" : "snapshot-ready changes")}</span>
     </div>
   </div>
 

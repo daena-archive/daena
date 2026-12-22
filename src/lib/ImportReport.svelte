@@ -1,6 +1,6 @@
 <script lang="ts">
 import { ui } from "$lib/i18n/ui";
-import { importCount } from "./externalImportDisplay";
+import { attachmentSummary } from "./externalImportDisplay";
 import { CircleCheck } from "@lucide/svelte";
 import type { ExternalImportCommitReport } from "./project/client";
 let { report, entityName }: { report: ExternalImportCommitReport; entityName: (id: string) => string } = $props();
@@ -60,22 +60,17 @@ const filtered = $derived.by(() => {
         {$ui("{0} · {1} created · {2} mapped to existing · {3} skipped", report.importer.name, report.created.length, report.mapped.length, report.skippedSourcePaths.length)}
       </p>
       <p>
-        {importCount(
-          report.assets.length,
-          "attachment",
-        )}{#if report.reusedAssetCount}{$ui(" added · {0} reused", report.reusedAssetCount)}{/if} · {importCount(
-          report.fields.length,
-          "field",
-        )} · {importCount(report.relationships.length, "relationship")}
+        {attachmentSummary(report.assets.length, report.reusedAssetCount, $ui)} ·
+        {$ui(report.fields.length === 1 ? "{0} field" : "{0} fields", report.fields.length.toLocaleString())} ·
+        {$ui(report.relationships.length === 1 ? "{0} relationship" : "{0} relationships", report.relationships.length.toLocaleString())}
       </p>
     </div>
   </header>
   {#if report.unsupported.length || report.missingReferences.length || report.warnings.length}
     <p class="attention">
-      {importCount(report.unsupported.length, "unsupported item")} · {importCount(
-        report.missingReferences.length,
-        "missing reference",
-      )} · {importCount(report.warnings.length, "acknowledged warning")}
+      {$ui(report.unsupported.length === 1 ? "{0} unsupported item" : "{0} unsupported items", report.unsupported.length.toLocaleString())} ·
+      {$ui(report.missingReferences.length === 1 ? "{0} missing reference" : "{0} missing references", report.missingReferences.length.toLocaleString())} ·
+      {$ui(report.warnings.length === 1 ? "{0} acknowledged warning" : "{0} acknowledged warnings", report.warnings.length.toLocaleString())}
     </p>
   {/if}
   <div class="tools">

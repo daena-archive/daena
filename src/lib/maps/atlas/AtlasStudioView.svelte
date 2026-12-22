@@ -3354,7 +3354,7 @@ onDestroy(() => {
   {#if season}
     <div>
       <dt>{$ui("Month {0}", season.month)}</dt>
-      <dd>{$ui("{0} days", (season.durationMilliDays / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }))}</dd>
+      <dd>{$ui(season.durationMilliDays / 1000 === 1 ? "{0} day" : "{0} days", (season.durationMilliDays / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }))}</dd>
     </div>
     <div>
       <dt>{$ui("Monthly air")}</dt>

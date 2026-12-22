@@ -355,7 +355,7 @@ $effect(() => {
         <section>
           <div class="calendar-group-head">
             <h4>{$pluginText("Year")}</h4>
-            <small>{yearLength ? $pluginText("{count} days", { count: yearLength }) : $pluginText("Add months to compute the year length")}</small>
+            <small>{yearLength ? $pluginText(yearLength === 1 ? "{count} day" : "{count} days", { count: yearLength }) : $pluginText("Add months to compute the year length")}</small>
           </div>
           <div class="calendar-presets">
             {#each YEAR_PRESETS as preset}

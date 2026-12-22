@@ -1248,7 +1248,7 @@ function applyRelationshipDelete(id: string) {
                       type="button"
                       class="quiet-button ghost small"
                       aria-expanded={warningsOpen}
-                      onclick={() => (warningsOpen = !warningsOpen)}> {$ui("{0} data warning{1}", warnings.length, warnings.length === 1 ? "" : $ui("s"))} </button>
+                      onclick={() => (warningsOpen = !warningsOpen)}> {$ui(warnings.length === 1 ? "{0} data warning" : "{0} data warnings", warnings.length)} </button>
                     {#if warningsOpen}
                       <ul class="warnings-list" aria-label={$ui("Tree data warnings")}>
                         {#each warnings as warning, index (`${warning.relationshipId ?? warning.entityId ?? "w"}-${index}`)}

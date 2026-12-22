@@ -708,7 +708,7 @@ const HAZARD_CHIPS = $derived([
           <select bind:value={islandId} {disabled}>
             <option value="">{$ui("Any")}</option>
             {#each islandOptions as island (island.id)}
-              <option value={String(island.id)}>{$ui("#{0} · {1} cells", island.id, island.cells.toLocaleString($displayLanguage))}</option>
+              <option value={String(island.id)}>{$ui(island.cells === 1 ? "#{0} · {1} cell" : "#{0} · {1} cells", island.id, island.cells.toLocaleString($displayLanguage))}</option>
             {/each}
           </select>
         </label>

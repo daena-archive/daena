@@ -144,9 +144,6 @@ export const en = {
     homeDescription: "Continue recent work, enter a workspace, or preserve the project with a snapshot.",
     snapshots: "Snapshots",
     projectSummary: "Project summary",
-    activeEntries: "active entries",
-    enabledWorkspaces: "enabled workspaces",
-    snapshotReady: "snapshot-ready changes",
     chooseWorkspace: "Choose where to work",
     enabledOnly: "Only enabled workspaces appear here.",
     noWorkspaces: "No workspaces enabled",
@@ -160,7 +157,7 @@ export const en = {
     newNamed: (label: string) => `New ${label}`,
     search: (label: string) => `Search ${label}`,
     collection: (label: string) => `${label} collection`,
-    count: (count: number, label: string) => `${count} ${label}`,
+    count: (count: number, singular: string, plural: string) => `${count} ${count === 1 ? singular : plural}`,
     onPage: (from: number, to: number, total: number) => `${from}–${to} of ${total}`,
     loading: (label: string) => `Loading ${label}…`,
     noMatches: (label: string) => `No ${label} match that search.`,
@@ -345,3 +342,22 @@ export const en = {
     characters: (count: number) => `${count} ${count === 1 ? "character" : "characters"}`,
   },
 };
+
+type Catalog = Record<string, Record<string, unknown>>;
+
+/** Only English defines the live fields. Translations can lag behind a rename or a formatter change. */
+export function withEnglishFallback<T extends Catalog>(english: T, translations: Catalog): T {
+  const sections = Object.entries(english).map(([section, fields]) => {
+    const overrides = translations[section];
+    const resolved = Object.entries(fields).map(([key, source]) => {
+      const value = overrides && Object.hasOwn(overrides, key) ? overrides[key] : undefined;
+      if (typeof source === "string" && typeof value === "string" && value.trim()) return [key, value];
+      if (typeof source === "function" && typeof value === "function" && value.length === source.length) {
+        return [key, value];
+      }
+      return [key, source];
+    });
+    return [section, Object.fromEntries(resolved)];
+  });
+  return Object.fromEntries(sections) as T;
+}

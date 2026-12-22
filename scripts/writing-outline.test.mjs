@@ -21,7 +21,8 @@ import {
   WRITING_FEATURES,
   WRITING_PART_OF,
 } from "../src/lib/writing/outline.ts";
-import { collectionCountLabel, collectionPageRange } from "../src/lib/modules/workspace.ts";
+import { en } from "../src/lib/i18n/en.ts";
+import { collectionPageRange } from "../src/lib/modules/workspace.ts";
 import { contributedRelationshipFields } from "../src/lib/modules/contributed-fields.ts";
 
 const series = { id: "series", name: "The Cycle", entity_type: "daena.writing:manuscript" };
@@ -84,10 +85,12 @@ assert.equal(outlineRole(nested[0].children[0].children[0], true), "chapter");
 assert.equal(outlineRole(flat[0], false), "manuscript");
 assert.equal(outlineRoleLabel(nested[0], false), "Series");
 
-assert.equal(collectionCountLabel(0, "entries"), "0 entries");
-assert.equal(collectionCountLabel(1, "entries"), "1 entry");
-assert.equal(collectionCountLabel(1, "manuscripts"), "1 manuscript");
-assert.equal(collectionCountLabel(2, "reference pages"), "2 reference pages");
+assert.equal(en.workspace.count(0, "entry", "entries"), "0 entries");
+assert.equal(en.workspace.count(1, "entry", "entries"), "1 entry");
+assert.equal(en.workspace.count(1, "manuscript", "manuscripts"), "1 manuscript");
+assert.equal(en.workspace.count(2, "reference page", "reference pages"), "2 reference pages");
+assert.equal(en.workspace.count(1, "atlas", "atlases"), "1 atlas");
+assert.equal(en.workspace.count(1, "series", "series"), "1 series");
 const roots = [...nested, ...flat];
 for (const total of [0, 1, 2, 3]) {
   const expected = total <= 2 ? null : "1–2 of 3";

@@ -46,7 +46,7 @@ async function discover() {
     showMessage(
       discovery.models.length === 0
         ? $ui("ComfyUI is available, but no checkpoint models were found.")
-        : $ui("{0} checkpoint model{1} available.", discovery.models.length, discovery.models.length === 1 ? "" : $ui("s")),
+        : $ui(discovery.models.length === 1 ? "{0} checkpoint model available." : "{0} checkpoint models available.", discovery.models.length),
     );
     if (!settings.model && discovery.models.length === 1) onChange("model", discovery.models[0]);
   } catch (cause) {

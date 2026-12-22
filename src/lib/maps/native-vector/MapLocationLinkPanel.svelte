@@ -105,7 +105,7 @@ function anchorLabel(value: MapAnchor | null): string {
   if (value.kind === "provider-feature") return `${value.featureKind} ${value.featureId}`.trim();
   if (value.kind === "point") return $ui("Point ({0}, {1})", value.point[0].toFixed(3), value.point[1].toFixed(3));
   if (value.kind === "path") return $ui("Path ({0} points)", value.points.length);
-  if (value.kind === "area") return $ui("Area ({0} rings)", value.rings.length);
+  if (value.kind === "area") return $ui(value.rings.length === 1 ? "Area ({0} ring)" : "Area ({0} rings)", value.rings.length);
   return $ui("Selection");
 }
 

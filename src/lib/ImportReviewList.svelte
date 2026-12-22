@@ -99,8 +99,8 @@ function status(row: ReviewRow) {
             onchange={() => {
               if (allChecked) clearSelection();
               else checked = matchedIds.slice();
-            }} />{$ui("Select all {0} document{1}", matchedIds.length, matchedIds.length === 1 ? "" : $ui("s"))}</label>
-      {:else}<span>{$ui("{0} match{1}", filtered.length, filtered.length === 1 ? "" : $ui("es"))}</span>{/if}
+            }} />{$ui(matchedIds.length === 1 ? "Select all {0} document" : "Select all {0} documents", matchedIds.length)}</label>
+      {:else}<span>{$ui(filtered.length === 1 ? "{0} match" : "{0} matches", filtered.length)}</span>{/if}
       {#if query || filter !== "all"}<button type="button" onclick={() => changeFilter("all", "")}>{$ui("Clear filter")}</button
         >{/if}
     </div>

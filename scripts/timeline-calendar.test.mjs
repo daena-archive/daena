@@ -79,6 +79,7 @@ assert.equal(
   formatCalendarParts({ year: 842, month: 2, day: 3, precision: "day" }, { ...named, dateFormat: "D MMMM YYYY" }),
   "3 Thaw 842",
 );
+assert.match(calendarSummary({ ...named, months: [{ ...named.months[0], days: 1 }] }), /^1 month · 1 day · /);
 assert.equal(calendarSummary(named).includes("103 days"), true);
 assert.equal(calendarSummary(named).includes("YYYY/MM/DD"), true);
 

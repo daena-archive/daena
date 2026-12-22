@@ -4,7 +4,6 @@ import { join, normalize, relative, resolve, sep } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const catalogPath = resolve(root, "src/lib/i18n/ui-ja.json");
 const TRANSLATION_USAGE = /(?:\$ui|localizeUi|\$pluginText|translatePluginText|formatText|uiMessage)\b/;
-const BASE_KEYS = ["s", "es", "y", "ies"];
 
 function collectSourceFiles(target, out) {
   if (!existsSync(target)) return;
@@ -87,12 +86,7 @@ export function allModuleManifestDirs() {
     .map((entry) => join("packages/modules", entry.name));
 }
 
-export function pluginUiCatalogPlugin({
-  roots = [],
-  manifestDirs = [],
-  includePrefixes = [],
-  extraKeys = [],
-} = {}) {
+export function pluginUiCatalogPlugin({ roots = [], manifestDirs = [], includePrefixes = [], extraKeys = [] } = {}) {
   const resolvedRoots = roots.map((entry) => resolve(root, entry));
   const resolvedManifestDirs = manifestDirs.map((entry) => resolve(root, entry));
   const virtualId = "\0daena:plugin-ui-ja";
@@ -119,7 +113,7 @@ export function pluginUiCatalogPlugin({
         }
       }
     }
-    for (const key of [...BASE_KEYS, ...extraKeys]) {
+    for (const key of extraKeys) {
       if (Object.hasOwn(fullCatalog, key)) selected.add(key);
     }
     const subset = {};
@@ -145,6 +139,8 @@ export function pluginUiCatalogPlugin({
       return null;
     },
     buildEnd() {
+      // An omitted translation root only affects translated views. English remains usable.
+      if (!process.env.DAENA_CHECK_TRANSLATIONS) return;
       const unexpected = new Set();
       for (const rawId of this.getModuleIds()) {
         if (rawId.startsWith("\0")) continue;

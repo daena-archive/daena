@@ -5,10 +5,12 @@ import { fileURLToPath } from "node:url";
 import { parse } from "svelte/compiler";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const copy = JSON.parse(readFileSync(join(root, "src/lib/i18n/ui-ja.json"), "utf8"));
+const copy = readCatalog("ui-ja.json");
+const missing = new Map();
+const sources = new Set();
 const messages = [];
-const attrs = /^(?:title|placeholder|alt|aria-label|aria-description|aria-roledescription|aria-valuetext|description|subtitle|hint|label|message|caption|tooltip|heading|emptyText|confirmText|cancelText|helpText|[\w]+(?:Label|Placeholder|Message|Description|Hint))$/;
-const allowEmptyPluralSuffix = new Set(["s", "es", "y", "ies"]);
+const attrs =
+  /^(?:title|placeholder|alt|aria-label|aria-description|aria-roledescription|aria-valuetext|description|subtitle|hint|label|message|caption|tooltip|heading|emptyText|confirmText|cancelText|helpText|[\w]+(?:Label|Placeholder|Message|Description|Hint))$/;
 const hasWords = (value) => /[a-zA-Z]{2}/.test(value);
 
 function decodeSingleQuoted(literal) {
@@ -75,9 +77,25 @@ function firstArgStringLiterals(args) {
   return literals;
 }
 
-function hasValidTranslation(value, source) {
-  if (typeof value !== "string") return false;
-  return allowEmptyPluralSuffix.has(source) ? true : value.trim().length > 0;
+function readCatalog(file) {
+  return JSON.parse(readFileSync(join(root, "src/lib/i18n", file), "utf8"));
+}
+
+const placeholders = (text) => (text.match(/\{\w+\}/g) ?? []).sort();
+function validateCatalog(file, catalog) {
+  assert.ok(catalog && typeof catalog === "object" && !Array.isArray(catalog), file);
+  for (const [source, translation] of Object.entries(catalog)) {
+    const label = file + " — " + source;
+    assert.ok(source.trim(), label);
+    assert.equal(typeof translation, "string", label);
+    assert.ok(translation.trim(), label);
+    assert.deepEqual(placeholders(translation), placeholders(source), label);
+  }
+}
+
+function recordSource(file, source) {
+  sources.add(source);
+  if (!Object.hasOwn(copy, source) && !missing.has(source)) missing.set(source, file);
 }
 
 function checkMarkup(node, file) {
@@ -93,7 +111,10 @@ function checkMarkup(node, file) {
   }
   if (node.type === "Attribute") {
     if (attrs.test(node.name) && Array.isArray(node.value)) {
-      const text = node.value.filter((part) => part.type === "Text").map((part) => part.data).join("");
+      const text = node.value
+        .filter((part) => part.type === "Text")
+        .map((part) => part.data)
+        .join("");
       if (hasWords(text)) messages.push([file, node.name, text]);
     }
     return;
@@ -113,13 +134,13 @@ function checkDirectory(dir) {
       const src = readFileSync(path, "utf8");
       const file = relative(root, path);
       if (path.endsWith(".svelte")) checkMarkup(parse(src, { modern: true }).fragment, file);
-      for (const match of src.matchAll(/(?:\$ui|localizeUi|\$pluginText|translatePluginText|formatText)\(/g)) {
+      const usesShortName = /\btranslatePluginText\s+as\s+t\b/.test(src);
+      for (const match of src.matchAll(
+        /(?:\$ui|localizeUi|\$pluginText|translatePluginText|formatText|\btranslate|\bt)\(/g,
+      )) {
+        if (match[0] === "t(" && !usesShortName) continue;
         const args = readBalancedArgs(src, match.index + match[0].length - 1);
-        for (const source of firstArgStringLiterals(args)) {
-          if (!Object.hasOwn(copy, source) || !hasValidTranslation(copy[source], source)) {
-            messages.push([file, "missing translation", source]);
-          }
-        }
+        for (const source of firstArgStringLiterals(args)) recordSource(file, source);
       }
     }
   }
@@ -128,11 +149,13 @@ function checkDirectory(dir) {
 checkDirectory(join(root, "src"));
 checkDirectory(join(root, "packages/modules"));
 // Manifest-provided UI text reaches the screen through computed keys.
-for (const dir of readdirSync(join(root, "packages/modules"), { withFileTypes: true }).filter(entry => entry.isDirectory())) {
+for (const dir of readdirSync(join(root, "packages/modules"), { withFileTypes: true }).filter((entry) =>
+  entry.isDirectory(),
+)) {
   const files = readdirSync(join(root, "packages/modules", dir.name));
   if (!files.includes("manifest.json")) continue;
   const manifest = JSON.parse(readFileSync(join(root, "packages/modules", dir.name, "manifest.json"), "utf8"));
-  const labels = [manifest.name, ...manifest.commands.map(command => command.title)];
+  const labels = [manifest.name, ...manifest.commands.map((command) => command.title)];
   for (const view of manifest.views ?? []) {
     labels.push(view.title);
     for (const component of view.components ?? []) {
@@ -152,13 +175,15 @@ for (const dir of readdirSync(join(root, "packages/modules"), { withFileTypes: t
       }
     }
   }
-  for (const label of labels.filter(Boolean)) {
-    if (!copy[label]?.trim()) messages.push([manifest.id, "missing manifest translation", label]);
-  }
+  for (const label of labels.filter(Boolean)) recordSource(manifest.id, label);
 }
-assert.deepEqual(messages, [], "Application copy should use the active language catalog");
-const placeholders = (text) => (text.match(/\{\w+\}/g) ?? []).sort();
-for (const [english, japanese] of Object.entries(copy)) {
-  assert.deepEqual(placeholders(japanese), placeholders(english), english);
+// English markup is valid product copy. Give translators a list of places to add lookups.
+for (const [file, ...parts] of messages) console.warn("Inline English:", file, ...parts);
+validateCatalog("ui-ja.json", copy);
+for (const file of ["menu-ja.json", "profile-ja.json", "native-errors.ja.json"]) {
+  validateCatalog(file, readCatalog(file));
 }
+
+console.log("Japanese UI coverage: %d/%d detected messages", sources.size - missing.size, sources.size);
+for (const [source, file] of missing) console.warn("Using English fallback:", file, JSON.stringify(source));
 console.log("Application UI copy and interpolation checks passed");

@@ -30,7 +30,11 @@ assert.match(source, /Review changes/, "expanded history exposes snapshot review
 assert.match(source, /Restore this snapshot…/, "restore remains explicit and destructive");
 assert.match(source, /await selectSnapshotChange\(firstChangedPath\)/, "snapshot review selects the first change");
 assert.match(source, /<summary>\{\$ui\("Technical details"\)\}<\/summary>/, "commit hashes stay behind a disclosure");
-assert.match(source, /<summary>\{\$ui\("Show stored path"\)\}<\/summary>/, "stored file paths stay behind a disclosure");
+assert.match(
+  source,
+  /<summary>\{\$ui\("Show stored path"\)\}<\/summary>/,
+  "stored file paths stay behind a disclosure",
+);
 
 assert.match(source, /aria-expanded=\{repositoryExpanded\}/, "sync and repository tools can collapse");
 assert.match(source, /Condense history…/, "history maintenance remains available in repository tools");
@@ -87,8 +91,18 @@ Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
-const { mount, unmount, flushSync, Panel, project, monitorBackup, refreshBackup, backupView, backupSummary } =
-  await import(pathToFileURL(resolve(outDir, "panel.js")).href);
+const {
+  mount,
+  unmount,
+  flushSync,
+  Panel,
+  project,
+  setDisplayLanguage,
+  monitorBackup,
+  refreshBackup,
+  backupView,
+  backupSummary,
+} = await import(pathToFileURL(resolve(outDir, "panel.js")).href);
 
 const path = "entities/coast/document.md";
 const calls = [];
@@ -680,6 +694,15 @@ Object.assign(project, {
   },
 });
 document.querySelector(".git-repository-block .git-section-toggle").click();
+await settle();
+setDisplayLanguage("ja");
+await settle();
+if (process.env.DAENA_CHECK_TRANSLATIONS) {
+  const repository = document.querySelector(".git-repository-block");
+  assert.match(repository.textContent, /履歴をまとめる…/);
+  assert.match(repository.textContent, /ローカルの過去のスナップショットは完全に削除されます/);
+}
+setDisplayLanguage("en");
 await settle();
 await click("Connect repository");
 assert.match(document.body.textContent, /system Git for sign-in/);

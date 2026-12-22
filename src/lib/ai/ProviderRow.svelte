@@ -64,7 +64,12 @@ async function test() {
     if (request !== generation) return;
     message = result.status.error
       ? providerError(result.status.error)
-      : $ui("Connected · {0} models listed. Generation was not tested.", result.models.length);
+      : $ui(
+          result.models.length === 1
+            ? "Connected · {0} model listed. Generation was not tested."
+            : "Connected · {0} models listed. Generation was not tested.",
+          result.models.length,
+        );
   } catch (cause) {
     if (request === generation) message = String(cause);
   } finally {

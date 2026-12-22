@@ -69,6 +69,29 @@ cargo clippy --workspace --locked --offline --all-targets -- -D warnings
 cargo test --workspace --locked --offline
 ```
 
+### UI translation checks
+
+Write and test the English UI as usual. Plain Svelte text and attributes are
+fine. You can change the English text in an existing lookup or edit a shared
+field in `src/lib/i18n/en.ts` without updating any other language. Keep author
+content separate from application labels. The normal checks cover English
+behavior, fallback and preservation of author text during a language switch.
+Write complete English count labels, such as `1 entry` and `2 entries`. Use
+the supplied singular and plural names for collections. A custom name such
+as `Atlas` must keep its final letter.
+
+Translation maintainers own the follow-up. Run `rtk deno task check:translations`
+to find inline English, missing lookups and obsolete typed fields. Add lookups
+such as `$ui("Close {0}", name)` or `$pluginText("Open {name}", { name })` where
+needed. Translate whole count phrases so a missing translation still reads
+correctly in English. Preserve the English wording and pass author text as a value. Review
+changes to existing English fields and computed messages in context. The count
+only covers recognized lookups and bundled manifest labels.
+
+This separate task validates catalog values, placeholders, selected rendered
+translations and plugin catalog coverage. Rebuild affected bundled views
+after catalog edits. See [display language behavior](docs/ui/UI_UX.md#display-language).
+
 ### Storage and recovery
 
 `.daena/index.sqlite` and `.daena/assets/` hold live project data. Markdown,

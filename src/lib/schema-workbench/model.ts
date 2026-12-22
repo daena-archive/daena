@@ -911,11 +911,23 @@ export function overlayValidationStatus(overlay: ModuleSchemaOverlay | null | un
     const normalized = normalizeOverlay(overlay);
     const emptyKeys = (normalized.customFields ?? []).filter((field) => !field.key || !field.label);
     if (emptyKeys.length > 0) {
-      return { status: "error", message: localizeUi("{0} field(s) missing name or key", emptyKeys.length) };
+      return {
+        status: "error",
+        message: localizeUi(
+          emptyKeys.length === 1 ? "{0} field missing name or key" : "{0} fields missing name or key",
+          emptyKeys.length,
+        ),
+      };
     }
     const emptyTypes = (normalized.customEntityTypes ?? []).filter((type) => !type.id || !type.name.trim());
     if (emptyTypes.length > 0) {
-      return { status: "error", message: localizeUi("{0} type(s) missing name or id", emptyTypes.length) };
+      return {
+        status: "error",
+        message: localizeUi(
+          emptyTypes.length === 1 ? "{0} type missing name or id" : "{0} types missing name or id",
+          emptyTypes.length,
+        ),
+      };
     }
     return { status: "ok" };
   } catch (cause) {

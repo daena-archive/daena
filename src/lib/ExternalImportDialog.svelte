@@ -33,6 +33,7 @@ import {
   type ImportFieldChoice,
 } from "$lib/externalImport";
 import {
+  attachmentSummary,
   displayError,
   previewValue,
   relationshipSources,
@@ -603,7 +604,10 @@ onMount(() => {
       {#if status?.result && !report}
         {@const stats = status.result.summary}
         <small class="source-stats">
-          {$ui("{0} folder{1} · {2} warning{3} · {4} error{5}", stats.folder_count.toLocaleString(), stats.folder_count === 1 ? "" : $ui("s"), stats.warning_count.toLocaleString(), stats.warning_count === 1 ? "" : $ui("s"), stats.error_count.toLocaleString(), stats.error_count === 1 ? "" : $ui("s"))}</small>
+          {$ui(stats.folder_count === 1 ? "{0} folder" : "{0} folders", stats.folder_count.toLocaleString())} ·
+          {$ui(stats.warning_count === 1 ? "{0} warning" : "{0} warnings", stats.warning_count.toLocaleString())} ·
+          {$ui(stats.error_count === 1 ? "{0} error" : "{0} errors", stats.error_count.toLocaleString())}
+        </small>
       {/if}
       <button
         class="icon-button"
@@ -709,38 +713,17 @@ onMount(() => {
             <div>
               <strong
                 >{validation.errorCount
-                  ? $ui("{0} blocking issue{1}", validation.errorCount, validation.errorCount === 1 ? "" : $ui("s"))
+                  ? $ui(validation.errorCount === 1 ? "{0} blocking issue" : "{0} blocking issues", validation.errorCount)
                   : confirmCommit
                     ? $ui("Apply these changes together?")
                     : $ui("Plan validated")}</strong>
               {#if !validation.errorCount}
-                <span
-                  >{validation.reusedAssetCount
-                    ? $ui(
-                        "{0} create · {1} map to existing · {2} skip · {3} attachment{4} added · {5} reused · {6} relationship{7} · {8} warning{9}",
-                        validation.createCount,
-                        validation.mapCount,
-                        validation.skipCount,
-                        validation.assetCount.toLocaleString(),
-                        validation.assetCount === 1 ? "" : $ui("s"),
-                        validation.reusedAssetCount.toLocaleString(),
-                        validation.relationshipCount.toLocaleString(),
-                        validation.relationshipCount === 1 ? "" : $ui("s"),
-                        validation.warningCount.toLocaleString(),
-                        validation.warningCount === 1 ? "" : $ui("s"),
-                      )
-                    : $ui(
-                        "{0} create · {1} map to existing · {2} skip · {3} attachment{4} · {5} relationship{6} · {7} warning{8}",
-                        validation.createCount,
-                        validation.mapCount,
-                        validation.skipCount,
-                        validation.assetCount.toLocaleString(),
-                        validation.assetCount === 1 ? "" : $ui("s"),
-                        validation.relationshipCount.toLocaleString(),
-                        validation.relationshipCount === 1 ? "" : $ui("s"),
-                        validation.warningCount.toLocaleString(),
-                        validation.warningCount === 1 ? "" : $ui("s"),
-                      )}</span>
+                <span>
+                  {$ui("{0} create · {1} map to existing · {2} skip", validation.createCount, validation.mapCount, validation.skipCount)} ·
+                  {attachmentSummary(validation.assetCount, validation.reusedAssetCount, $ui)} ·
+                  {$ui(validation.relationshipCount === 1 ? "{0} relationship" : "{0} relationships", validation.relationshipCount.toLocaleString())} ·
+                  {$ui(validation.warningCount === 1 ? "{0} warning" : "{0} warnings", validation.warningCount.toLocaleString())}
+                </span>
               {/if}
             </div>
             {#if validation.issues.length}
@@ -780,9 +763,12 @@ onMount(() => {
                 {#if validation.warningCount}
                   <label
                     ><input type="checkbox" disabled={committing} bind:checked={acknowledgeWarnings} />
-                    {$ui("I reviewed and accept the {0} warning{1}.", validation.warningCount, validation.warningCount === 1
-                      ? ""
-                      : $ui("s"))}</label>
+                    {$ui(
+                      validation.warningCount === 1
+                        ? "I reviewed and accept the {0} warning."
+                        : "I reviewed and accept the {0} warnings.",
+                      validation.warningCount,
+                    )}</label>
                 {/if}
                 <button
                   type="button"
@@ -1139,7 +1125,7 @@ onMount(() => {
             : committing
               ? $ui("Saving changes…")
               : counts.pending
-                ? $ui("{0} missing target selection{1}", counts.pending.toLocaleString(), counts.pending === 1 ? "" : $ui("s"))
+                ? $ui(counts.pending === 1 ? "{0} missing target selection" : "{0} missing target selections", counts.pending.toLocaleString())
                 : $ui("No project changes yet")}</strong>
         <span
           >{report

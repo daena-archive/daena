@@ -587,7 +587,10 @@ async function removeProfile() {
               onchange={(next) => (draft = next)} />
           {:else if draft}
             <h3>{$ui("Edit starting values")}</h3>
-            {#if draft.allocation}<p>{$ui("{0} points remaining · suggested budget", allocationRemaining(draft))}</p>{/if}
+            {#if draft.allocation}
+              {@const remaining = allocationRemaining(draft)}
+              <p>{$ui(remaining === 1 ? "{0} point remaining · suggested budget" : "{0} points remaining · suggested budget", remaining)}</p>
+            {/if}
             {#if hasDndAncestryField(draft)}<ProfileAncestry profile={draft} onchange={(next) => (draft = next)} />{/if}
             <ProfileValueEditor
               profile={draft}

@@ -315,7 +315,7 @@ async function seedExampleProject() {
                 {summary.sync.export_error ??
                   diagnostics[0] ??
                   (summary.sync.dirty_count > 0
-                    ? $ui("{0} portable change{1} pending", summary.sync.dirty_count, summary.sync.dirty_count === 1 ? "" : $ui("s"))
+                    ? $ui(summary.sync.dirty_count === 1 ? "{0} portable change pending" : "{0} portable changes pending", summary.sync.dirty_count)
                     : $ui("Portable project files are up to date"))}
               </small></span>
           </button>
@@ -324,7 +324,7 @@ async function seedExampleProject() {
             <span
               ><strong>{snapshotConflictCount
                   ? $ui(snapshotConflictCount === 1 ? "{0} snapshot conflict" : "{0} snapshot conflicts", snapshotConflictCount)
-                  : $ui("{0} snapshot-ready changes", snapshotChangeCount)}</strong><small>
+                  : $ui(snapshotChangeCount === 1 ? "{0} snapshot-ready change" : "{0} snapshot-ready changes", snapshotChangeCount)}</strong><small>
                 {snapshotRepository ? snapshotBranch || $ui("Detached history") : $ui("Set up Snapshots for this project")}
               </small></span>
           </button>

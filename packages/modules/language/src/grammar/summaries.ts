@@ -65,7 +65,7 @@ export function summarizeSystem(systemId: GrammarSystemId, record: GrammarSystem
     case "nouns.case": {
       const value = config as CaseConfig;
       const count = value.cases?.length ?? 0;
-      return count ? `${count} case${count === 1 ? "" : "s"}` : translate(STATUS_LABEL.configured);
+      return count ? translate(count === 1 ? "{count} case" : "{count} cases", { count }) : translate(STATUS_LABEL.configured);
     }
     case "nouns.classes": {
       const value = config as NounClassesConfig;

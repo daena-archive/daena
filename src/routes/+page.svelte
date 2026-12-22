@@ -2223,7 +2223,10 @@ function inactiveTabPresentation(tab: ShellTab) {
 }
 
 function createLabel(loc: LocationStore = focusedLocation()) {
-  if (loc.section === "lore") return defaultCreateOption(createOptions(), loc)?.template.name.toLowerCase() ?? $messages.workspace.entry.toLocaleLowerCase($displayLanguage);
+  if (loc.section === "lore") {
+    const option = defaultCreateOption(createOptions(), loc);
+    return (option ? templateName(option) : $messages.workspace.entry).toLocaleLowerCase($displayLanguage);
+  }
   if (loc.section === "language") return $ui("language");
   if (loc.section === "maps") return $ui("map");
   if (loc.section === "houses") return $ui("house");
@@ -2739,7 +2742,7 @@ async function connectAiProvider() {
     if (aiModels.length === 0) {
       aiModelsMessage = result.status.error ?? $ui("No models were returned.");
     } else {
-      aiModelsMessage = $ui("{0} model{1} available.", aiModels.length, aiModels.length === 1 ? "" : $ui("s"));
+      aiModelsMessage = $ui(aiModels.length === 1 ? "{0} model available." : "{0} models available.", aiModels.length);
       if (!aiProvider.model.trim() && aiModels.length === 1) updateAiSetting("model", aiModels[0]);
     }
   } catch (cause) {
@@ -2807,7 +2810,7 @@ async function rebuildAiIndex() {
       message: null,
     };
     showAiIndexMessage(
-      $ui("Indexed {0} chunks ({1} embedded, {2} reused).", result.chunkCount, result.embeddedCount, result.reusedCount),
+      $ui(result.chunkCount === 1 ? "Indexed {0} chunk ({1} embedded, {2} reused)." : "Indexed {0} chunks ({1} embedded, {2} reused).", result.chunkCount, result.embeddedCount, result.reusedCount),
     );
   } catch (cause) {
     if (!current()) return;
@@ -3284,7 +3287,7 @@ function statusCenterItems(): StatusCenterItem[] {
             id: "checkpoint",
             label: $ui("Checkpoint pending"),
             popoverOnly: true,
-            detail: $ui("{0} portable change{1} waiting to be written.", sync.dirty_count, sync.dirty_count === 1 ? "" : $ui("s")),
+            detail: $ui(sync.dirty_count === 1 ? "{0} portable change waiting to be written." : "{0} portable changes waiting to be written.", sync.dirty_count),
             tone: "busy",
             actionLabel: $ui("Project data"),
             onAction: () => openStatusDestination("data"),
@@ -3308,16 +3311,20 @@ function statusCenterItems(): StatusCenterItem[] {
         ? $ui("Snapshots ready")
         : $ui("Snapshots not configured"),
     detail: conflicts
-      ? $ui("{0} unresolved Git conflict{1}. Review them in Snapshots.", conflicts, conflicts === 1 ? "" : $ui("s"))
+      ? $ui(
+          conflicts === 1
+            ? "{0} unresolved Git conflict. Review it in Snapshots."
+            : "{0} unresolved Git conflicts. Review them in Snapshots.",
+          conflicts,
+        )
       : gitStatus?.repository
         ? `${
             gitStatus.head
               ? $ui("Latest snapshot · {0}.", gitStatus.head.slice(0, 10))
               : $ui("No local snapshots yet.")
           } ${$ui(
-            "{0} project change{1} outside snapshots.",
+            gitStatus.canonical_changes.length === 1 ? "{0} project change outside snapshots." : "{0} project changes outside snapshots.",
             gitStatus.canonical_changes.length,
-            gitStatus.canonical_changes.length === 1 ? "" : $ui("s"),
           )}`
         : $ui("Set up project history when you are ready to preserve milestones."),
     tone: conflicts || gitStatus?.canonical_changes.length ? "warning" : "neutral",
@@ -5063,7 +5070,7 @@ async function reassignSchemaEntities(fromTypeId: string, toTypeId: string) {
   for (const store of locations.all()) store.bumpCollectionRefresh();
   if (moved > 0) {
     moduleSchemaMessageIsError = false;
-    moduleSchemaMessage = $ui("Reassigned {0} {1} to the chosen type.", moved, moved === 1 ? "entity" : "entities");
+    moduleSchemaMessage = $ui(moved === 1 ? "Reassigned {0} entity to the chosen type." : "Reassigned {0} entities to the chosen type.", moved);
   }
 }
 function selectSchemaPlugin(moduleId: string | null) {

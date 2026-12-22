@@ -160,6 +160,7 @@ function selectBuiltinTemplate(template: EntityTemplate) {
       {#if !builtinTemplatesCollapsed}
         <ul class="list compact-list">
           {#each packageTemplates.filter((template) => templateMatches(template, "builtin")) as template}
+            {@const fieldCount = Object.keys(fieldsForTemplate(template, true)).length}
             <li class="list-item compact" class:selected-detail={selectedItemId === `template:${template.id}`}>
               <button type="button" class="item-select" onclick={() => selectBuiltinTemplate(template)}>
                 <div class="item-main">
@@ -171,7 +172,7 @@ function selectBuiltinTemplate(template: EntityTemplate) {
                       >{/if}
                   </div>
                   <span class="meta"
-                    >{$ui("{0} fields", Object.keys(fieldsForTemplate(template, true)).length)} <span class="dot">·</span>
+                    >{$ui(fieldCount === 1 ? "{0} field" : "{0} fields", fieldCount)} <span class="dot">·</span>
                     {template.description ? $manifestText(pluginId, "templateDescription", template.id, template.description) : $ui("Builtin template")}
                     {#if showAdvanced}<span class="dot">·</span> <code>{template.id}</code>{/if}
                   </span>

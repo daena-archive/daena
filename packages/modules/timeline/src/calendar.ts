@@ -622,7 +622,12 @@ export function calendarSummary(definition: CalendarDefinition, translate: Trans
   const yearLength = computedYearLength(definition);
   const format = definition.dateFormat?.trim() || DEFAULT_DATE_FORMAT;
   if (!yearLength) return translate("No year structure yet. Dates still use Gregorian.");
-  return translate("{months} months · {days} days · {format}", { months: definition.months.length, days: yearLength, format });
+  const months = definition.months.length;
+  return [
+    translate(months === 1 ? "{months} month" : "{months} months", { months }),
+    translate(yearLength === 1 ? "{days} day" : "{days} days", { days: yearLength }),
+    format,
+  ].join(" · ");
 }
 
 export function epochSummary(definition: CalendarDefinition, translate: Translate = english): string {

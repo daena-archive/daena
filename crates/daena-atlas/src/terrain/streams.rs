@@ -370,7 +370,11 @@ fn core(terrain: &AtlasTerrain, cell: u32) -> Option<Arc<GridCore>> {
     if let Some(hit) = lock(&terrain.stream_cache).cores.get(&cell).cloned() {
         return Some(hit);
     }
-    let built = Arc::new(build_core(terrain, cell));
+    let built = Arc::new(build_core(
+        terrain,
+        cell,
+        terrain.surface().runoff_um_day(cell),
+    ));
     let mut cache = lock(&terrain.stream_cache);
     if let Some(hit) = cache.cores.get(&cell).cloned() {
         return Some(hit);
@@ -461,6 +465,15 @@ fn inflow_specs(terrain: &AtlasTerrain, cell: u32, package: bool) -> Vec<InflowS
 fn assemble(terrain: &AtlasTerrain, cell: u32, package: bool) -> StreamTree {
     let core = core(terrain, cell).expect("stream cell");
     let specs = inflow_specs(terrain, cell, package);
+    assemble_tree(terrain, &core, specs, package)
+}
+
+fn assemble_tree(
+    terrain: &AtlasTerrain,
+    core: &GridCore,
+    specs: Vec<InflowSpec>,
+    package: bool,
+) -> StreamTree {
     // Leave space for inflows without doubling the cached grid allocation.
     let base = core.nodes.len();
     let mut nodes = Vec::with_capacity(base + specs.len());
@@ -491,10 +504,10 @@ fn assemble(terrain: &AtlasTerrain, cell: u32, package: bool) -> StreamTree {
     }
 }
 
-fn build_core(terrain: &AtlasTerrain, cell: u32) -> GridCore {
+fn build_core(terrain: &AtlasTerrain, cell: u32, runoff_um_day: u32) -> GridCore {
     let surface = terrain.surface();
     let k = grid_k(terrain.cell_size_m);
-    let supply = source_weight(surface.runoff_um_day(cell));
+    let supply = source_weight(runoff_um_day);
     let spacing = terrain.cell_size_m / f64::from(k);
     let ground = spacing * 0.5;
     let domain = domain_seed(terrain.seed, "streams");
@@ -2086,13 +2099,99 @@ mod tests {
         )
     }
 
+    // A pit may force a stream to climb. On the live world, check for an
+    // alternative downhill path independently of the routing algorithm.
+    #[test]
+    fn visible_grid_climbs_have_no_downhill_escape() {
+        let terrain = terrain();
+        let mut visible = 0;
+        let mut climbs = 0;
+        let mut drawn_ascent = 0.;
+        for cell in (0..terrain.surface().cell_count() as u32).step_by(500) {
+            let Some(tree) = drawable_tree(terrain, cell) else {
+                continue;
+            };
+            let adj = adjacency(&tree.nodes, tree.k);
+            // Flood back from every outlet, accepting only paths that
+            // would be level or descending in the direction of flow.
+            let mut drains: Vec<_> = tree.nodes.iter().map(StreamNode::is_outlet).collect();
+            let mut stack: Vec<_> = (0..drains.len()).filter(|&i| drains[i]).collect();
+            while let Some(i) = stack.pop() {
+                for &j in &adj[i] {
+                    let j = j as usize;
+                    if !drains[j] && tree.nodes[j].height >= tree.nodes[i].height {
+                        drains[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+            for (i, node) in tree.nodes.iter().enumerate() {
+                if !emitted_at(&tree, i, 12) {
+                    continue;
+                }
+                visible += 1;
+                let next = tree.down[i] as usize;
+                let rise = tree.nodes[next].height - node.height;
+                climbs += usize::from(rise > 0.);
+                drawn_ascent += rise.max(0.);
+                assert!(
+                    node.grid.is_none() || !drains[i] || rise <= 0.,
+                    "avoidable climb in cell {cell} from {i} to {next}"
+                );
+            }
+        }
+        // With present-day runoff two headwaters at cell 8000 are dry.
+        // Guard the actual network alongside the historical comparison.
+        assert_eq!(visible, 139);
+        assert!(climbs <= 3, "{climbs} climbs over {visible} visible links");
+        assert!(drawn_ascent < 19., "drawn ascent {drawn_ascent} m");
+    }
+
+    // Measured runoff (µm/day) on the original Earthlike 64 fixture for
+    // the stride below and its seven upstream cells. Replay the inputs,
+    // leaving grid construction, routing, accumulation and emission live.
+    fn reference_tree(terrain: &AtlasTerrain, cell: u32) -> StreamTree {
+        let runoff = |id| match id {
+            4500 | 10500 => 625,
+            5000 | 7500 | 7499 | 7563 | 10001 | 10065 => 9,
+            6000 | 6435 => 225,
+            6500 => 256,
+            7000 => 144,
+            8000 | 10000 => 1,
+            8500 => 196,
+            9000 => 49,
+            9500 | 20541 | 20542 => 4,
+            21500 => 16,
+            22000 => 121,
+            22500 => 0,
+            _ => panic!("missing reference runoff for {id}"),
+        };
+        let core = build_core(terrain, cell, runoff(cell));
+        let mut specs = Vec::new();
+        for source in inflow_neighbors(terrain, cell) {
+            // Each upstream cell is a headwater. Its local contribution
+            // therefore supplies both the boundary and the full package.
+            assert!(inflow_neighbors(terrain, source).is_empty());
+            let upstream = build_core(terrain, source, runoff(source));
+            assert!(upstream.r0 > 0);
+            specs.push(InflowSpec {
+                source,
+                dir: shared_edge_direction(terrain, source, cell),
+                weight: upstream.r0,
+                r0: upstream.r0,
+                sparse: upstream.sparse,
+            });
+        }
+        specs.sort_by_key(|spec| spec.source);
+        assemble_tree(terrain, &core, specs, true)
+    }
+
     /// Same stride and fixture as 2b. Count original grid links before
     /// subdivision so adding geometry cannot dilute the climb rate.
     #[test]
     fn rising_steps_improve_on_phase_2b() {
-        let terrain = terrain();
+        let terrain = super::super::tests::reference_terrain();
         let surface = terrain.surface();
-        clear_cache(terrain);
         let mut rise = 0usize;
         let mut steps = 0usize;
         let mut all_rise = 0usize;
@@ -2104,7 +2203,7 @@ mod tests {
             if !is_stream_cell(terrain, cell) {
                 continue;
             }
-            let built = tree(terrain, cell).expect("tree");
+            let built = reference_tree(terrain, cell);
             let (cell_rise, cell_steps) = rising_steps(&built, 12);
             rise += cell_rise;
             steps += cell_steps;

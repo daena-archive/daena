@@ -1394,6 +1394,55 @@ mod tests {
     }
 
     #[test]
+    fn canopy_grain_changes_fully_vegetated_land() {
+        let mut terrain = outcrop_terrain();
+        std::sync::Arc::get_mut(&mut terrain.data)
+            .unwrap()
+            .veg_smooth
+            .fill([255, 255]);
+        let climate = Climate {
+            warm_c: 25.,
+            cold_c: 15.,
+            annual_c: 20.,
+            season: None,
+            precipitation_mm: 1800.,
+            pet_mm: 900.,
+        };
+        // Positive breakup keeps cover at 100%, so bare rock grain cannot
+        // supply the contrast. Compare the same points with only grain off.
+        let points: Vec<_> = (0..terrain.surface.cell_count() as u32)
+            .filter(|&i| {
+                !terrain.surface.ocean(i) && !terrain.surface.wet_lake(i) && !terrain.surface.ice(i)
+            })
+            .map(|i| terrain.surface.direction_of(i))
+            .filter(|&p| breakup_noise(&terrain, warp_direction(&terrain, p, 10.), 10.) >= 0.)
+            .take(128)
+            .collect();
+        assert_eq!(points.len(), 128);
+        let sample = |terrain: &AtlasTerrain, p| {
+            let (rgb, _) = land_albedo(terrain, &outcrop(p), climate, 1., 0., 0., 0.);
+            0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+        };
+        let textured: Vec<_> = points.iter().map(|&p| sample(&terrain, p)).collect();
+        std::sync::Arc::get_mut(&mut terrain.data)
+            .unwrap()
+            .grain_octaves
+            .clear();
+        let mut gains: Vec<_> = points
+            .iter()
+            .zip(textured)
+            .map(|(&p, y)| y / sample(&terrain, p) - 1.)
+            .collect();
+        gains.sort_by(f64::total_cmp);
+        assert!(
+            gains[32] < -0.005 && gains[95] > 0.005,
+            "grain quartiles {}, {}",
+            gains[32],
+            gains[95]
+        );
+    }
+
+    #[test]
     fn identical_annual_means_can_have_different_treelines_and_snow() {
         let mut terrain = outcrop_terrain();
         let cell = (0..terrain.surface.cell_count() as u32)

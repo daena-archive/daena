@@ -549,13 +549,18 @@ in B, C, D2 and D3 only if the corresponding research resumes.
   in the refinement study. The Atlas release tests exercise both solstice
   views and preparation and rendering of unusual worlds. Generation must
   succeed before the tests can check the views.
-- [ ] **Atlas terrain checks.** Separate stream ascent from changes in
-  runoff and detail placement. Check vegetation contrast across multiple
-  samples and use a world with fully surrounded land ice for smoothing.
-  The raster fixture seeds detail from the source identity, which includes
-  the derived climate hashes. Compare images with a fixed identity before
-  changing any reference. Verify all four checks with the Atlas release
-  library tests alongside the two generation cases.
+- [x] **Atlas terrain checks.** The generated source identity includes
+  climate hashes, so changing climate can move fine detail even where
+  elevation stays the same. Check exact overview pixels with both the
+  original detail placement and the current source. Replay the original
+  runoff and detail placement for the stream density and ascent limits.
+  On the current world, also check the visible network and look for
+  downhill alternatives to climbs. Keep the broader
+  [tributary questions](atlas-redesign.md#open-questions) open.
+  Check vegetation contrast in the original crop and across nine current
+  sites. Isolate canopy grain from relief and rock texture. Verify that
+  fully surrounded land ice in a Frozen world retains some relief after
+  smoothing. Run these release checks alongside both Atlas generation cases.
 - [ ] **Process checks.** Start with fixed terrain at 256 on Earthlike
   seeds 5 and 7, Shattered 7 and Frozen 7. Add ocean-only, dry, island,
   enclosed and connected controls. Compare local bearing changes, curvature,

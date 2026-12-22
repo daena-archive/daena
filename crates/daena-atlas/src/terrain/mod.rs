@@ -945,7 +945,7 @@ impl AtlasTerrain {
         MICRO_AMP_M * flat * acc
     }
 
-    /// Terrain detail with and without ice smoothing. Micro-relief is not included.
+    /// Compare rendered detail against the raw signal on ice, where micro-relief is off.
     #[cfg(test)]
     fn terrain_detail_pair(&self, direction: [f64; 3], ground_m: f64) -> (f64, f64) {
         let p = unit(direction);
@@ -955,19 +955,17 @@ impl AtlasTerrain {
         for slot in 0..4 {
             relief += weights[slot] * f64::from(self.relief_m[cells[slot] as usize]);
         }
-        let (raw, land, slope) = self.detail_unsmoothed(
-            p,
-            ground_m,
-            DetailInput {
-                relief,
-                cells,
-                weights,
-                amplitude,
-            },
-            &mut RowDetail::default(),
-        );
-        let scale = self.ice_detail_scale(land, cells, weights, slope);
-        (raw * scale, raw)
+        let input = DetailInput {
+            relief,
+            cells,
+            weights,
+            amplitude,
+        };
+        let raw = self
+            .detail_unsmoothed(p, ground_m, input, &mut RowDetail::default())
+            .0;
+        let rendered = self.detail(p, ground_m, input, &mut RowDetail::default());
+        (rendered, raw)
     }
 
     /// [`detail`] without the ice scale and without micro-relief.
@@ -1618,17 +1616,31 @@ mod tests {
 
     pub(super) fn fixture() -> &'static AtlasTerrain {
         static TERRAIN: OnceLock<AtlasTerrain> = OnceLock::new();
+        TERRAIN.get_or_init(|| generated_terrain(WorldPreset::Earthlike))
+    }
+
+    fn generated_terrain(preset: WorldPreset) -> AtlasTerrain {
+        let settings = Settings::from_parts(
+            831_429,
+            preset,
+            64,
+            DEFAULT_RADIUS_METRES,
+            0,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let products = engine::generate(settings, &mut NoopProgress).expect("n=64 world");
+        AtlasTerrain::from_source(products.source(), None).expect("terrain")
+    }
+
+    // Reuse the original overview's identity for comparisons at fixed detail
+    // placement. The live source identity includes the derived climate hashes.
+    pub(super) fn reference_terrain() -> &'static AtlasTerrain {
+        static TERRAIN: OnceLock<AtlasTerrain> = OnceLock::new();
         TERRAIN.get_or_init(|| {
-            let settings = Settings::from_parts(
-                831_429,
-                WorldPreset::Earthlike,
-                64,
-                DEFAULT_RADIUS_METRES,
-                0,
-                daena_physical::planetary::PlanetaryConfiguration::earth_like(),
-            );
-            let products = engine::generate(settings, &mut NoopProgress).expect("n=64 world");
-            AtlasTerrain::from_source(products.source(), None).expect("terrain")
+            AtlasTerrain::new(
+                Arc::clone(&fixture().surface),
+                b"sha256:c590c64ce0bf70561f54ed6e6b4de10f89d6b65cf5c3e5b57d45c23ace55c214",
+            )
         })
     }
 
@@ -1673,16 +1685,35 @@ mod tests {
 
     #[test]
     fn raster_tiles_match_the_overview_fixture() {
-        let terrain = fixture();
-        let relief_style = relief();
-        let imagery = render_imagery_pixels(terrain, 4, 8 * 256, 8 * 256, 16, 16, 1);
-        let shaded = render_pixels(terrain, &relief_style, 4, 8 * 256, 8 * 256, 16, 16, 1);
-        let imagery_hash = sha256_hex(&imagery);
-        let relief_hash = sha256_hex(&shaded);
-        assert_eq!(
-            (imagery_hash.as_str(), relief_hash.as_str()),
-            (IMAGERY_RASTER_SHA256, RELIEF_RASTER_SHA256)
-        );
+        // Protect both the historical detail placement and the path from
+        // generated source bytes to the current imagery and relief.
+        for (terrain, imagery_hash, relief_hash) in [
+            (
+                reference_terrain(),
+                IMAGERY_RASTER_SHA256,
+                RELIEF_RASTER_SHA256,
+            ),
+            (
+                fixture(),
+                "88bc16765cb546e48c1d26e00a872bcdae1de0c8dbc46c6768991851298c4877",
+                "dc4d81aa64aa64c2d9c8754a6492ce99ba102380dcd30285bb44b091ef8996ba",
+            ),
+        ] {
+            let imagery = render_imagery_pixels(terrain, 4, 8 * 256, 8 * 256, 16, 16, 1);
+            let shaded = render_pixels(terrain, &relief(), 4, 8 * 256, 8 * 256, 16, 16, 1);
+            assert_eq!(
+                sha256_hex(&imagery),
+                imagery_hash,
+                "imagery seed {}",
+                terrain.seed
+            );
+            assert_eq!(
+                sha256_hex(&shaded),
+                relief_hash,
+                "relief seed {}",
+                terrain.seed
+            );
+        }
     }
 
     fn assert_rgba_eq(left: &[u8], right: &[u8]) {
@@ -2202,98 +2233,90 @@ mod tests {
 
     #[test]
     fn imagery_vegetated_land_has_luminance_grain() {
-        use super::palette::srgb_to_linear;
-
+        const SITES: usize = 9;
+        const SIZE: u32 = 96;
         let terrain = fixture();
         let surface = terrain.surface();
-        let mut best: Option<(u32, f64)> = None;
-        let mut max_moisture = 0.0f64;
+        // Moisture saturates at four. Take several warm, vegetated sites
+        // before inspecting any pixels so a single crop cannot decide the test.
+        let mut sites = Vec::new();
         for cell in 0..surface.cell_count() as u32 {
-            let index = cell as usize;
-            if terrain.ocean[index] != 0 || terrain.wet[index] != 0 || terrain.ice[index] != 0 {
+            let i = cell as usize;
+            let moisture = terrain.cell_moisture(i);
+            if terrain.ocean[i] != 0
+                || terrain.wet[i] != 0
+                || terrain.ice[i] != 0
+                || terrain.veg_smooth[i][0] < 192 // Less than 75% vegetation cover.
+                || moisture < 1.1
+            {
                 continue;
             }
-            let moisture = f64::from(terrain.cell_moisture(index));
-            max_moisture = max_moisture.max(moisture);
-            let (lat_deg, lon_deg) = surface.cell_lat_lon_degrees(cell);
-            if !(-150.0..150.0).contains(&lon_deg) || !(-50.0..50.0).contains(&lat_deg) {
+            let (lat, lon) = surface.cell_lat_lon_degrees(cell);
+            if !(-150.0..150.0).contains(&lon) || !(-50.0..50.0).contains(&lat) {
                 continue;
             }
             let summer = surface
                 .monthly_air_c(
                     surface.direction_of(cell),
-                    f64::from(terrain.elevation_m[index]) - terrain.sea_m,
+                    f64::from(terrain.elevation_m[i]) - terrain.sea_m,
                 )
                 .into_iter()
                 .fold(f64::NEG_INFINITY, f64::max);
-            if moisture < 1.1 || summer < 14.0 {
-                continue;
-            }
-            if best.map(|(_, score)| moisture > score).unwrap_or(true) {
-                best = Some((cell, moisture));
+            if summer >= 14. {
+                sites.push((moisture, cell));
             }
         }
-        let (cell, moisture) =
-            best.unwrap_or_else(|| panic!("no vegetated land cell, max moisture {max_moisture}"));
-        let (lat_deg, lon_deg) = surface.cell_lat_lon_degrees(cell);
-        let z = 12u32;
-        let world = 256.0 * f64::from(1u32 << z);
-        let gx = (lon_deg + 180.0) / 360.0 * world;
-        let lat = lat_deg.clamp(-85.051_128_78, 85.051_128_78).to_radians();
-        let gy = (std::f64::consts::PI - lat.tan().asinh()) / std::f64::consts::TAU * world;
-        let size = 96u32;
-        let gx0 = (gx as u32).saturating_sub(size / 2);
-        let gy0 = (gy as u32).saturating_sub(size / 2);
-        let rgba = render_imagery_pixels(terrain, z, gx0, gy0, size, size, 1);
-        let width = size as usize;
-        let win = 32usize;
-        let mut ratios = Vec::new();
-        let mut y = 0;
-        while y + win <= width {
-            let mut x = 0;
-            while x + win <= width {
-                let mut sum = 0.0;
-                let mut count = 0.0;
-                for row in y..y + win {
-                    for col in x..x + win {
-                        let pixel = (row * width + col) * 4;
-                        let lin = srgb_to_linear([rgba[pixel], rgba[pixel + 1], rgba[pixel + 2]]);
-                        sum += 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-                        count += 1.0;
-                    }
-                }
-                let mean = sum / count;
-                let mut var = 0.0;
-                for row in y..y + win {
-                    for col in x..x + win {
-                        let pixel = (row * width + col) * 4;
-                        let lin = srgb_to_linear([rgba[pixel], rgba[pixel + 1], rgba[pixel + 2]]);
-                        let lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-                        let delta = lum - mean;
-                        var += delta * delta;
-                    }
-                }
-                ratios.push(var.sqrt() / count.sqrt() / mean.max(1e-6));
-                x += win;
-            }
-            y += win;
-        }
-        ratios.sort_by(f64::total_cmp);
-        let median = ratios[ratios.len() / 2];
+        sites.sort_by(|a, b| b.0.total_cmp(&a.0));
+        assert!(sites.len() >= SITES, "only {} vegetated sites", sites.len());
+        let z = 12;
+        let world = render::mercator_world_px(z);
+        let contrast = |terrain: &AtlasTerrain, cell| {
+            let (lat, lon) = surface.cell_lat_lon_degrees(cell);
+            let gx = (lon / 360. + 0.5) * world;
+            let gy = (0.5 - lat.to_radians().tan().asinh() / std::f64::consts::TAU) * world;
+            let rgba = render_imagery_pixels(
+                terrain,
+                z,
+                gx as u32 - SIZE / 2,
+                gy as u32 - SIZE / 2,
+                SIZE,
+                SIZE,
+                1,
+            );
+            let mut ratios = window_luminance_ratios(&rgba, SIZE as usize, 32, |_| true);
+            ratios.sort_by(f64::total_cmp);
+            ratios[ratios.len() / 2]
+        };
+        // Keep the original boreal forest crop as well as the live sample.
+        let original = contrast(reference_terrain(), 9280);
+        assert!(original >= 0.03, "reference crop contrast {original}");
+        let mut medians: Vec<_> = sites[..SITES]
+            .iter()
+            .map(|&(_, cell)| contrast(terrain, cell))
+            .collect();
+        medians.sort_by(f64::total_cmp);
         assert!(
-            median >= 0.03,
-            "cell {cell} moisture {moisture} median luminance std/mean {median}"
+            medians[medians.len() / 2] >= 0.03,
+            "luminance std/mean {medians:?}"
         );
     }
 
     #[test]
     fn interior_ice_detail_is_smoothed() {
-        let terrain = fixture();
+        let terrain = generated_terrain(WorldPreset::Frozen);
+        let surface = terrain.surface();
+        let land_ice = |cell| {
+            cell != TOOL_SURFACE_NONE
+                && surface.ice(cell)
+                && !surface.ocean(cell)
+                && !surface.wet_lake(cell)
+        };
         let mut checked = 0u32;
-        for cell in 0..terrain.ice.len() as u32 {
-            if terrain.ice[cell as usize] != 2 {
+        for cell in 0..surface.cell_count() as u32 {
+            if !land_ice(cell) || !surface.neighbors(cell).into_iter().all(land_ice) {
                 continue;
             }
+            assert_eq!(terrain.ice[cell as usize], 2, "interior cell {cell}");
             let q = terrain.slope_q[cell as usize];
             let slope = (f64::from(q[0]) * f64::from(q[0])
                 + f64::from(q[1]) * f64::from(q[1])
@@ -2309,7 +2332,7 @@ mod tests {
                 continue;
             }
             assert!(
-                smoothed.abs() <= 0.20 * raw.abs() + 1e-9,
+                (0.10..=0.20).contains(&(smoothed / raw)),
                 "cell {cell} smoothed {smoothed} raw {raw}"
             );
             checked += 1;
@@ -2317,7 +2340,7 @@ mod tests {
                 break;
             }
         }
-        assert!(checked >= 1, "fixture has no low-slope interior ice cell");
+        assert_eq!(checked, 8, "too few low-slope interior ice cells");
     }
 
     #[test]

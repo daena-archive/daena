@@ -442,14 +442,28 @@ mod tests {
             let tokens = builtin_theme_tokens(mode);
             let ratio = |fg: &str, bg: &str| contrast_ratio(&tokens[fg], &tokens[bg]).unwrap();
             // accent-text carries overlines, text links and the focus ring on paper.
-            assert!(ratio("accent-text", "surface") >= 4.5, "{mode:?} accent-text/surface");
-            assert!(ratio("accent-text", "canvas") >= 4.5, "{mode:?} accent-text/canvas");
-            assert!(ratio("ink-soft", "canvas") >= 4.5, "{mode:?} ink-soft/canvas");
-            assert!(ratio("ink-faint", "surface") >= 3.0, "{mode:?} ink-faint/surface");
+            assert!(
+                ratio("accent-text", "surface") >= 4.5,
+                "{mode:?} accent-text/surface"
+            );
+            assert!(
+                ratio("accent-text", "canvas") >= 4.5,
+                "{mode:?} accent-text/canvas"
+            );
+            assert!(
+                ratio("ink-soft", "canvas") >= 4.5,
+                "{mode:?} ink-soft/canvas"
+            );
+            assert!(
+                ratio("ink-faint", "surface") >= 3.0,
+                "{mode:?} ink-faint/surface"
+            );
             // The ink ramp stays ordered: ink > ink-muted > ink-soft > ink-faint.
-            let ramp = ["ink", "ink-muted", "ink-soft", "ink-faint"]
-                .map(|id| ratio(id, "surface"));
-            assert!(ramp.windows(2).all(|pair| pair[0] > pair[1]), "{mode:?} {ramp:?}");
+            let ramp = ["ink", "ink-muted", "ink-soft", "ink-faint"].map(|id| ratio(id, "surface"));
+            assert!(
+                ramp.windows(2).all(|pair| pair[0] > pair[1]),
+                "{mode:?} {ramp:?}"
+            );
         }
     }
 

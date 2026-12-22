@@ -288,7 +288,11 @@ pub fn review_manifest(
     PackageReview {
         name: manifest.name.clone(),
         has_code: manifest.entrypoints.ui.is_some() || manifest.entrypoints.wasm.is_some(),
-        themes: manifest.themes.iter().map(|theme| theme.name.clone()).collect(),
+        themes: manifest
+            .themes
+            .iter()
+            .map(|theme| theme.name.clone())
+            .collect(),
         content,
         plugin_id: manifest.id.clone(),
         version: manifest.version.clone(),

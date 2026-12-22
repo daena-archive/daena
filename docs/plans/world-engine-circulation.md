@@ -17,7 +17,7 @@ It does not require a new solver, finer grids or additional time selections.
 
 | Phase | Decision | What remains |
 | --- | --- | --- |
-| [A. Ocean convergence](#phase-a-ocean-convergence) | Keep the converged seasonal basin solution | Check convergence on the outstanding fixtures, compatibility and resource use |
+| [A. Ocean convergence](#phase-a-ocean-convergence) | Keep the converged seasonal basin solution | Retain the slow-basin checks and verify compatibility and resource use |
 | [B. Atmospheric circulation](#phase-b-atmospheric-circulation) | Keep the pressure and drag balance that drives A | Verify regional rainfall, biomes and storm tracks. Keep the evolving atmosphere experimental |
 | [C. Upper-ocean dynamics](#phase-c-upper-ocean-dynamics) | Preserve the momentum and heat transport experiments in tests | Defer further work until a cheaper model can demonstrate a regional transport benefit within budget |
 | [D1. Replace arrows](#d1-replace-arrows) | Keep streamlines over the A and B fields | Finish visual, export and desktop checks |
@@ -92,7 +92,11 @@ ocean momentum.
   updates at 32, 128, 512, 1,024, 2,048 and 4,096 passes against 8,192.
   Also compare Shattered at 128 and Water World and Archipelago at 512
   against 16,384 passes with seed 831429 and the product's orbital
-  eccentricity. A narrow channel on Shattered can still reverse after the
+  eccentricity. On Water World, compare all twelve sectors against 65,536
+  ordinary sweeps for seed 7 at 64 and seed 831429 at 32. The latter uses
+  the Atlas solstice fixture with 85° tilt, a 12-hour day, half a solar
+  mass, a circular orbit and fresh water.
+  A narrow channel on Shattered can still reverse after the
   basin average appears stable. Broad seas stress the acceleration step.
   Check closed pools, a shallow bottleneck, coast barriers, cube seams,
   a rectangular gyre and grounded ice separately.
@@ -115,11 +119,17 @@ ocean momentum.
   by 5% of the boost above ordinary relaxation when the residual triples
   in the first two accelerated blocks. Restart
   from rest if still unsettled at 640 sweeps, or 2,560 with reduced
-  acceleration. Use only ordinary relaxation for the rest of the solve.
-  Reapplying acceleration can lock a narrow channel into the wrong flow
-  direction even after the changes look small.
+  acceleration. Start the retry with ordinary relaxation. After 768 retry
+  sweeps, tighten the relative change limit to 0.00001 and the residual
+  limit to 0.00005 because small block changes can hide substantial
+  remaining drift. Every four blocks, if successive changes are nearly
+  parallel and decay geometrically, extrapolate the remaining change
+  together for all corners in a basin. Stop at the first face to reach
+  its transport limit. Advancing corners independently can lock a narrow
+  channel in the wrong direction. Require an ordinary block to pass all
+  convergence checks after any such advance.
   Poll cancellation each block. Stop with an explicit numeric error after
-  8,192 total sweeps, including the first attempt.
+  24,576 total sweeps, including the first attempt.
 - [x] **A4. Validate the coupled result.** The same water transport drives
   velocity, relative wind evaporation, floating ice drift and the input to
   conservative heat limiting. Test western intensification, reversed and
@@ -141,7 +151,7 @@ error in every active basin against the refined cold start and after
 near-zero reference norms. Refine the reference again if the final
 doubling changes transport by 0.5% or more. Check the signed transport at
 the strongest reference face to within 1% and inspect local changes in
-shallow or narrow openings. The largest basin error across the 84
+shallow or narrow openings. The largest basin error across the 108
 reference sectors with Phase B forcing was 0.6813%. The largest local speed
 difference in the channel checks was below 0.028 m/s. These comparisons calibrate
 the stopping rule on the reference worlds. Keep checking peak boundary
@@ -535,15 +545,17 @@ Keep the following checks open alongside the [performance gates](#performance-ga
 and [D1 desktop checks](#d1-replace-arrows). Apply the experimental checks
 in B, C, D2 and D3 only if the corresponding research resumes.
 
-- [ ] **Existing Atlas failures.** The pre-streamline renderer reproduces
-  two failures during world generation. Check convergence of the seasonal
-  A solver on Water World seed 7 at 64 and the 32-resolution solstice
-  fixtures, including the custom rotation and tilt. Water World seed 7
-  completes at 512 and 1024. Keep these separate from the deferred C
-  experiment. Also investigate the stream ascent, vegetation contrast,
-  interior ice and raster reference checks on the current terrain.
-  Compare the actual fields and images before changing any reference.
-  Verify all six cases with the Atlas release library tests.
+- [x] **Atlas generation.** Keep the [slow ocean cases](#phase-a-ocean-convergence)
+  in the refinement study. The Atlas release tests exercise both solstice
+  views and preparation and rendering of unusual worlds. Generation must
+  succeed before the tests can check the views.
+- [ ] **Atlas terrain checks.** Separate stream ascent from changes in
+  runoff and detail placement. Check vegetation contrast across multiple
+  samples and use a world with fully surrounded land ice for smoothing.
+  The raster fixture seeds detail from the source identity, which includes
+  the derived climate hashes. Compare images with a fixed identity before
+  changing any reference. Verify all four checks with the Atlas release
+  library tests alongside the two generation cases.
 - [ ] **Process checks.** Start with fixed terrain at 256 on Earthlike
   seeds 5 and 7, Shattered 7 and Frozen 7. Add ocean-only, dry, island,
   enclosed and connected controls. Compare local bearing changes, curvature,

@@ -52,19 +52,30 @@ fn ocean_transport_refinement() {
         // Broad seas can amplify an aggressive relaxation step.
         (Preset::WaterWorld, 831_429, 512),
         (Preset::Archipelago, 831_429, 512),
+        // The Atlas odd-world and high-tilt solstice fixtures. Both
+        // have slow transport modes even on the native climate grid.
+        (Preset::WaterWorld, 7, 64),
+        (Preset::WaterWorld, 831_429, 32),
     ] {
         let mut settings = WorldSettings {
             seed,
             resolution,
             ..preset.settings()
         };
-        if seed == 831_429 {
+        let slow_ocean = preset == Preset::WaterWorld && resolution <= 64;
+        if slow_ocean && resolution == 32 {
+            settings.planet.star_mass = 0.5;
+            settings.planet.rotation_hours = 12.;
+            settings.planet.axial_tilt_deg = 85.;
+            settings.planet.eccentricity = 0.;
+            settings.planet.ocean_salinity_mg_kg = 0;
+        } else if seed == 831_429 || slow_ocean {
             // Match the physical product's Earth-like orbit.
             settings.planet.eccentricity = 0.01671;
         }
         let planet = &settings.planet;
         let world = generate(&settings, &mut NoProgress).unwrap();
-        let grid = CubeSphere::new(64, settings.radius_m).unwrap();
+        let grid = CubeSphere::new(resolution.min(64), settings.radius_m).unwrap();
         let n = grid.cell_count();
         let geo = climate::build_geo(&grid);
         let land = climate::aggregate(&world.grid, &world.elevation_m, &world.ocean, &grid, planet)
@@ -78,27 +89,40 @@ fn ocean_transport_refinement() {
         let edges: Vec<_> = (0..n).map(|i| HeatEdges::new(&grid, &geo, i)).collect();
         let coast = Coast::new(&grid, Some(&relief), &land, &edges, planet);
         let b = Basin::new(&coast, &grid, &geo, &land, &edges, planet.rotation_hours);
-        wind.par_iter().enumerate().for_each(|(m, w)| {
-            let pack = |sector: usize| {
-                land.iter()
-                    .enumerate()
-                    .map(|(i, l)| l.ice_cover(pred.ice[sector * n + i]))
-                    .collect::<Vec<_>>()
-            };
-            let (rhs, inverse) = b.forcing(&coast, &geo, w, &pack(m));
-            let candidate = b.solve(&rhs, &inverse, &|| false).unwrap();
-            // Compare a previous-month start without making the product
-            // depend on evaluation order or assuming the same ice mask.
+        let forcing = |m: usize| {
+            let pack: Vec<_> = land
+                .iter()
+                .enumerate()
+                .map(|(i, l)| l.ice_cover(pred.ice[m * n + i]))
+                .collect();
+            b.forcing(&coast, &geo, &wind[m], &pack)
+        };
+        // Solve each sector once from rest. Reuse it as the next sector's
+        // warm-start control, with that sector's own forcing and ice mask.
+        let solutions: Vec<_> = (0..wind.len())
+            .into_par_iter()
+            .map(|m| {
+                let (rhs, inverse) = forcing(m);
+                b.solve(&rhs, &inverse, &|| false).unwrap()
+            })
+            .collect();
+        solutions.par_iter().enumerate().for_each(|(m, candidate)| {
+            let (rhs, inverse) = forcing(m);
             let previous = (m + wind.len() - 1) % wind.len();
-            let (forcing, mask) = b.forcing(&coast, &geo, &wind[previous], &pack(previous));
-            let mut warm = b.solve(&forcing, &mask, &|| false).unwrap();
+            let mut warm = solutions[previous].clone();
             let mut cold = vec![0.; rhs.len()];
             let mut refined = candidate.clone();
             let mut stages = Vec::new();
-            let reference_sweeps = if seed == 831_429 { 16384 } else { 8192 };
+            let reference_sweeps = if slow_ocean {
+                65_536
+            } else if seed == 831_429 {
+                16_384
+            } else {
+                8192
+            };
             for pass in 0..reference_sweeps {
                 b.sweep(&rhs, &inverse, &mut cold, 1., pass % 2 != 0);
-                if [32, 128, 512, 1024, 2048, 4096, 8192].contains(&(pass + 1))
+                if [32, 128, 512, 1024, 2048, 4096, 8192, 16_384, 32_768].contains(&(pass + 1))
                     && pass + 1 < reference_sweeps
                 {
                     stages.push(cold.clone());
@@ -112,8 +136,8 @@ fn ocean_transport_refinement() {
                 .iter()
                 .map(|x| transport_error(&b, x, &cold))
                 .collect();
-            let change = transport_error(&b, &candidate, &refined);
-            let error = transport_error(&b, &candidate, &cold);
+            let change = transport_error(&b, candidate, &refined);
+            let error = transport_error(&b, candidate, &cold);
             // Inspect signed errors at the same locations. Two displaced
             // jets could otherwise have identical peak magnitudes.
             let mut peak = (0.0_f64, 0.0);
@@ -121,14 +145,14 @@ fn ocean_transport_refinement() {
             for f in &b.faces {
                 let q = |psi: &[f64]| psi[f.start as usize] - psi[f.end as usize];
                 let reference = q(&cold);
-                let difference = (q(&candidate) - reference).abs();
+                let difference = (q(candidate) - reference).abs();
                 if reference.abs() > peak.0 {
                     peak = (reference.abs(), difference);
                 }
                 if f.depth < climate::ocean::LAYER_M || f.width < 0.5 * coast.cell_size_m {
                     channel_ms = channel_ms.max(difference / (f.depth * f.width));
                 }
-                assert!(q(&candidate).abs() <= f64::from(f.limit) * (1.0 + 1e-10));
+                assert!(q(candidate).abs() <= f64::from(f.limit) * (1.0 + 1e-10));
             }
             let peak_error = peak.1 / peak.0.max(1e-6);
             println!(
@@ -149,11 +173,41 @@ fn ocean_transport_refinement() {
     }
 }
 
-// Each isolated 2×2 pool has one free interior corner and a single
-// shoreline value. With the shore at zero, Q is exactly forcing / total
-// weight, clipped by the narrowest face. The second pool is almost still.
 #[test]
-fn two_pools_match_the_constrained_scalar_solution() {
+fn slow_retry_rejects_small_but_persistent_transport_drift() {
+    let drift = Change {
+        flow: 1.,
+        delta: 0.0004_f64.powi(2),
+        ..Change::default()
+    };
+    assert!(drift.residual_stable(true));
+    assert!(drift.transport_stable(false));
+    assert!(!drift.transport_stable(true));
+    assert!(Change::default().transport_stable(true));
+}
+
+#[test]
+fn tail_requires_aligned_decaying_updates() {
+    let factor = |old, norm, dot| {
+        Change {
+            old,
+            norm,
+            dot,
+            ..Change::default()
+        }
+        .tail_factor()
+    };
+    assert_eq!(factor(16., 9., 12.), 3.);
+    assert_eq!(factor(16., 9., -12.), 0.);
+    assert_eq!(factor(16., 9., 11.99), 0.);
+    assert_eq!(factor(9., 16., 12.), 0.);
+    assert_eq!(factor(1., 0.9999_f64.powi(2), 0.9999), 0.);
+    assert_eq!(factor(0., 0., 0.), 0.);
+}
+
+// Each isolated 2×2 pool has one free interior corner and a single
+// shoreline value. The first pool has one shallow cell.
+fn two_pools() -> (CubeSphere, Basin) {
     let grid = CubeSphere::new(16, 6_371_000.).unwrap();
     let n = grid.cell_count();
     let geo = climate::build_geo(&grid);
@@ -175,6 +229,48 @@ fn two_pools_match_the_constrained_scalar_solution() {
     let b = Basin::new(&coast, &grid, &geo, &land, &edges, planet.rotation_hours);
     assert_eq!(b.groups, 2);
     assert_eq!(b.rows.len(), 4);
+    (grid, b)
+}
+
+fn face_limit(b: &Basin, centre: usize) -> f64 {
+    b.faces
+        .iter()
+        .filter(|f| f.start as usize == centre || f.end as usize == centre)
+        .map(|f| f64::from(f.limit))
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn tail_respects_independent_basin_limits_in_both_directions() {
+    let (grid, b) = two_pools();
+    for sign in [-1., 1.] {
+        let mut psi = [0.; 4];
+        let mut dx = [0.; 4];
+        let mut expected = [0.; 4];
+        let mut stats = [Change::default(); 2];
+        for (x, fraction) in [(2, 0.5), (10, 0.125)] {
+            let centre = b.corners[grid.id(0, x, 6) as usize][1] as usize;
+            let cap = face_limit(&b, centre);
+            psi[centre] = sign * cap * 0.25;
+            dx[centre] = sign * cap * fraction;
+            expected[centre] = sign * cap * (0.25 + 3. * fraction).min(1.);
+            stats[b.vertex_basin[centre] as usize] = Change {
+                old: 16.,
+                norm: 9.,
+                dot: 12.,
+                ..Change::default()
+            };
+        }
+        b.advance_tail(&mut psi, &dx, &mut stats);
+        assert_eq!(psi, expected);
+    }
+}
+
+// With the shore at zero, Q is exactly forcing / total weight, clipped
+// by the narrowest face. The second pool is almost still.
+#[test]
+fn two_pools_match_the_constrained_scalar_solution() {
+    let (grid, b) = two_pools();
     let mut rhs = vec![0.; 4];
     let mut inverse = b.inverse.clone();
     let mut exact = vec![0.; 4];
@@ -185,12 +281,7 @@ fn two_pools_match_the_constrained_scalar_solution() {
         assert_ne!(shore, centre);
         inverse[shore] = 0.;
         rhs[centre] = load;
-        let limit = b
-            .faces
-            .iter()
-            .filter(|f| f.start as usize == centre || f.end as usize == centre)
-            .map(|f| f64::from(f.limit))
-            .fold(f64::INFINITY, f64::min);
+        let limit = face_limit(&b, centre);
         exact[centre] = (load * inverse[centre]).clamp(-limit, limit);
     }
     let result = b.solve(&rhs, &inverse, &|| false).unwrap();

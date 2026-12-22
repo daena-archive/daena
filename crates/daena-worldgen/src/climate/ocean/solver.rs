@@ -3,10 +3,12 @@ use super::{Basin, Face, Neighbor, WorldError};
 use std::ops::Range;
 
 const BLOCK: usize = 16;
-const MAX_SWEEPS: usize = 8192;
-// Leave at least 5,632 ordinary sweeps for a cold retry.
+const MAX_SWEEPS: usize = 24_576;
 const FAST_SWEEPS: usize = 640;
 const DAMPED_SWEEPS: usize = 2560;
+// A persistent slow mode can move very little in 16 sweeps even when
+// substantial transport is still developing across a broad ocean.
+const SLOW_RETRY_SWEEPS: usize = 768;
 
 // Most corners have exactly four neighbours. Store these rows inline so
 // the monthly sweeps need no indirect lookup for their coefficients.
@@ -94,21 +96,28 @@ struct Change {
 }
 
 impl Change {
-    fn settled(&self, accelerated: bool) -> bool {
-        // Relative L2 norms of edge transport change over a block and
-        // the projected fixed-point residual. The absolute floor is
-        // 1e-8 m³/s in a still basin.
-        // Demand twice the accuracy on the accelerated path, where
-        // changes can briefly stall as channel limits become active.
-        let tolerance_sq = if accelerated { 2.5e-9 } else { 1e-8 };
-        self.delta <= self.flow * 1e-6 + 1e-16 && self.residual <= self.flow * tolerance_sq + 1e-16
+    // Both relative L2 tests use an absolute floor of 1e-8 m³/s in
+    // a still basin. On slow retries a small block change can hide
+    // hundreds of blocks of further drift. Require 1e-5 there.
+    fn transport_stable(&self, slow: bool) -> bool {
+        let tolerance_sq = if slow { 1e-10 } else { 1e-6 };
+        self.delta <= self.flow * tolerance_sq + 1e-16
+    }
+
+    fn residual_stable(&self, strict: bool) -> bool {
+        // Demand twice the accuracy when extrapolating. Changes can
+        // briefly stall as channel limits become active.
+        let tolerance_sq = if strict { 2.5e-9 } else { 1e-8 };
+        self.residual <= self.flow * tolerance_sq + 1e-16
     }
 
     fn extrapolation(&self) -> f64 {
         // Vector Aitken step. For successive changes a,b, minimize
         // |b + factor * (b-a)|. On a nearly geometric tail this removes
         // the slow mode. Refuse turns and bound overshoot on open oceans.
-        if self.dot <= 0.90 * (self.norm * self.old).sqrt() || self.settled(true) {
+        if self.dot <= 0.90 * (self.norm * self.old).sqrt()
+            || (self.transport_stable(false) && self.residual_stable(true))
+        {
             return 0.;
         }
         let curvature = self.norm + self.old - 2. * self.dot;
@@ -117,9 +126,46 @@ impl Change {
         }
         ((self.dot - self.norm) / curvature).clamp(0., 12.)
     }
+
+    fn tail_factor(&self) -> f64 {
+        // Only sum the geometric tail if successive ordinary updates
+        // are almost parallel and decay measurably. For b ≈ r a the
+        // remaining displacement is b r/(1-r), r = (a·b)/(a·a).
+        // Reject growth, turns and nearly constant drift.
+        if self.dot > 0.999_999_999 * (self.old * self.norm).sqrt() && self.dot < 0.999 * self.old {
+            self.dot / (self.old - self.dot)
+        } else {
+            0.
+        }
+    }
 }
 
 impl Basin {
+    // Advance all corners in a basin together, stopping at the first
+    // face to reach its limit. Clipping individual corners on this long
+    // step can lock a strait onto the wrong branch of the solution.
+    fn advance_tail(&self, psi: &mut [f64], dx: &[f64], stats: &mut [Change]) {
+        for s in &mut *stats {
+            s.factor = s.tail_factor();
+        }
+        if stats.iter().all(|s| s.factor == 0.) {
+            return;
+        }
+        for f in &self.faces {
+            let (i, j) = (f.start as usize, f.end as usize);
+            let d = dx[i] - dx[j];
+            if d != 0. {
+                let s = &mut stats[self.vertex_basin[i] as usize];
+                let room = f64::from(f.limit) - (psi[i] - psi[j]) * d.signum();
+                s.factor = s.factor.min((room / d.abs()).max(0.));
+            }
+        }
+        // Grounded corners have zero change throughout the cold retry.
+        for (i, &g) in self.vertex_basin.iter().enumerate() {
+            psi[i] += stats[g as usize].factor * dx[i];
+        }
+    }
+
     #[inline(always)]
     fn target(&self, i: usize, rhs: f64, inv: f64, psi: &[f64], omega: f64) -> f64 {
         if inv == 0. {
@@ -127,7 +173,11 @@ impl Basin {
         }
         self.project(i, psi, rhs, |sum| {
             let z = sum * inv;
-            z + (omega - 1.) * (z - psi[i])
+            if omega == 1. {
+                z
+            } else {
+                z + (omega - 1.) * (z - psi[i])
+            }
         })
     }
 
@@ -255,15 +305,21 @@ impl Basin {
             if block + 1 < warmup {
                 continue;
             }
+            let slow = block >= restart_at + SLOW_RETRY_SWEEPS / BLOCK;
+            let boost =
+                block >= warmup + 4 && (block - warmup).is_multiple_of(2) && block < restart_at;
+            let tail = slow && block.is_multiple_of(4);
             stats.fill(Change::default());
+            // Retain the last displacement every block. Only a block
+            // that can extrapolate needs the two-vector comparison.
             for (i, &g) in self.vertex_basin.iter().enumerate() {
-                let r = self.target(i, rhs[i], inverse[i], &psi, 1.) - psi[i];
-                let s = &mut stats[g as usize];
-                s.residual += r * r;
                 let d = psi[i] - last[i];
-                s.dot += d * dx[i];
-                s.norm += d * d;
-                s.old += dx[i] * dx[i];
+                if boost || tail {
+                    let s = &mut stats[g as usize];
+                    s.dot += d * dx[i];
+                    s.norm += d * d;
+                    s.old += dx[i] * dx[i];
+                }
                 dx[i] = d;
             }
             for face in &self.faces {
@@ -273,6 +329,15 @@ impl Basin {
                 let s = &mut stats[self.vertex_basin[i] as usize];
                 s.flow += q * q;
                 s.delta += delta * delta;
+            }
+            // A retry cannot finish while transport is still changing.
+            // The first attempt also uses residuals to control acceleration.
+            let stable = stats.iter().all(|s| s.transport_stable(slow));
+            if stable || boost || block == warmup || block == warmup + 2 {
+                for (i, &g) in self.vertex_basin.iter().enumerate() {
+                    let r = self.target(i, rhs[i], inverse[i], &psi, 1.) - psi[i];
+                    stats[g as usize].residual += r * r;
+                }
             }
             // In broad oceans a full boost can amplify the residual.
             // Compare L2 norms before any extrapolation. If it triples,
@@ -289,7 +354,10 @@ impl Basin {
             }
             // A reversing strait can contribute very little to a basin
             // norm. Check each face against its own wet cross-section.
-            if stats.iter().all(|s| s.settled(block <= restart_at))
+            if stable
+                && stats
+                    .iter()
+                    .all(|s| s.residual_stable(block <= restart_at || slow))
                 && self.faces.iter().all(|f| {
                     let (i, j) = (f.start as usize, f.end as usize);
                     let limit = f64::from(f.limit);
@@ -301,7 +369,7 @@ impl Basin {
             }
             // Compare two ordinary blocks between extrapolations. Only
             // extrapolate an unsettled basin from its own history.
-            if block >= warmup + 4 && (block - warmup).is_multiple_of(2) && block < restart_at {
+            if boost {
                 for s in &mut stats {
                     s.factor = s.extrapolation();
                 }
@@ -312,6 +380,10 @@ impl Basin {
                         psi[i] = self.project(i, &psi, 0., |_| trial);
                     }
                 }
+            } else if tail {
+                // Leave four ordinary blocks between attempts. Only an
+                // ordinary block can pass the convergence checks above.
+                self.advance_tail(&mut psi, &dx, &mut stats);
             }
             last.copy_from_slice(&psi);
         }

@@ -9,8 +9,9 @@ to reach a visual target.
 This is an implementation plan. The [current Maps contract](../maps/MAPS.md#layers-and-inspection)
 still describes arrows. Replace the standalone wind and current arrows
 with streamlines. Keep the same layers, visibility defaults, saved choices,
-season controls and point measurements. Phases A and B describe the
-implemented seasonal balances and outstanding checks. C and D are proposals.
+season controls and point measurements. Keep the seasonal ocean and
+atmosphere from A and B. Preserve C as test-only research and defer
+all remaining work on it. The next priority is D1 on the existing fields.
 
 ## Delivery order
 
@@ -18,11 +19,11 @@ implemented seasonal balances and outstanding checks. C and D are proposals.
 | --- | --- | --- |
 | [A. Ocean convergence](#phase-a-ocean-convergence) | A trustworthy, affordable basin solution under fixed forcing | Reproduce the existing result and measure the full product baseline first |
 | [B. Atmospheric circulation](#phase-b-atmospheric-circulation) | Pressure-driven regional winds with realistic seasonal means | Test on fixed terrain independently, then drive the verified A solver |
-| [C. Upper-ocean dynamics](#phase-c-upper-ocean-dynamics) | Currents with memory, separation and physically generated eddies where resolved | Compare against A with identical forcing, then couple to B |
-| [D. Resolution, time and streamlines](#phase-d-resolution-time-and-streamlines) | Continuous direction and speed overlays, then the least expensive adequate physical resolution | D1 can ship on today's fields. Run D2 experiments during A–C. Decide D3 after B and C |
+| [C. Upper-ocean dynamics](#phase-c-upper-ocean-dynamics) | Retain the isolated momentum and heat transport experiments | Deferred. Revisit only if a cheaper model can resolve a regional transport benefit within the cumulative budgets |
+| [D. Resolution, time and streamlines](#phase-d-resolution-time-and-streamlines) | Continuous direction and speed overlays from A and B | Evaluate D2 after inspecting D1. Preserve existing time selections and defer transient samples |
 
-Start A and D1 on the same reference worlds. Use D1 to compare every
-solver at fixed scale. Keep the [freeze and thaw investigation](world-engine-realism.md#improving-freeze-and-thaw-integration)
+Compare arrows and streamlines on the same reference worlds at fixed
+scale before changing resolution. Keep the [freeze and thaw investigation](world-engine-realism.md#improving-freeze-and-thaw-integration)
 open. Hold ice fixed when isolating circulation, then repeat the coupled
 checks before attributing regional ice changes to currents. Preserve
 [Atlas compatibility and desktop priorities](atlas-redesign.md#atlas-and-studio-priorities).
@@ -266,12 +267,20 @@ before releasing the changed downstream products.
 
 ## Phase C. Upper-ocean dynamics
 
+**Deferred research.** Keep C1, the C2 fixtures and the identical-forcing
+part of C4 available in tests. Defer the remaining C2 checks, C3, further
+C4 coupling and C5. The regional return flow does not establish eddy
+shedding, heat transport remains sensitive to resolution and the evolving
+layer exceeds the regression allowance. Generation, reconstruction and
+display continue to use A and B. D1 has no dependency on C.
+
+The following questions and acceptance checks apply if research resumes.
 Use A as the large-scale reference. The new question is whether a current
 can carry momentum away from a coast, become unstable and shed a rotating
 body of water. An eddy should draw energy from resolved flow or density
 contrasts and decay through identifiable losses.
 
-- [ ] **C1. Isolate momentum.** Start with an active upper layer over a
+- [x] **C1. Isolate momentum.** Start with an active upper layer over a
   resting interior. Evolve layer thickness and horizontal momentum across
   connected wet faces. Include free-surface or interface pressure, Coriolis
   acceleration, wind stress, nonlinear momentum transport, drag and mixing.
@@ -310,6 +319,49 @@ Require repeatable separation and recirculation in adequately resolved
 forced cases, and decay without sustained forcing. If eddies remain below
 the affordable resolution, keep the verified large-scale circulation and
 record the unresolved scales. Do not draw invented small currents.
+
+### What the first layer resolves
+
+Keep A driven by B for generated and reconstructed maps. The experimental
+layer starts at rest, with a moving depth limited initially by the bed and
+50 m. A trial density contrast of 0.2% sets the interface restoring force.
+Heat travels with the water as a passive tracer. The prescribed ice cover
+shields the water from stress and locks fully frozen columns. There is no
+phase change or return of heat to the air in this experiment.
+
+The first C4 replay uses the same twelve predictor winds and ice masks as
+A. On Shattered seed 7 at 64 cells per face edge, volume and tracer drift
+stay below one part in ten billion. One orbit from rest carries about 15%
+of A's root mean square face transport. This measures initial adjustment.
+One orbit costs about seven times the twelve serial A solves.
+Repeating it at both published wind updates
+would exceed the [regression allowance](#performance-gates) before adding
+any erosion passes. Keep this solver limited to focused experiments.
+
+The C2 jet loses energy after wind stops. Starting from
+rest, neither the 32 nor the 64 grid shows a return current in the first
+month. After 360 days of forcing, the 64 grid shows a weak reversal that
+disappears when the basin crosses a cube seam. At 128 cells per face edge
+in the regional test, the reversal follows the cape within one cell when
+the cape moves, the basin rotates or the timestep shrinks. It disappears
+when the cape is removed or the wind shear is weakened. This supports a
+local return flow. A ten-day mean cannot establish eddy shedding or locate
+the point where the current first leaves the coast.
+
+Use the upstream temperature slope only in connected, unfrozen water
+where both differences agree in sign. This reduces numerical smearing of
+a gradual front while keeping heat conserved and temperatures within the
+original range. A sharp front remains sensitive to grid spacing. Compare
+equal-duration tracer releases after 180 and 360 days of forcing. Separate
+mean transport, correlated fluctuations and the numerical correction.
+Even with the smaller correction, cross-jet heat transport varies strongly
+with spacing and adjustment time. Keep the donor-cell comparison.
+
+Before coupling, verify detachment and track rotating water over longer
+windows. Require regional heat fluxes to settle under spatial and temporal
+refinement. Test a cheaper treatment of the coastal jet within the
+[performance gates](#performance-gates). Defer C3 and the remaining C4–C5
+comparisons until the single layer meets these checks.
 
 ## Phase D. Resolution, time and streamlines
 
@@ -418,7 +470,7 @@ deep-ocean circulation remain [outside the physical-world roadmap](PHYSICAL_WORL
   subthreshold flow. Use these diagnostics to find artifacts, never as a
   quota for turns. Compare Earth observations at matching scales and averaging
   intervals only for Earthlike settings.
-- [ ] **Refinement checks for B and C.** At fixed geometry compare one,
+- [ ] **Refinement checks for B and any future C research.** At fixed geometry compare one,
   two and four substeps per stable base interval, then refine space with
   time error controlled. Track area-weighted seasonal means, extremes and
   integrated fluxes across the same physical sections. Require shrinking
@@ -447,6 +499,8 @@ deep-ocean circulation remain [outside the physical-world roadmap](PHYSICAL_WORL
 rtk cargo test -p daena-worldgen --locked --offline wind_curl_drives_a_reversible_gyre
 rtk cargo test -p daena-worldgen --locked --offline --release ocean_transport_refinement -- --ignored --nocapture
 rtk cargo test -p daena-worldgen --locked --offline --release atmospheric_orbit_study -- --ignored --nocapture
+rtk cargo test -p daena-worldgen --locked --offline --release climate::ocean::dynamics
+rtk cargo test -p daena-worldgen --locked --offline --release upper_ocean_ -- --ignored --nocapture --test-threads=1
 rtk cargo test -p daena-physical --locked --offline --release generation_meets_the_time_budget -- --ignored --nocapture --test-threads=1
 rtk cargo test -p daena-atlas --locked --offline --release cartography_profile -- --ignored --nocapture
 rtk deno task check:maps:physical

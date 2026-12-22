@@ -1,8 +1,5 @@
 use super::*;
-use crate::climate::{
-    self, feedback, maritime::Maritime, ocean::Coast, ClimateOptions, HeatEdges, MonthlyWind,
-    Relief,
-};
+use crate::climate::{self, feedback, ocean::Coast, HeatEdges, Relief};
 use crate::{generate, CubeSphere, NoProgress, Preset, WorldSettings};
 use rayon::prelude::*;
 
@@ -72,48 +69,12 @@ fn ocean_transport_refinement() {
         let geo = climate::build_geo(&grid);
         let land = climate::aggregate(&world.grid, &world.elevation_m, &world.ocean, &grid, planet)
             .unwrap();
-        let rot = climate::rotation_of(planet.rotation_hours);
         let relief = Relief {
             fine: &world.grid,
             elevation: &world.elevation_m,
             ocean: &world.ocean,
         };
-        let (maritime, _) = Maritime::annual(
-            &grid,
-            &geo,
-            &land,
-            &rot,
-            planet.atmosphere(grid.radius_m),
-            true,
-        );
-        let mut pred = feedback::Prediction::default();
-        let mut wind = MonthlyWind::default();
-        let spin = climate::spin_up(
-            &mut wind,
-            Some(&mut pred),
-            Some(&relief),
-            &grid,
-            planet,
-            &geo,
-            &land,
-            maritime,
-            &climate::monthly_insolation(&geo, planet),
-            &rot,
-            &ClimateOptions::published(),
-            &|| false,
-        )
-        .unwrap();
-        // Published winds already include the heat response. Recover the
-        // actual predictor winds and ice used to drive the final solve.
-        climate::diagnose_circulation(
-            &spin.circulation,
-            &mut wind,
-            &grid,
-            &geo,
-            &pred.temperature,
-            planet.axial_tilt_deg,
-            &rot,
-        );
+        let (pred, wind) = feedback::ocean_forcing(&grid, &geo, &land, &relief, planet);
         let edges: Vec<_> = (0..n).map(|i| HeatEdges::new(&grid, &geo, i)).collect();
         let coast = Coast::new(&grid, Some(&relief), &land, &edges, planet);
         let b = Basin::new(&coast, &grid, &geo, &land, &edges, planet.rotation_hours);

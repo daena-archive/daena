@@ -6,6 +6,8 @@ use crate::WorldError;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
+#[cfg(test)]
+mod dynamics;
 mod solver;
 
 fn wet(relief: &Relief<'_>, id: u32) -> bool {
@@ -62,25 +64,36 @@ fn footprint(grid: &CubeSphere, r: &Relief<'_>, cell: u32) -> Water {
     }
 }
 
-// Count wet fine-cell pairs across the actual shared side, including
+// Visit wet fine-cell pairs across the actual shared side, including
 // rotated cube seams. A coastal cell with water elsewhere is insufficient.
-fn opening(grid: &CubeSphere, relief: &Relief<'_>, cell: u32, side: usize) -> f64 {
+fn wet_pairs<'a>(
+    grid: &CubeSphere,
+    relief: &'a Relief<'_>,
+    cell: u32,
+    side: usize,
+) -> impl Iterator<Item = (u32, u32)> + 'a {
     let fine = relief.fine;
     let s = fine.n / grid.n;
     let (face, i, j) = grid.decode(cell);
-    let open = (0..s)
-        .filter(|&t| {
-            let (x, y) = match side {
-                0 => (s - 1, t),
-                1 => (t, s - 1),
-                2 => (0, t),
-                _ => (t, 0),
-            };
-            let a = fine.id(face, i * s + x, j * s + y);
-            wet(relief, a) && wet(relief, fine.edge_neighbors(a)[side])
-        })
-        .count();
-    f64::from(open as u32) / f64::from(s)
+    (0..s).filter_map(move |t| {
+        let (x, y) = match side {
+            0 => (s - 1, t),
+            1 => (t, s - 1),
+            2 => (0, t),
+            _ => (t, 0),
+        };
+        let a = fine.id(face, i * s + x, j * s + y);
+        if !wet(relief, a) {
+            return None;
+        }
+        let b = fine.edge_neighbors(a)[side];
+        wet(relief, b).then_some((a, b))
+    })
+}
+
+fn opening(grid: &CubeSphere, relief: &Relief<'_>, cell: u32, side: usize) -> f64 {
+    let count = wet_pairs(grid, relief, cell, side).count();
+    f64::from(count as u32) / f64::from(relief.fine.n / grid.n)
 }
 
 pub(super) struct Edge {
@@ -98,6 +111,13 @@ pub(super) struct Coast {
 }
 
 impl Coast {
+    // Multiply the tangent wind by this factor to get stress divided
+    // by seawater density, before dividing by the moving layer depth.
+    fn stress_scale(&self, wind: [f64; 3], cover: f32) -> f64 {
+        let drag = WIND_STRESS * self.air.pressure_ratio() / self.sea.density_kg_m3;
+        drag * norm(wind) * (1. - f64::from(cover))
+    }
+
     pub(super) fn new(
         grid: &CubeSphere,
         relief: Option<&Relief<'_>>,
@@ -462,11 +482,10 @@ impl Basin {
         wind: &[[f64; 3]],
         ice: &[f32],
     ) -> (Vec<f64>, std::borrow::Cow<'a, [f64]>) {
-        let drag = WIND_STRESS * coast.air.pressure_ratio() / coast.sea.density_kg_m3;
         let stress: Vec<_> = wind
             .iter()
             .zip(ice)
-            .map(|(&w, &cover)| drag * norm(w) * (1.0 - f64::from(cover)))
+            .map(|(&w, &cover)| coast.stress_scale(w, cover))
             .collect();
         let mut rhs = vec![0.0; self.inverse.len()];
         for (e, f) in coast.links.iter().zip(&self.faces) {

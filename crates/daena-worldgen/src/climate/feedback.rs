@@ -7,6 +7,53 @@ pub(super) struct Prediction {
     pub ice: Vec<f32>,
 }
 
+/// Replay the last predictor. The published winds already include the
+/// heat response, so using them here would change the forcing.
+pub(super) fn ocean_forcing(
+    grid: &CubeSphere,
+    geo: &[Geo],
+    land: &[CoarseLand],
+    relief: &Relief<'_>,
+    planet: &PlanetSettings,
+) -> (Prediction, MonthlyWind) {
+    let rot = rotation_of(planet.rotation_hours);
+    let (maritime, _) = Maritime::annual(
+        grid,
+        geo,
+        land,
+        &rot,
+        planet.atmosphere(grid.radius_m),
+        true,
+    );
+    let mut pred = Prediction::default();
+    let mut wind = MonthlyWind::default();
+    let spin = spin_up(
+        &mut wind,
+        Some(&mut pred),
+        Some(relief),
+        grid,
+        planet,
+        geo,
+        land,
+        maritime,
+        &monthly_insolation(geo, planet),
+        &rot,
+        &ClimateOptions::published(),
+        &|| false,
+    )
+    .unwrap();
+    diagnose_circulation(
+        &spin.circulation,
+        &mut wind,
+        grid,
+        geo,
+        &pred.temperature,
+        planet.axial_tilt_deg,
+        &rot,
+    );
+    (pred, wind)
+}
+
 #[derive(Default, Clone, Copy)]
 struct Mean(f64, f64);
 

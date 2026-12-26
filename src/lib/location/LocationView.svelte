@@ -109,6 +109,7 @@ import { reversedDateRange } from "$lib/date";
 import TreeSurface from "$lib/houses/TreeSurface.svelte";
 import EntityAvatar from "$lib/EntityAvatar.svelte";
 import EntityArchiveAction from "$lib/entity-lifecycle/EntityArchiveAction.svelte";
+import DetailsToggle from "$lib/entity-lifecycle/DetailsToggle.svelte";
 import EntityEmptyState from "$lib/entity-lifecycle/EntityEmptyState.svelte";
 import EntityRowActions from "$lib/entity-lifecycle/EntityRowActions.svelte";
 import MutationStatus from "$lib/entity-lifecycle/MutationStatus.svelte";
@@ -122,7 +123,6 @@ import {
   Pencil,
   Map as MapIcon,
   PanelLeft,
-  PanelRight,
   LayoutGrid,
   Plus,
   X,
@@ -235,6 +235,7 @@ interface Props {
   webviews: {
     beginPooledWritingMount: (self: WebviewInstanceRef, mountKey: string) => WebviewMountPlan;
     prepareUnpooledMount: (self: WebviewInstanceRef) => WebviewMountPlan;
+    focusWritingDetails: () => void;
     writingMounted: (outcome: "reused" | "created", self: WebviewInstanceRef) => void;
     languageMountState: (instanceId: string) => { pane: LanguagePane };
     beginPooledLanguageMount: (self: WebviewInstanceRef, mountKey: string) => WebviewMountPlan;
@@ -663,7 +664,9 @@ function emptyEditorKicker() {
 }
 
 let layoutButton = $state<HTMLButtonElement>();
-let panelButton: HTMLButtonElement | undefined;
+let listButton = $state<HTMLButtonElement>();
+let detailsButton = $state<HTMLButtonElement | null>(null);
+let openedFromLayout = false;
 
 function dismissLayoutOutside(menu: HTMLElement) {
   function outside(event: Event) {
@@ -689,21 +692,45 @@ function chooseLayout(mode: "focus" | "browse" | null) {
   layoutButton?.focus();
 }
 
-async function showPanel(pane: "collection" | "inspector", button: HTMLButtonElement) {
+async function dismissPanel() {
+  const pane = loc.openPanel;
+  const tab = activeTabId;
+  loc.openPanel = null;
+  // A compact panel covers its opener until the document is visible again.
+  await tick();
+  if (!focused || activeTabId !== tab || loc.openPanel) return;
+  if (pane === "collection") listButton?.focus();
+  else if (openedFromLayout || loc.layout.covered) layoutButton?.focus();
+  else if (writingWebviewShown) webviews.focusWritingDetails();
+  else detailsButton?.focus();
+}
+
+async function showPanel(pane: "collection" | "inspector") {
   loc.layoutMenuOpen = false;
+  if (loc.openPanel === pane) return dismissPanel();
+  openedFromLayout = pane === "inspector" && loc.layout.covered;
+  if (pane === "collection") listButton?.focus();
   loc.togglePanel(pane);
-  panelButton = button;
-  button.focus();
   if (loc.openPanel !== pane) return;
   await tick();
+  if (!focused || loc.openPanel !== pane) return;
   if (pane === "collection") loc.collectionPaneElement?.querySelector("input")?.focus();
-  else loc.inspectorPaneElement?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  else loc.inspectorPaneElement?.focus();
 }
 
 function handlePaneKey(event: KeyboardEvent) {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || loc.fieldsDialogOpen) return;
-  // The editor handles its own search, formatting disclosure and full screen on window.
-  if (event.target instanceof Element && event.target.closest(".editor-shell")) return;
+  // Wait for the editor’s window handler to dismiss Find, More or full screen first.
+  if (event.target instanceof Element && event.target.closest(".editor-shell")) {
+    if (loc.openPanel === "inspector") {
+      const tab = activeTabId;
+      requestAnimationFrame(() => {
+        if (!event.defaultPrevented && focused && tab === activeTabId && loc.openPanel === "inspector")
+          void dismissPanel();
+      });
+    }
+    return;
+  }
   if (loc.filterOpen) {
     loc.filterOpen = false;
     loc.collectionPaneElement?.querySelector<HTMLElement>(".filter-toggle")?.focus();
@@ -711,8 +738,7 @@ function handlePaneKey(event: KeyboardEvent) {
     loc.layoutMenuOpen = false;
     layoutButton?.focus();
   } else if (loc.openPanel) {
-    loc.openPanel = null;
-    panelButton?.focus();
+    void dismissPanel();
   } else if (loc.layoutMode && layoutButton?.isConnected) {
     chooseLayout(null);
   } else return;
@@ -1203,24 +1229,15 @@ function observePanel(panel: HTMLElement) {
         <div class="workbench-pane-toggles" role="group" aria-label={$messages.workspace.panes}>
           <button
             type="button"
+            bind:this={listButton}
             aria-label={listLabel}
             aria-pressed={loc.layout.collection}
             disabled={loc.layout.collection && loc.layout.covered && !loc.openPanel}
             title={loc.layout.collection
               ? $ui("Hide {0}", listLabel.toLowerCase())
               : $ui("Show {0}", listLabel.toLowerCase())}
-            onclick={(event) => void showPanel("collection", event.currentTarget)}>
+            onclick={() => void showPanel("collection")}>
             <PanelLeft size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-          {#if workspace.workbenchSupportsInspector()}
-            <button
-              type="button"
-              aria-label={$messages.inspector.title}
-              aria-pressed={loc.layout.inspector}
-              disabled={!loc.selected && !loc.layout.inspector}
-              title={loc.layout.inspector ? $ui("Hide details") : $ui("Show details")}
-              onclick={(event) => void showPanel("inspector", event.currentTarget)}>
-              <PanelRight size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-          {/if}
           <button
             type="button"
             aria-label={$ui("Layout")}
@@ -1233,6 +1250,9 @@ function observePanel(panel: HTMLElement) {
             }}><LayoutGrid size={15} strokeWidth={1.8} aria-hidden="true" /></button>
           {#if loc.layoutMenuOpen}
             <div class="layout-choices" data-shell-popover="workspace-layout" {@attach dismissLayoutOutside}>
+              {#if loc.selected && loc.layout.covered && !loc.layout.inspector && workspace.workbenchSupportsInspector()}
+                <button type="button" onclick={() => void showPanel("inspector")}>{$ui("Show details")}</button>
+              {/if}
               {#if loc.layoutMode || loc.openPanel || !loc.workbenchPaneVisibility.content}
                 <button type="button" onclick={() => chooseLayout(null)}>{$ui("Restore layout")}</button>
               {/if}
@@ -1872,6 +1892,12 @@ function observePanel(panel: HTMLElement) {
                         disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
                         onclick={() => void loc.setDocumentMode("edit")}>{$messages.workspace.edit}</button>
                     </div>
+                    {#if workspace.workbenchSupportsInspector() && !loc.editorFullscreen}
+                      <DetailsToggle
+                        bind:element={detailsButton}
+                        open={loc.layout.inspector}
+                        onToggle={() => void showPanel("inspector")} />
+                    {/if}
                     <EntryActions name={loc.selected.name} onEdit={() => void entityActions.openEntityEditDialog()}>
                       <EntityArchiveAction
                         entityName={loc.selected.name}
@@ -2273,17 +2299,17 @@ function observePanel(panel: HTMLElement) {
                         onChange={(next) => loc.updateInspectorDateField(definition.key, next)}
                         onClear={() => loc.clearDateField(definition.key)}
                         onSelectCalendar={(id) => loc.setDateCalendar(definition.key, id)}
-                        onOpen={() => loc.openDateEditor(definition.key)} />{:else}<div class="property-field">
+                        onOpen={() => loc.openDateEditor(definition.key)} />{:else}<label class="property-field">
                         <span
                           >{inspector.fieldLabel(definition)}{#if definition.required}<b>*</b>{/if}</span
                         >{#if definition.type === "boolean"}<input
                             type="checkbox"
-                            aria-label={inspector.fieldLabel(definition)}
+                            aria-required={Boolean(definition.required)}
                             checked={fieldInputValue(definition, loc.fields[definition.key]) === true}
                             onchange={(event) =>
                               loc.updateField(definition, event)} />{:else if definition.type === "number"}<input
                             type="number"
-                            aria-label={inspector.fieldLabel(definition)}
+                            aria-required={Boolean(definition.required)}
                             value={fieldInputValue(definition, loc.fields[definition.key])}
                             placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
                             onchange={(event) =>
@@ -2291,7 +2317,7 @@ function observePanel(panel: HTMLElement) {
                                 definition,
                                 event,
                               )} />{:else if definition.type === "enum" && definition.options?.length}<select
-                            aria-label={inspector.fieldLabel(definition)}
+                            aria-required={Boolean(definition.required)}
                             multiple={definition.multiple ?? false}
                             value={definition.multiple
                               ? Array.isArray(loc.fields[definition.key])
@@ -2302,7 +2328,7 @@ function observePanel(panel: HTMLElement) {
                             >{#each definition.options ?? [] as option}<option value={option}>{$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + option, option)}</option
                               >{/each}</select
                           >{:else if (definition as any).type === "oneof"}<select
-                            aria-label={inspector.fieldLabel(definition)}
+                            aria-required={Boolean(definition.required)}
                             value={String(loc.fields[definition.key] ?? "")}
                             onchange={(event) => loc.updateField(definition, event)}
                             ><option value="">{$messages.inspector.chooseField(inspector.fieldLabel(definition))}</option
@@ -2313,10 +2339,11 @@ function observePanel(panel: HTMLElement) {
                             {/each}</select
                           >{:else}<input
                             type="text"
+                            aria-required={Boolean(definition.required)}
                             value={fieldInputValue(definition, loc.fields[definition.key])}
                             placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
                             oninput={(event) => loc.updateField(definition, event)} />{/if}
-                      </div>{/if}{/each}
+                      </label>{/if}{/each}
                 </section>
               {/if}
               {#if inspector.hasCalendarEditorSection()}
@@ -2560,6 +2587,7 @@ function observePanel(panel: HTMLElement) {
         {#if loc.layout.inspector}<InspectorPane
             loading={loc.selectedLoading}
             error={loc.selectedLoadError}
+            onDismiss={loc.layout.covered ? dismissPanel : undefined}
             bind:element={loc.inspectorPaneElement}
             children={inspectorBody}
             onRetry={() => void loc.reloadSelectedFromDisk()} />{/if}
@@ -2849,12 +2877,12 @@ function observePanel(panel: HTMLElement) {
   color: var(--ink);
 }
 .workbench-pane-toggles > button:is([aria-expanded="true"], [aria-pressed="true"]) {
-  border-color: var(--accent);
-  background: var(--accent-dark);
-  color: var(--on-accent, white);
+  border-color: var(--action-bg);
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 .workbench-pane-toggles button:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring-strong);
   outline-offset: 2px;
 }
 .layout-choices {
@@ -2940,6 +2968,7 @@ function observePanel(panel: HTMLElement) {
 }
 .editor-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   min-height: 58px;
@@ -2960,7 +2989,7 @@ function observePanel(panel: HTMLElement) {
 }
 .editor-title {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 10rem;
 }
 .editor-title-row {
   display: flex;
@@ -2981,10 +3010,14 @@ function observePanel(panel: HTMLElement) {
 }
 .editor-header-controls {
   display: flex;
-  flex: 0 0 auto;
+  max-width: 100%;
   align-items: flex-end;
   flex-direction: column;
   gap: 7px;
+}
+.document-actions {
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 .document-mode-toggle {
   display: flex;

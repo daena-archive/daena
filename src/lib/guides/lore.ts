@@ -20,7 +20,7 @@ const libraryStep: GuideStep = {
 
 const libraryToInspector: GuideStep = {
   ...libraryStep,
-  primaryLabel: "Show inspector",
+  primaryLabel: "Show details",
   action: "inspector",
 };
 
@@ -32,8 +32,8 @@ const libraryToWiki: GuideStep = {
 
 const inspectorStep: GuideStep = {
   id: "inspector",
-  title: "Inspector",
-  body: "Details stay here. Edit fields opens relationships, assets, and the rest.",
+  title: "Details",
+  body: "Use Details beside Edit to change properties. Edit fields opens relationships, assets, and more.",
   target: '[data-guide="workspace-inspector"]',
   primaryLabel: "Show Wiki",
   action: "wiki",

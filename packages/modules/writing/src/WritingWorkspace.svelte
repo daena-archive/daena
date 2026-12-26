@@ -1,6 +1,7 @@
 <script lang="ts">
 import { pluginText } from "../../plugin-i18n.ts";
 import { onMount } from "svelte";
+import DetailsToggle from "../../../../src/lib/entity-lifecycle/DetailsToggle.svelte";
 import EntryActions from "../../../../src/lib/editor/EntryActions.svelte";
 import { ENTITY_ACTIONS } from "../../../../src/lib/entity-lifecycle/vocabulary.ts";
 import RichTextEditor from "../../../../src/lib/editor/RichTextEditor.svelte";
@@ -90,7 +91,9 @@ let heldText = false;
 let pending = $state(false);
 let awaitingSave = $state(false);
 let savedNote = $state(false);
-let focusRequested = $state(false);
+let detailsOpen = $state(false);
+let detailsButton = $state<HTMLButtonElement | null>(null);
+let focusRequested = $state<"editor" | "details" | null>(null);
 let editorRef = $state<{
   focusEditor: () => void;
   flushPendingChanges: () => void;
@@ -147,15 +150,20 @@ function textWouldBeLost(): boolean {
 // its body selected, and the editor may be waiting for the broker.
 function focusRequestedEditor() {
   if (!focusRequested || loading || !document.hasFocus()) return;
+  if (focusRequested === "details") {
+    focusRequested = null;
+    detailsButton?.focus();
+    return;
+  }
   if (editable && mode === "edit" && !editorRef) return;
-  focusRequested = false;
+  focusRequested = null;
   if (editable && mode === "edit" && document.activeElement === document.body) editorRef?.focusEditor();
 }
 
 $effect(focusRequestedEditor);
 
 function startLoad(message: Extract<WritingHostMessage, { type: "writing.load" }>) {
-  focusRequested = false;
+  focusRequested = null;
   // Changes the editor has not reported yet count as unsent text, so they are collected before deciding.
   const decision = decideWritingLoad({
     current: view ? { entityId: view.entityId, shownRevision: view.shownRevision } : null,
@@ -447,8 +455,11 @@ function handleHostMessage(message: WritingHostMessage) {
       referenceUpdates = new Map(referenceUpdates).set(id, { id, name, deleted });
       return;
     }
+    case "writing.details":
+      if (message.token === referenceToken) detailsOpen = message.open;
+      return;
     case "writing.focus":
-      focusRequested = true;
+      focusRequested = message.target ?? "editor";
       return;
     case "writing.flush":
       // Pending editor changes become a draft first; the reply carries it, or null when nothing is unsent.
@@ -515,6 +526,15 @@ onMount(() => {
     void bridge.publish({ kind: "shortcut", shortcut });
   };
   const handleShortcutKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && !event.isComposing && view && detailsOpen && !fullscreen) {
+      // The editor may consume Escape for a search or menu in its own window handler.
+      const { entityId, token } = view;
+      requestAnimationFrame(() => {
+        if (!event.defaultPrevented && view?.token === token && detailsOpen)
+          void bridge.publish({ kind: "request-details", entityId, token, source: "escape" });
+      });
+      return;
+    }
     const press = {
       key: event.key,
       code: event.code,
@@ -541,7 +561,7 @@ onMount(() => {
     void bridge.publish({ kind: "shortcut", shortcut });
   };
   const cancelFocus = () => {
-    focusRequested = false;
+    focusRequested = null;
   };
   window.addEventListener("focus", focusRequestedEditor);
   window.addEventListener("blur", cancelFocus);
@@ -579,6 +599,18 @@ onMount(() => {
               aria-pressed={mode === "edit"}
               onclick={() => setMode("edit")}>{$pluginText("Edit")}</button>
           </div>
+          {#if !fullscreen}
+            <DetailsToggle
+              bind:element={detailsButton}
+              open={detailsOpen}
+              onToggle={() =>
+                void bridge.publish({
+                  kind: "request-details",
+                  entityId: source.entityId,
+                  token: source.token,
+                  source: "button",
+                })} />
+          {/if}
           <EntryActions name={source.title} onEdit={requestRename}>
             <button type="button" onclick={requestArchive}>{ENTITY_ACTIONS.archive}</button>
           </EntryActions>
@@ -693,6 +725,7 @@ onMount(() => {
 }
 .writing-header {
   display: flex;
+  flex-wrap: wrap;
   flex: 0 0 auto;
   align-items: flex-start;
   justify-content: space-between;
@@ -701,6 +734,7 @@ onMount(() => {
 }
 .writing-header h2 {
   min-width: 0;
+  flex: 1 1 10rem;
   margin: 0;
   color: var(--ink);
   font-family: var(--font-display, Georgia, serif);
@@ -714,43 +748,44 @@ onMount(() => {
   overflow-wrap: anywhere;
 }
 .writing-controls {
-  display: grid;
-  grid-template-columns: auto auto;
-  flex: none;
+  display: flex;
+  max-width: 100%;
+  width: max-content;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  justify-content: flex-end;
+  gap: 4px 8px;
 }
 .writing-status {
-  grid-column: 1 / -1;
+  flex-basis: 100%;
   text-align: end;
+  min-height: 14px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
 }
 .writing-mode-toggle {
   display: flex;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--control-radius);
   background: var(--canvas);
 }
 .writing-mode-toggle button {
-  padding: 5px 9px;
+  min-height: calc(var(--control-min-height) - 6px);
+  padding: 4px 10px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 4px;
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
   cursor: pointer;
-  font-size: 10px;
-  font-weight: 700;
+  font: var(--type-control);
 }
 .writing-mode-toggle button.active {
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  box-shadow: inset 0 0 0 1px var(--control-border);
+  font-weight: 600;
   color: var(--ink);
-}
-.writing-status {
-  min-height: 14px;
-  color: var(--ink-faint);
-  font-size: 11px;
 }
 .writing-conflict {
   display: flex;

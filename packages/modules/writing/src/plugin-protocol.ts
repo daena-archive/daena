@@ -232,7 +232,8 @@ export type WritingHostMessage =
       placeholder: string;
       mode: WritingMode;
     }
-  | { type: "writing.focus" }
+  | { type: "writing.focus"; target?: "details" }
+  | { type: "writing.details"; token: string; open: boolean }
   | { type: "writing.flush"; requestId: string }
   | { type: "writing.saved"; entityId: string; revision: string }
   | { type: "writing.conflict"; entityId: string; message: string; canOverwrite: boolean }
@@ -329,7 +330,13 @@ export function parseWritingHostMessage(value: unknown): WritingHostMessage | nu
       };
     }
     case "writing.focus":
-      return { type: "writing.focus" };
+      if (value.target === "details") return { type: "writing.focus", target: "details" };
+      return value.target === undefined ? { type: "writing.focus" } : null;
+    case "writing.details": {
+      const token = boundedId(value.token);
+      if (token === null || typeof value.open !== "boolean") return null;
+      return { type: "writing.details", token, open: value.open };
+    }
     case "writing.flush": {
       const requestId = boundedId(value.requestId);
       return requestId === null ? null : { type: "writing.flush", requestId };
@@ -405,6 +412,7 @@ export type WritingStatePayload =
   | { kind: "open-entity"; entityId: string; newTab?: boolean }
   /** The webview's own full screen; `on` is the state after the change, and `entityId` is the entry it is for. */
   | { kind: "fullscreen"; entityId: string; on: boolean }
+  | { kind: "request-details"; entityId: string; token: string; source: "button" | "escape" }
   | { kind: "request-rename"; entityId: string }
   | { kind: "request-archive"; entityId: string }
   | { kind: "shortcut"; shortcut: WritingShortcut };
@@ -429,10 +437,17 @@ export function parseWritingStatePayload(value: unknown): WritingStatePayload | 
       const draft = parseWritingDraft(value.draft);
       return draft === null ? null : { kind: "flush-reply", requestId, draft };
     }
+    case "request-details":
     case "conflict-action": {
       const entityId = boundedId(value.entityId);
       const token = boundedId(value.token);
-      if (entityId === null || token === null || !isWritingConflictAction(value.action)) return null;
+      if (entityId === null || token === null) return null;
+      if (value.kind === "request-details") {
+        const source = value.source;
+        if (source !== "button" && source !== "escape") return null;
+        return { kind: "request-details", entityId, token, source };
+      }
+      if (!isWritingConflictAction(value.action)) return null;
       return { kind: "conflict-action", entityId, token, action: value.action };
     }
     case "open-link":

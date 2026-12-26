@@ -28,9 +28,8 @@ let {
 
 <div class="inspector-heading">
   <div>
-    <span class="panel-kicker">{$messages.inspector.kicker}</span>
-    <strong>{typeLabel}</strong>
-    <p class="entity-name">{entityName}</p>
+    <h2>{$messages.inspector.title}</h2>
+    <p class="entity-name">{entityName} · {typeLabel}</p>
   </div>
   {#if aiEnabled && onFillAi}
     <div class="heading-actions">
@@ -86,19 +85,15 @@ let {
   padding: 18px 17px 12px;
   border-bottom: 1px solid var(--line);
 }
-.inspector-heading strong {
-  display: block;
-  margin-top: 7px;
-  font: 500 20px var(--font-display);
+.inspector-heading h2 {
+  margin: 0;
+  font: var(--type-section);
 }
 .entity-name {
   margin: 4px 0 0;
-  overflow: hidden;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+  overflow-wrap: anywhere;
 }
 .heading-actions {
   display: flex;

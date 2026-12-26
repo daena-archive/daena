@@ -5897,7 +5897,12 @@ onMount(() => {
       return;
     }
     const message = parseWritingStateEvent(event.payload);
-    if (message) store.handleWritingStateEvent(message, event.payload.instanceId ?? null);
+    if (!message) return;
+    if (message.kind === "request-details" && (!webviewVisibleFor(store) || !focusWebviewOwner(store))) return;
+    store.handleWritingStateEvent(message, event.payload.instanceId ?? null);
+    if (message.kind === "request-details" && store.openPanel === "inspector") {
+      void focusWritingInspector(store, message.token);
+    }
   })
     .then((cleanup) => {
       unlistenWritingState = cleanup;
@@ -6131,6 +6136,7 @@ function locationActions(loc: LocationStore) {
       beginPooledWritingMount: beginPooledMount,
       prepareUnpooledMount,
       writingMounted,
+      focusWritingDetails: () => void focusActiveGroupPanel("details"),
       languageMountState,
       beginPooledLanguageMount,
       languageMounted,
@@ -6340,7 +6346,25 @@ async function runGroupShortcut(shortcut: "tab-move-to-side" | "tab-focus-left" 
   await focusActiveGroupPanel();
 }
 
-async function focusActiveGroupPanel() {
+// Native Writing and the shell have separate focus chains. Transfer focus to the
+// temporary pane only while it still belongs to the load that opened it.
+async function focusWritingInspector(store: LocationStore, token: string) {
+  const current = () =>
+    !modalOverlayOpen &&
+    focusedLocation() === store &&
+    store.writingLoad?.token === token &&
+    store.openPanel === "inspector";
+  await tick();
+  if (!current()) return;
+  try {
+    await project.focusTabGroup(undefined, Date.now());
+    if (current()) store.inspectorPaneElement?.focus();
+  } catch (cause) {
+    if (current()) error = friendlyError(cause);
+  }
+}
+
+async function focusActiveGroupPanel(control?: "details") {
   const group = activeGroup(shellTabs);
   const store = focusedLocation();
   const now = Date.now();
@@ -6367,7 +6391,7 @@ async function focusActiveGroupPanel() {
     apply: (requestedAt) => project.focusTabGroup(webviewVisibleFor(store) ? target : undefined, requestedAt),
     onFocused: () => {
       if (target?.pluginId === WRITING_PLUGIN_ID) {
-        void store.postWritingMessage({ type: "writing.focus" }, target.instanceId);
+        void store.postWritingMessage({ type: "writing.focus", target: control }, target.instanceId);
       }
     },
     onError: (cause) => {

@@ -151,6 +151,14 @@ assert.deepEqual(parseWritingHostMessage(labelUpdate), labelUpdate);
 assert.equal(parseWritingHostMessage({ ...labelUpdate, token: "" }), null);
 assert.equal(parseWritingHostMessage({ ...labelUpdate, deleted: "no" }), null);
 assert.deepEqual(parseWritingHostMessage({ type: "writing.focus" }), { type: "writing.focus" });
+for (const message of [
+  { type: "writing.focus", target: "details" },
+  { type: "writing.details", token: "t1", open: true },
+  { type: "writing.details", token: "t1", open: false },
+]) assert.deepEqual(parseWritingHostMessage(message), message);
+assert.equal(parseWritingHostMessage({ type: "writing.focus", target: "unknown" }), null);
+assert.equal(parseWritingHostMessage({ type: "writing.details", open: true }), null);
+assert.equal(parseWritingHostMessage({ type: "writing.details", token: "t1", open: "false" }), null);
 assert.deepEqual(parseWritingHostMessage({ type: "writing.saved", entityId: "e1", revision: "r2" }), {
   type: "writing.saved",
   entityId: "e1",
@@ -417,6 +425,7 @@ assert.equal(parseWritingHostMessage([]), null);
     { kind: "shortcut", shortcut: "tab-close" },
     { kind: "fullscreen", entityId: "e1", on: false },
     { kind: "fullscreen", entityId: "e1", on: true },
+    { kind: "request-details", source: "button", entityId: "e1", token: "t1" },
     { kind: "request-rename", entityId: "e1" },
     { kind: "request-archive", entityId: "e1" },
     { kind: "shortcut", shortcut: "history-back" },
@@ -452,6 +461,9 @@ assert.equal(parseWritingHostMessage([]), null);
     { kind: "fullscreen", on: true },
     { kind: "fullscreen", entityId: "", on: true },
     { kind: "fullscreen", entityId: "e1", enabled: true },
+    { kind: "request-details", entityId: "e1", token: "t1" },
+    { kind: "request-details", source: "button", entityId: "e1" },
+    { kind: "request-details", source: "button", token: "t1" },
     { kind: "request-rename" },
     { kind: "shortcut", shortcut: "save" },
     { kind: "shortcut", shortcut: "tab-9" },

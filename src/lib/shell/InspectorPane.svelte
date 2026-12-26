@@ -1,5 +1,7 @@
 <script lang="ts">
 import { messages } from "$lib/i18n";
+import { ui } from "$lib/i18n/ui";
+import { X } from "@lucide/svelte";
 import type { Snippet } from "svelte";
 import WorkbenchState from "./WorkbenchState.svelte";
 
@@ -11,6 +13,7 @@ interface Props {
   element?: HTMLElement | null;
   onScroll?: () => void;
   onRetry?: () => void;
+  onDismiss?: () => void;
 }
 
 let {
@@ -21,6 +24,7 @@ let {
   element = $bindable(null),
   onScroll = () => {},
   onRetry = () => {},
+  onDismiss,
 }: Props = $props();
 </script>
 
@@ -31,8 +35,16 @@ let {
   data-guide="workspace-inspector"
   aria-label={$messages.inspector.title}
   aria-busy={loading}
-  inert={loading}
+  tabindex="-1"
   onscroll={onScroll}>
+  {#if onDismiss}
+    <button
+      class="dismiss"
+      type="button"
+      aria-label={$ui("Hide details")}
+      title={$ui("Hide details")}
+      onclick={onDismiss}><X size={18} strokeWidth={1.8} aria-hidden="true" /></button>
+  {/if}
   {#if loading}
     <WorkbenchState kind="loading" compact title={$messages.inspector.loading} message={$messages.inspector.reading} />
   {:else if error}
@@ -56,6 +68,7 @@ let {
 
 <style>
 .inspector-panel {
+  position: relative;
   min-width: 0;
   min-height: 0;
   overflow: auto;
@@ -63,6 +76,30 @@ let {
   border-radius: 12px;
   background: var(--surface);
   box-shadow: var(--shadow-sm);
+}
+.inspector-panel:focus-visible {
+  outline-offset: -3px;
+}
+.dismiss {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+  display: grid;
+  place-items: center;
+  width: var(--control-min-height);
+  height: var(--control-min-height);
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+.dismiss:hover {
+  background: var(--selection-bg);
+}
+.dismiss ~ :global(.inspector-heading),
+.dismiss ~ :global(.workbench-state) {
+  padding-inline-end: calc(var(--control-min-height) + 24px);
 }
 .inspector-panel :global(.workbench-state button) {
   padding: 7px 10px;

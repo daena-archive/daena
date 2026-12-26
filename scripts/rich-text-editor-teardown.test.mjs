@@ -3057,6 +3057,40 @@ await scenario("Writing preserves a genuine unsent edit when a newer revision ar
   }
 });
 
+await scenario("Writing toggles shell Details without replacing the draft or accepting stale pane state", async () => {
+  const tab = mountWritingTab({ body: "First\n", revision: "r1" });
+  try {
+    await tab.load("current");
+    const editor = tab.editor();
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, " local");
+    const button = tab.target.querySelector(".details-toggle");
+    assert.equal(button.textContent.trim(), "Details");
+    assert.equal(button.getAttribute("aria-pressed"), "false");
+    button.click();
+    assert.deepEqual(tab.messages.at(-1), { kind: "request-details", source: "button", token: "current", entityId: "a" });
+    tab.send({ type: "writing.details", token: "current", open: true });
+    tab.send({ type: "writing.details", token: "previous", open: false });
+    harness.flushSync();
+    assert.equal(button.getAttribute("aria-pressed"), "true");
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    button.dispatchEvent(escape);
+    await wait(40);
+    assert.deepEqual(tab.messages.at(-1), { kind: "request-details", source: "escape", token: "current", entityId: "a" });
+    button.blur();
+    tab.send({ type: "writing.details", token: "current", open: false });
+    tab.send({ type: "writing.focus", target: "details" });
+    harness.flushSync();
+    assert.ok(document.activeElement === button, "Escape in the shell returns focus to Details");
+    assert.equal(button.getAttribute("aria-pressed"), "false");
+    assert.ok(tab.editor() === editor);
+    assert.equal(editor.getText(), "First local");
+    assert.ok(editor.commands.undo());
+    assert.equal(editor.getText(), "First");
+  } finally {
+    await tab.destroy();
+  }
+});
+
 await scenario("Writing focuses an untouched manuscript after a group shortcut", async () => {
   const tab = mountWritingTab();
   try {

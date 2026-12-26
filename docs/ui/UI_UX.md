@@ -163,10 +163,14 @@ Restore returns the entry to search and moves focus to the next available
 Restore button or the Archive heading. Resolve or cancel a pending confirmation
 before closing or switching projects. Permanent deletion stays in Project Center.
 
-## Inspector
+<a id="inspector"></a>
 
-The inspector pane keeps general info and Details (properties, chronology, and
-the calendar editor when present). The pane itself does not use tabs.
+## Details
+
+Open **Details** beside **Article** and **Edit** to change basic fields,
+properties, chronology and calendar settings where available. For example,
+change a person’s occupation while reading their article. **Edit** switches
+to prose editing. Opening Details leaves the document mode unchanged.
 
 **Edit fields** opens a modal for the remaining sections. Count chips open the
 matching tab. Fill with AI reviews suggestions in the pane. Saves stay live;
@@ -308,9 +312,10 @@ Previous and Next appear only when results span multiple pages. A manuscript
 outline pages by roots and counts all manuscripts in the heading.
 
 Each tab group uses its own available width. Its header has compact icons
-for the list (**Manuscripts** or **Entries**), **Details** where supported,
-and **Layout**. Hover for the action or use Tab to reach each button.
-A filled button marks an open pane or menu.
+for the list (**Manuscripts** or **Entries**) and **Layout**. The selected
+entry’s toolbar has a labelled [Details](#details) button where supported.
+A filled button marks an open pane or menu. When the list covers the selected
+document, **Show details** is available in Layout.
 
 - **Above 1180 px**, the list and Details are resizable. Writing starts with
   the list and draft. Lore also shows Details. Toggling either side column
@@ -319,15 +324,18 @@ A filled button marks an open pane or menu.
   temporarily replaces the list. Close Details to bring the list back.
 - **760 px or less**, the selected document fills the group. With no selection
   the list appears first. Open the list or Details in place of the document.
-  Selecting a row reveals its document. Escape dismisses a temporary panel
-  and returns focus to its button. A search query clears first.
+  Selecting a row reveals its document. Use the close button to leave
+  Details when it fills the group.
+
+Escape dismisses a temporary panel and returns focus to the button that
+opened it. A search query clears first.
 
 **Layout** offers **Focus document**, **Browse list only** and **Restore layout**
 as applicable. These views, resizing the window and moving the split divider
 leave saved column preferences intact. Opening a temporary panel keeps the
 draft and its undo history available.
 
-In Lore and Writing, the actions button beside Article and Edit offers
+In Lore and Writing, the entry actions button offers
 **Edit identity** and **Archive**. Archive asks for confirmation. The formatting
 row keeps bold, italic, underline, links, lore mentions and Find visible.
 Open **More** and press Tab to reach the other commands. Escape closes the
@@ -452,10 +460,10 @@ identity action flushes or explicitly resolves unsaved text. Returning from
 Archive restores the entry to its correct tab.
 
 The editor for manuscripts and reference pages runs in an isolated Writing
-webview inside the content pane: header (title, Article and Edit), editor,
+webview with the entry title, Article, Edit, Details, editor,
 conflict banner, AI rewrite and generate dialog, and footer. The shell keeps the
 sidebar, collection tabs, outline, create flow, quick open, history, and the
-inspector. Edit identity, Archive, Cmd/Ctrl+K, Cmd/Ctrl+N, Alt+Left and Alt+Right from
+Details pane. Edit identity, Archive, Cmd/Ctrl+K, Cmd/Ctrl+N, Alt+Left and Alt+Right from
 the editor run the shell's own dialogs and navigation, full screen fills the
 window, and errors and diagnostics show in a strip above the editor. Every
 exit from the pane saves first and stays put if the save fails. Other

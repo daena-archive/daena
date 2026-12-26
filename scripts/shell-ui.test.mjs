@@ -123,9 +123,15 @@ const paneControls = locationView.slice(
   locationView.indexOf("{#snippet workbenchPaneToggles()}"),
   locationView.indexOf("<WorkspaceHeader"),
 );
-assert.equal(paneControls.match(/<(PanelLeft|PanelRight|LayoutGrid) size=\{15\}[^>]*\/>\s*<\/button>/g)?.length, 3);
+assert.equal(paneControls.match(/<(PanelLeft|LayoutGrid) size=\{15\}[^>]*\/>\s*<\/button>/g)?.length, 2);
+assert.doesNotMatch(paneControls, /<PanelRight|<DetailsToggle/);
 assert.match(paneControls, /aria-label=\{listLabel\}/);
-assert.match(paneControls, /aria-label=\{\$messages\.inspector\.title\}/);
+const documentActions = locationView.slice(locationView.indexOf('class="document-actions"'), locationView.indexOf("<StatusSummary"));
+assert.match(documentActions, /document-mode-toggle[\s\S]*<DetailsToggle[\s\S]*<EntryActions/);
+assert.match(documentActions, /open=\{loc\.layout\.inspector\}/);
+const details = await read("src/lib/entity-lifecycle/DetailsToggle.svelte");
+assert.match(details, /aria-pressed=\{open\}/);
+assert.match(details, /<PanelRight[^>]*aria-hidden="true"[\s\S]*\$ui\("Details"\)/);
 assert.match(paneControls, /aria-label=\{\$ui\("Layout"\)\}/);
 for (const command of ["Focus document", "Browse list only", "Restore layout"]) {
   assert.ok(paneControls.includes(command));

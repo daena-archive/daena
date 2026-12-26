@@ -1096,6 +1096,14 @@ export class LocationStore {
         };
       });
 
+      // The shell owns pane visibility, including layout changes while the editor stays mounted.
+      $effect(() => {
+        if (this.writingLoadStatus !== "sent" || !this.writingLoad || !this.writingWebview.ready) return;
+        const { token } = this.writingLoad;
+        const open = this.layout.inspector;
+        void untrack(() => this.postWritingMessage({ type: "writing.details", token, open }));
+      });
+
       let lastLabels = new Map<string, string>();
       $effect(() => {
         if (this.writingLoadStatus !== "sent" || !this.writingLoad || !this.writingWebview.ready) {
@@ -3602,6 +3610,21 @@ export class LocationStore {
         return;
       case "shortcut":
         if (this.writingWebview.mounted) this.ctx.runShellShortcut(event.shortcut);
+        return;
+      case "request-details":
+        if (
+          this.writingWebview.mounted &&
+          this.ctx.writingWebviewShown &&
+          !this.writingFullscreen &&
+          !this.layout.covered &&
+          writingMessageCurrent(event, this.selected?.id, this.writingLoad)
+        ) {
+          if (event.source === "escape") {
+            if (this.openPanel !== "inspector") return;
+            this.openPanel = null;
+            void this.postWritingMessage({ type: "writing.focus", target: "details" });
+          } else this.togglePanel("inspector");
+        }
         return;
       case "request-rename":
         if (this.writingWebview.mounted && this.selected && event.entityId === this.selected.id)

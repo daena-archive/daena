@@ -2727,7 +2727,9 @@ for (const section of ["language", "lore"]) {
   await openEntry(fixture);
   fixture.ctx.writingWebviewShown = true;
   const loads = [];
+  const details = [];
   fixture.project.postPluginWebviewMessage = async (_, instance, message) => {
+    if (message.type === "writing.details") details.push(message);
     if (message.type === "writing.load") {
       loads.push(message);
       if (loads.length === 1) throw Error("lost IPC");
@@ -2748,6 +2750,30 @@ for (const section of ["language", "lore"]) {
   assert.equal(loads.length, 2);
   assert.equal(store.writingLoadStatus, "sent");
   assert.equal(store.writingLoad.token, loads[1].token);
+  store.setPanelWidth(760);
+  const toggle = { kind: "request-details", source: "button", entityId: loads[1].entityId, token: loads[1].token };
+  store.handleWritingStateEvent({ ...toggle, token: "stale" });
+  store.handleWritingStateEvent({ ...toggle, entityId: "another" });
+  assert.equal(store.openPanel, null, "only the current Writing load can open Details");
+  store.handleWritingStateEvent(toggle);
+  flushSync();
+  assert.equal(store.layout.covered, true);
+  assert.deepEqual(details.at(-1), { type: "writing.details", token: toggle.token, open: true });
+  store.handleWritingStateEvent(toggle);
+  assert.equal(store.openPanel, "inspector", "the covered webview cannot change panes");
+  store.togglePanel("inspector");
+  flushSync();
+  assert.deepEqual(details.at(-1), { type: "writing.details", token: toggle.token, open: false });
+  store.setPanelWidth(761);
+  store.handleWritingStateEvent(toggle);
+  assert.equal(store.openPanel, "inspector");
+  store.handleWritingStateEvent({ ...toggle, source: "escape" });
+  assert.equal(store.openPanel, null, "Escape from the visible editor closes the temporary pane");
+  store.setPanelWidth(1181);
+  const saved = store.layout.inspector;
+  store.handleWritingStateEvent({ ...toggle, source: "escape" });
+  assert.equal(store.layout.inspector, saved, "Escape cannot change a saved wide preference");
+  assert.equal(loads.length, 2, "opening and closing Details preserves the mounted editor");
   assert.equal(await store.enqueueWritingDraft({ ...store.writingLoad, text: "after retry" }), true);
   assert.equal(await store.confirmWritingEdits(), true);
   assert.equal(fixture.state.storedDocuments.a, "after retry");

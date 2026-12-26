@@ -808,7 +808,7 @@
   "Detached {0} features from {1} at {2}. Save to commit the snapshot.": "{2}の時点で{1}から地物を{0}件切り離しました。保存するとスナップショットが確定します。",
   "Detail image prompt": "画像プロンプトを詳しくする",
   "Detail map": "詳細地図",
-  "Details stay here. Edit fields opens relationships, assets, and the rest.": "ここで項目の詳細を確認できます。「項目を編集」から関係や添付ファイルを管理できます。",
+  "Use Details beside Edit to change properties. Edit fields opens relationships, assets, and more.": "「編集」の横にある「詳細」で属性を変更できます。「項目を編集」から関係や添付ファイルなどを管理できます。",
   "Developer fixtures": "開発用サンプルデータ",
   "Diagnostics": "診断",
   "Diagnostics & maintenance": "診断とメンテナンス",

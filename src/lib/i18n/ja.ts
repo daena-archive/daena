@@ -169,7 +169,6 @@ export const ja = {
   },
   inspector: {
     title: "詳細",
-    kicker: "詳細",
     details: "基本情報",
     properties: "項目の属性",
     relationships: "関連項目",

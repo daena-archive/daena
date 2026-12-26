@@ -57,6 +57,15 @@ assert.deepEqual(
   "a payload instanceId does not choose the instance; the shell reads the host's copy first",
 );
 
+const details = { kind: "request-details", source: "button", entityId: "e1", token: "load-1" };
+assert.deepEqual(parseWritingStateEvent(details), details);
+assert.equal(parseWritingStateEvent({ ...details, source: "unrelated" }), null);
+assert.equal(parseWritingStateEvent({ ...details, source: "escape" })?.source, "escape");
+for (const field of ["entityId", "token"]) {
+  for (const invalid of [undefined, null, "", 1, "x".repeat(129)])
+    assert.equal(parseWritingStateEvent({ ...details, [field]: invalid }), null);
+}
+
 // Links and entity ids.
 assert.equal(parseWritingStateEvent({ kind: "open-link" }), null);
 assert.equal(parseWritingStateEvent({ kind: "open-link", href: 3 }), null);

@@ -51,6 +51,7 @@ export type WritingStateEvent =
   | { kind: "open-link"; href: string }
   | { kind: "open-entity"; entityId: string; newTab?: boolean }
   | { kind: "fullscreen"; entityId: string; on: boolean }
+  | { kind: "request-details"; entityId: string; token: string; source: "button" | "escape" }
   | { kind: "request-rename"; entityId: string }
   | { kind: "request-archive"; entityId: string }
   | { kind: "shortcut"; shortcut: WritingBridgeShortcut | TabShortcut };
@@ -117,10 +118,17 @@ export function parseWritingStateEvent(payload: unknown): WritingStateEvent | nu
       const draft = parseDraft(payload.draft);
       return draft === null ? null : { kind: "flush-reply", requestId, draft };
     }
+    case "request-details":
     case "conflict-action": {
       const entityId = idOf(payload.entityId);
       const token = idOf(payload.token);
-      if (entityId === null || token === null || !isWritingConflictAction(payload.action)) return null;
+      if (entityId === null || token === null) return null;
+      if (payload.kind === "request-details") {
+        const source = payload.source;
+        if (source !== "button" && source !== "escape") return null;
+        return { kind: "request-details", entityId, token, source };
+      }
+      if (!isWritingConflictAction(payload.action)) return null;
       return { kind: "conflict-action", entityId, token, action: payload.action };
     }
     case "open-link":
@@ -168,7 +176,8 @@ export type WritingHostMessage =
       placeholder: string;
       mode: WritingBridgeMode;
     }
-  | { type: "writing.focus" }
+  | { type: "writing.focus"; target?: "details" }
+  | { type: "writing.details"; token: string; open: boolean }
   | { type: "writing.flush"; requestId: string }
   | { type: "writing.saved"; entityId: string; revision: string }
   | { type: "writing.conflict"; entityId: string; message: string; canOverwrite: boolean }

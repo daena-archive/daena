@@ -9,6 +9,7 @@ import SandboxView from "$lib/plugins/SandboxView.svelte";
 import { reserveMenuSpace } from "$lib/plugins/popover-overlap.ts";
 import Settings from "$lib/SettingsView.svelte";
 import Editor from "$lib/editor/RichTextEditor.svelte";
+import MarkdownArticle from "$lib/markdown/MarkdownArticle.svelte";
 import InspectorOverview from "$lib/shell/InspectorOverview.svelte";
 import ProfileEditor from "$lib/lore/ProfileEditor.svelte";
 import { BUNDLED_PROFILE_PRESET_SEEDS } from "$lib/lore/profilePresetSeed.ts";
@@ -289,8 +290,54 @@ function checkAppearance() {
   applyThemePreference("light", root, false);
   pane.replaceChildren();
 }
+async function readArticle() {
+  const labels = Array.from({ length: 16 }, (_, i) => "Column " + (i + 1));
+  const markdown = [
+    "Meet [[]](m), [[]](old) and [the lighthouse](daena://entity/lost).",
+    "",
+    "| " + labels.join(" | ") + " |",
+    "| " + labels.map(() => "---").join(" | ") + " |",
+    "| " + labels.map(() => "Tide").join(" | ") + " |",
+    "",
+    "A".repeat(250),
+  ].join("\n");
+  const entities = [person, { id: "old", name: "Old Quay", deleted: true }];
+  let activated;
+  await test(MarkdownArticle, { markdown, entities, onOpenEntity: (id) => (activated = id) }, async (width) => {
+    const body = get(".markdown-body");
+    const article = get(".markdown-article");
+    const css = getComputedStyle(body);
+    check(css.fontFamily.includes("Georgia") && css.fontSize === "19px", "reading font");
+    check(Math.abs(parseFloat(css.lineHeight) - 31.16) < 0.1, "reading line height");
+    check(getComputedStyle(article).paddingTop === "32px", "article spacing");
+    const active = get('[data-entity-id="m"]');
+    check(active.textContent.trim() === person.name && getComputedStyle(active).textDecorationLine === "underline", "live link");
+    const archived = get(".entity-reference-archived");
+    const missing = get(".entity-reference-missing");
+    check(archived.textContent.trim() === "Old Quay" && archived.ariaLabel.includes("Archived"), "archived name");
+    check(missing.textContent.trim() === "the lighthouse" && missing.ariaLabel.includes("Missing"), "custom label");
+    check(getComputedStyle(archived).textDecorationStyle !== getComputedStyle(missing).textDecorationStyle, "link states");
+    active.click();
+    check(activated === person.id, "article opens the named entry");
+    const scroll = get(".table-scroll");
+    check(scroll.scrollWidth > scroll.clientWidth && scroll.tabIndex === 0, "wide table can scroll with the keyboard");
+    scroll.scrollLeft = 40;
+    check(scroll.scrollLeft > 0, "table scrolls locally");
+    fits(".markdown-body");
+    if (width === 740) {
+      pane.style.width = "1100px";
+      const measure = document.createElement("div");
+      measure.style.width = "63ch";
+      body.append(measure);
+      check(Math.abs(body.clientWidth - measure.clientWidth) <= 1, "reading measure");
+      check(Math.abs(2 * box(".markdown-body").left + body.clientWidth - pane.clientWidth) < 2, "centred reading column");
+    }
+  });
+}
+
 async function run() {
   checkAppearance();
+  await readArticle();
   // WebKit can ignore min-height on a native select even when the CSS matches.
   pane.style.width = "240px";
   pane.innerHTML = `<select class="control-field"><option>Current version</option></select>

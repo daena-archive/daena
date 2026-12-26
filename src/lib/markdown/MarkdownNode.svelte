@@ -120,11 +120,23 @@ function isCustomEntity(): boolean {
   return children().length > 0 && nodeText(node).trim().length > 0;
 }
 
-function entityDisplayName(id: string, entries: typeof entities): string {
+// Only an overflowing table needs its own keyboard stop.
+function scrollTable(wrapper: HTMLElement) {
+  const update = () => {
+    if (wrapper.scrollWidth > wrapper.clientWidth) wrapper.tabIndex = 0;
+    else wrapper.removeAttribute("tabindex");
+  };
+  const observer = new ResizeObserver(update);
+  observer.observe(wrapper);
+  observer.observe(wrapper.querySelector("table")!);
+  return { destroy: () => observer.disconnect() };
+}
+
+function entityDisplayName(id: string, entries: typeof entities, missingLabel: string): string {
   const ent = entries.find((e) => e.id === id);
   if (ent) return ent.name;
   const txt = nodeText(node).trim();
-  return txt && txt !== id ? txt : "Missing entity";
+  return txt && txt !== id ? txt : missingLabel;
 }
 
 function platformIsMac(): boolean {
@@ -176,9 +188,13 @@ function openEntity(event: MouseEvent) {
 {:else if node.type === "code"}
   <pre><code class={language() ? `language-${language()}` : ""}>{value()}</code></pre>
 {:else if node.type === "table"}
-  <table>
-    {#each children() as child}<MarkdownNode node={child} {entityIds} {entities} {onOpenEntity} />{/each}
-  </table>
+  <div class="table-scroll" role="group" aria-label={$ui("Article table")} use:scrollTable>
+    <table>
+      <tbody>
+        {#each children() as child}<MarkdownNode node={child} {entityIds} {entities} {onOpenEntity} />{/each}
+      </tbody>
+    </table>
+  </div>
 {:else if node.type === "tableRow"}
   <tr>
     {#each children() as child}<MarkdownNode node={child} {entityIds} {entities} {onOpenEntity} />{/each}
@@ -263,23 +279,27 @@ function openEntity(event: MouseEvent) {
   {@const missing = !entityIds.has(id)}
   {@const archived = missing && entities.some((entry) => entry.id === id && entry.deleted)}
   {@const custom = isCustomEntity()}
+  {@const label = custom ? nodeText(node) : entityDisplayName(id, entities, $ui("Missing entity"))}
+  {@const status = archived
+    ? $ui("Archived entry. Restore it from Quick Open → Open Archive.")
+    : missing
+      ? $ui("Missing entity")
+      : undefined}
   <a
     href={`daena://entity/${encodeURIComponent(id)}`}
     class="entity-reference"
-    class:entity-reference-missing={missing}
+    class:entity-reference-missing={missing && !archived}
+    class:entity-reference-archived={archived}
     data-entity-id={id}
     data-is-custom={custom ? "true" : undefined}
-    title={archived
-      ? $ui("Archived entry. Restore it from Quick Open → Open Archive.")
-      : missing
-        ? $ui("Missing entity")
-        : undefined}
+    title={status}
+    aria-label={archived ? $ui("{0} · Archived", label) : missing && custom ? $ui("{0} · Missing entry", label) : undefined}
     onclick={openEntity}
     onauxclick={openEntity}>
     {#if custom}
       {#each children() as child}<MarkdownNode node={child} {entityIds} {entities} {onOpenEntity} />{/each}
     {:else}
-      {entityDisplayName(id, entities)}
+      {label}
     {/if}
   </a>
 {:else if node.type === "image"}

@@ -349,6 +349,15 @@ row keeps bold, italic, underline, links, lore mentions and Find visible.
 Open **More** and press Tab to reach the other commands. Escape closes the
 extra controls and returns focus to More.
 
+**Article** centres the prose in a reading column up to 63 characters wide,
+with 32 px of space above it at desktop scale. Wide tables scroll within the
+column. Tab to a wide table to scroll it with the arrow keys. Switching back
+to **Edit** keeps the separate editing font and wrapping.
+
+In an article, a solid underline marks a link, a dotted underline marks an
+archived entry and a dashed underline marks a missing entry. Focus or hover
+over an unavailable reference to check its status.
+
 **Link to lore entry** opens the picker even immediately after punctuation.
 When results include namesakes, a short document excerpt and an ID prefix
 help distinguish them. Generated labels follow renames. Custom link text
@@ -364,7 +373,7 @@ explicit web address to link to a website ending in `.md`.
 
 At least one usable pane stays visible. The last visible pane's toggle is
 disabled. An older layout with every available pane hidden opens with content
-visible. Language has no inspector, so its last pane is either the collection
+visible. Language has no Details pane, so its last pane is either the collection
 or the editor.
 
 Opening or creating an entry reveals its editor, even if the same entry is

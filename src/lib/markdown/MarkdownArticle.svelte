@@ -9,13 +9,14 @@ export let markdown = "";
 export let entities: Pick<Entity, "id" | "name" | "deleted">[] = [];
 export let onOpenEntity: (id: string, intent?: OpenIntent) => void = () => {};
 export let showOutline = true;
+export let embedded = false;
 
 $: tree = parseMarkdown(markdown);
 $: outline = headingOutlineFromTree(tree);
 $: entityIds = new Set(entities.filter((entity) => !entity.deleted).map((entity) => entity.id));
 </script>
 
-<div class="markdown-article">
+<div class="markdown-article" class:standalone={!embedded}>
   {#if showOutline && outline.length > 1}
     <nav class="markdown-toc" aria-label={$ui("Table of contents")}>
       <strong>{$ui("On this page")}</strong>
@@ -36,21 +37,27 @@ $: entityIds = new Set(entities.filter((entity) => !entity.deleted).map((entity)
 <style>
 .markdown-article {
   display: grid;
-  gap: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  min-width: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.standalone {
+  max-width: 63ch;
+  margin-inline: auto;
+  padding-block-start: 32px;
+  font: var(--type-article);
 }
 .markdown-toc {
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-soft);
+  padding-block: 0 16px;
+  border-bottom: 1px solid var(--line);
+  font: var(--type-control);
 }
 .markdown-toc strong {
   display: block;
   margin-bottom: 8px;
-  color: var(--ink-soft);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  color: var(--secondary-ink);
 }
 .markdown-toc ol {
   margin: 0;
@@ -61,82 +68,93 @@ $: entityIds = new Set(entities.filter((entity) => !entity.deleted).map((entity)
   margin: 4px 0;
 }
 .markdown-toc li.depth-2 {
-  padding-left: 10px;
+  padding-inline-start: 12px;
 }
 .markdown-toc li.depth-3,
 .markdown-toc li.depth-4,
 .markdown-toc li.depth-5,
 .markdown-toc li.depth-6 {
-  padding-left: 20px;
+  padding-inline-start: 24px;
 }
-.markdown-toc a {
-  color: var(--accent-dark);
-  font-size: 12px;
-  text-decoration: none;
-}
-.markdown-toc a:hover,
-.markdown-toc a:focus-visible {
-  text-decoration: underline;
+.markdown-body {
+  min-width: 0;
 }
 .markdown-body :global(p) {
   margin: 0 0 1em;
 }
-.markdown-body :global(h1),
-.markdown-body :global(h2),
-.markdown-body :global(h3) {
+.markdown-body :global(:is(h1, h2, h3, h4, h5, h6)) {
+  margin-block: 1.25em 0.5em;
   color: var(--ink);
-  font-family: var(--font-display, Georgia, serif);
+  font-family: var(--font-display);
   line-height: 1.25;
+  scroll-margin-block-start: 32px;
 }
-.markdown-body :global(a.entity-reference) {
-  border-bottom: 1px solid var(--accent);
-  color: var(--accent-dark);
+.markdown-body > :global(:first-child) {
+  margin-block-start: 0;
+}
+.markdown-toc a,
+.markdown-body :global(a) {
+  color: var(--link-ink);
+  text-decoration: underline;
+  text-decoration-thickness: 0.075em;
+  text-underline-offset: 0.17em;
   cursor: pointer;
-  text-decoration: none;
 }
 .markdown-body :global(a.entity-reference-missing) {
-  border-bottom-style: dashed;
-  color: var(--danger);
+  text-decoration-style: dashed;
+  color: var(--unavailable-ink);
+}
+.markdown-body :global(a.entity-reference-archived) {
+  text-decoration-style: dotted;
+  color: var(--secondary-ink);
+}
+.markdown-toc a:hover,
+.markdown-body :global(a:hover) {
+  text-decoration-thickness: 0.13em;
+}
+.markdown-toc a:focus-visible,
+.markdown-body :global(:is(a, span.spoiler, .table-scroll):focus-visible) {
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .markdown-body :global(blockquote) {
   margin: 0 0 1em;
-  padding-left: 12px;
-  border-left: 3px solid var(--line);
-  color: var(--ink-soft);
+  padding-inline-start: 16px;
+  border-inline-start: 3px solid var(--line);
+  color: var(--secondary-ink);
 }
 .markdown-body :global(span.spoiler) {
-  background: #2b2b2b;
+  background: var(--ink);
   color: transparent;
   border-radius: 3px;
   padding: 0 4px;
   cursor: pointer;
   user-select: none;
-  transition:
-    color 0.15s ease,
-    background 0.15s ease;
 }
 .markdown-body :global(span.spoiler.revealed) {
-  background: #3a3a3a;
-  color: var(--canvas);
-}
-.markdown-body :global(span.spoiler:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  background: var(--canvas);
+  color: var(--ink);
 }
 .markdown-body :global(pre) {
   overflow: auto;
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--theme-warning-bg, #f4efe6);
+  padding: 12px;
+  border-radius: var(--control-radius);
+  background: var(--canvas);
+}
+.markdown-body :global(.table-scroll) {
+  overflow-x: auto;
+  margin-block-end: 1em;
 }
 .markdown-body :global(table) {
   width: 100%;
-  margin-bottom: 1em;
   border-collapse: collapse;
-  font-size: 13px;
+  font: 400 0.875rem/1.5 var(--font-sans);
+  font-variant-numeric: tabular-nums;
 }
 .markdown-body :global(td),
 .markdown-body :global(th) {
+  min-width: 9ch;
   padding: 6px 8px;
   border: 1px solid var(--line);
 }

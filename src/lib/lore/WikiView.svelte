@@ -856,6 +856,7 @@ function handleEdit() {
                     markdown={documentBody}
                     entities={referenceEntities}
                     onOpenEntity={openEntity}
+                    embedded
                     showOutline={false} />
                 {/key}
               </div>

@@ -9,7 +9,7 @@ runtime plugins.
 
 It consolidates the former product and architecture documents. Detailed
 contracts remain in the focused documents below. Unfinished delivery work is
-in [`plans/`](./plans/).
+in the [open work index](./plans/README.md).
 
 - [`STORAGE.md`](./storage/STORAGE.md) defines the authoritative runtime database,
   portable project format, checkpoint, recovery, and rebuild contracts.

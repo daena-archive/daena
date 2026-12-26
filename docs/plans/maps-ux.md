@@ -15,8 +15,6 @@ After [creating a world](mapper.md#m3--judge-the-world-on-the-map), an
 author should be able to tell what a click will do and which edits a save
 will keep. The [Studio editing rules](../maps/MAPS.md#editing-in-studio)
 separate unfinished tasks, completed edits and temporary view choices.
-Focused checks cover tool changes, hidden and locked layers, undo, failed
-saves, recovery export and cancelling a reload.
 
 **Desktop verification** needs an empty map and one with several layers.
 
@@ -40,9 +38,7 @@ saves, recovery export and cancelling a reload.
 
 Following a [location link](../maps/MAPS.md#entities-links-and-search)
 or [changing views](../maps/MAPS.md#moving-between-studio-and-physical-map)
-should keep the author's draft and geographic focus. Focused checks cover
-point and feature navigation, cancelled and repeated picks, view restoration,
-failed lookups and late responses.
+should keep the author's draft and geographic focus.
 
 **Desktop verification** should run alongside the
 [Atlas desktop checks](atlas-redesign.md#desktop-verification).
@@ -74,12 +70,10 @@ failed lookups and late responses.
 
 The [Studio layout](../maps/MAPS.md#atlas-studio) keeps the current task
 available while the author compares a location across seasons.
-Focused checks cover search and route results, the
-[legend and selected reading](../maps/MAPS.md#layers-and-inspection),
-signed year entry, cancelled drags, calendar changes and failed epoch
-loads. Rendered checks at pane widths from 320 to 1440 pixels verified
-that Fit world includes both polar limits and that opening the controls
-keeps a selection near the bottom edge visible.
+
+Test pane widths from 320 to 1440 pixels. Confirm Fit world includes
+both polar limits and the [selected reading](../maps/MAPS.md#layers-and-inspection)
+stays visible when the controls open.
 
 **Desktop verification** should cover a single pane and two panes side by
 side. Use a world with coasts and rivers, a dry world and an ice-covered

@@ -678,3 +678,86 @@ destination appear under **Backup & repository**.
 Flush drafts in both editor groups before committing, finishing a merge,
 condensing history or restoring a snapshot locally or from upstream. Core
 rechecks the checkpoint and Git state before changing history.
+
+## Snapshot regression checks
+
+Use a disposable project and a recording remote for the [recovery and
+incoming update scenarios](../plans/snapshots.md#delivery-boundaries).
+
+### B0. Local history
+
+- **B0.1** Walk through first setup, saving a subset, finding an older
+  version, inspecting a deletion and returning to a draft. Check narrow
+  windows, long titles, keyboard focus, loading, empty history and blocked
+  checkpoints. Record any ambiguity about which action changes live work.
+- **B0.2** Review new files, edits, deletions and attachments. Check paths,
+  selected and omitted counts, title, notes and optional suggestions.
+  Change a selection from another editor during review. Require a fresh
+  review after flushing both groups and retain the message on failure.
+  Warn about missing dependencies and prevent backup of an incomplete tip.
+- **B0.3** Search by title and date across at least 51 snapshots. Open the
+  oldest, a merge with no differences and a partial snapshot. Check the
+  first-parent diff, old names and deleted files. Keep the selected commit
+  pinned through history changes. Verify focus and position on return and
+  separate confirmation for [restore](#64-hard-reset).
+- **B0.4** In a disposable project, change a name, document, relationship and asset,
+  then delete an entry. Open the older version with a draft in the other
+  pane. Verify old search results, links and attachment hashes. Return with
+  the draft and navigation intact. Repeat offline and with export blocked.
+- Compare HEAD, branch, refs, staged contents, working files, live database
+  epoch and generation before and after browsing with writers quiescent.
+  Expect no changes. Reject direct write requests against the reader.
+  Exercise malformed paths, symlinks, missing blobs, low disk space,
+  cancellation, project switching and restart. Verify a locked reader,
+  a live project and an unmarked folder survive cleanup of an abandoned
+  extraction.
+- Exercise the [map reader](#65-open-read-only)
+  with vector drawings, image backgrounds, raster layers, a multi-frame
+  canvas and a physical world with saved drawings. Check zoom, layer
+  visibility, frame navigation and keyboard focus. Change the working
+  assets and verify that delayed reads still use the selected commit.
+  Switch entries during a terrain read and check cancellation. Preserve
+  access to stored data for missing assets and unsupported formats.
+  Run the dedicated large-tree check with
+  `rtk cargo test -p daena-core --locked --offline git_snapshot_large_tree -- --ignored`.
+  It reads 1,000 entries and their documents and checks recovery from the
+  portable files after removing the disposable runtime.
+
+### B1 regression checks
+
+- With automation off, opening the project and editing a destination must make zero
+  remote requests, including after refresh and restart. Change the address or branch
+  during confirmation and verify that neither destination is contacted.
+- Exercise system Git sign-in and cancellation over HTTPS and SSH in the
+  desktop app. Interrupt a check, cancel a slow check and let one time out.
+  Retry manually. Confirm actionable errors and no credentials in project
+  files or logs.
+- Test missing Git, unreachable remotes, empty repositories, unrelated
+  histories, detached HEAD and multiple remotes. Verify that checks use
+  the push address when it differs from the fetch address. Confirm that a
+  push review warns about incomplete snapshots and unavailable previews.
+
+### B2. Backup delivery
+
+Check [manual](#manual-backup) and [automatic](#automatic-backup) uploads.
+Keep editing and taking snapshots offline. Verify that autosave never
+creates a snapshot, only reviewed portable history is sent and a partial
+tip needs a complete follow-up. Check bounded retries, serialization and
+pauses on quota, authentication, unrelated history or remote rewrites.
+A later local save must leave the confirmed snapshot and time unchanged.
+
+| Signal | Evidence required |
+| --- | --- |
+| Saved locally | Acknowledged runtime save. Pending editor input remains visible. |
+| Snapshotted | A local commit exists. Identify changes excluded from it. |
+| Backup pending or failed | Show pending snapshots, last confirmed backup, cause and retry action. |
+| Snapshot backed up | A validated recovery point is confirmed reachable on the selected remote branch. Show its identity and confirmation time. |
+| In sync | At the last successful check both tips matched. Show local edits separately and mark stale information offline. |
+
+**Verify** with a disposable bare remote. Disconnect before upload and after
+remote acceptance, restart, make several offline snapshots and reconnect.
+Confirm one reachable history with no duplicate commits. Test rejected
+pushes, stale credentials, a changed remote tip, missing assets, large files,
+partial selections and history containing private local files. A failed
+upload must leave the local snapshot intact. Require the B3 restore drill
+before presenting remote backup as a complete recovery option.

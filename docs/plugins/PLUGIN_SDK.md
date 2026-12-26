@@ -106,7 +106,7 @@ Point `validate` and `migration validate` at the directory containing
 script stages those files temporarily, validate the resulting archive too.
 The [examples](../../examples/plugins/README.md) include both declarative
 and sandboxed packages. The [Continuity Tracker](../plans/extensions.md#reference-extension--continuity-tracker)
-is a separate reference workspace with two releases.
+scenario uses the standalone project to test updates and draft recovery.
 
 The CLI checks manifest shape, ownership, migrations, entrypoints and
 package paths. Daena performs its own checks on the bytes before installation.

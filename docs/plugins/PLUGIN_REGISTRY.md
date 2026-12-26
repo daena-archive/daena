@@ -11,7 +11,7 @@ base URL is `https://daena-archive.github.io/plugin-registry/`.
 The [registry compiler](https://github.com/daena-archive/plugin-registry/blob/main/scripts/compile.mjs)
 generates trust, discovery and optional release metadata. A publisher record
 alone never creates a listing. A registry without eligible releases produces an
-empty catalog. See the [operations checklist](../plans/plugin-registry.md)
+empty catalog. See the [operations checklist](../plans/extensions.md#e7-operations)
 for live rollout checks.
 
 Under [ADR 0001](../adr/0001-plugin-platform-boundary.md), a registry or
@@ -119,7 +119,7 @@ requires a pull request, one independent approval and the GitHub Actions
 `validate` check against up-to-date `main`. New commits dismiss stale
 reviews. No bypasses, force pushes or branch deletion are allowed.
 Only `main` can deploy to the Pages environment. Git history records
-identity changes and revocations. See [operations](../plans/plugin-registry.md#e7-operations)
+identity changes and revocations. See [operations](../plans/extensions.md#e7-operations)
 for verification and recovery.
 
 ### 7. Review is human and host-owned
@@ -431,4 +431,4 @@ installs or active users. Daena sends no installation reports.
   the key identity.
 - **Plugin-supplied marketplace UI.** Host chrome only.
 
-Work still outside this repository is in [`plans/plugin-registry.md`](../plans/plugin-registry.md).
+Work still outside this repository is in [E7 operations](../plans/extensions.md#e7-operations).

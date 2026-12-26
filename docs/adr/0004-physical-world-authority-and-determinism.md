@@ -96,7 +96,7 @@ changes.
   - Climate, hydrology, hazards, epochs, tools, Atlas and the frontend read
     engine products. Humidity, ocean currents, terrain age and the evolution
     products were removed rather than synthesized.
-  - See the [world identity and ownership decisions](../plans/world-engine.md#world-identity-and-ownership).
+  - See the [current source and budgets](../maps/MAPS.md#source-and-budgets).
 - 2026-11-21: the bounded product contracts were re-set from measured engine
   envelopes, and the old generator was deleted.
 

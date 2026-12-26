@@ -11,8 +11,8 @@ for the current manifest, SDK, testing, packaging, installation, and lifecycle
 workflow. Registry distribution is [`PLUGIN_REGISTRY.md`](./PLUGIN_REGISTRY.md).
 Standing decisions are [ADR 0001](../adr/0001-plugin-platform-boundary.md),
 [ADR 0002](../adr/0002-rust-owned-public-contracts.md), and
-[ADR 0007](../adr/0007-plugin-theme-packs.md). Unfinished bundled-webview
-isolation is [`plans/plugin-isolation.md`](../plans/plugin-isolation.md).
+[ADR 0007](../adr/0007-plugin-theme-packs.md). See [bundled webview checks](../plans/extensions.md#bundled-webviews)
+for remaining desktop coverage.
 
 The current implementation uses Rust-owned broker authority for plugin
 identity, capabilities, sessions, revisions, request IDs, and project data.
@@ -77,6 +77,37 @@ legacy name `wb.service.sync.v1` is rejected.
 
 UI plugins may ship framework-generated static assets, but the SDK contract is
 framework-neutral. Svelte is recommended, not required.
+
+#### Bundled editor boundaries
+
+Chronology, the Lore World graph, Language and Writing manuscripts and
+reference pages use plugin webviews. The shell owns navigation, the
+outline, creation and the inspector. Language owns its guide preferences
+in webview storage. Earlier shell dismissals do not transfer. The shared
+editor uses its host for asset access, search and links. The SDK caps
+uploads at 64 MiB. Before unmounting, flush pending editor changes
+explicitly. Destruction can drop debounced input.
+
+Writing hands text to the shell under the [manifest protocol](#5-canonical-manifest).
+A draft or conflict action must match both the selected entity and the
+latest load token. A save updates the revision without changing the token.
+Before leaving or reloading, the shell requests a flush and waits up to
+1.5 seconds for the matching reply. Apply drafts in order, including any
+text in the reply. An unconfirmed flush blocks departure under the
+[editor save rules](../storage/STORAGE.md#editor-saves).
+
+Writing has no `document.write` grant. The shell saves a nonempty opening
+note after creation. A failed note save leaves the entry and reports the
+failure. Drafts above 128 KiB UTF-8 or 192 KiB encoded use a single-use
+`text.transfer` of up to 32 MiB. Writing and Language accept broker
+responses up to 96 MiB. The shell keeps Writing's provider state and up to
+64 editor templates within a 60 KiB message budget. See the
+[AI request lifecycle](../ai/AI_INTEGRATION.md#94-streaming-transport).
+
+With tauri-runtime-wry 2.11.4, calling a dispatcher method such as
+`set_position`, `set_size`, `show` or `run_on_main_thread` inside
+`Webview::with_webview` can deadlock on the window ID mutex. Dispatch
+outside the callback.
 
 ### 3. Authority and backend boundary
 
@@ -267,7 +298,7 @@ Rules:
   `writing.editable`, `writing.ai-state`) and the `daena.writing/state@1`
   protocol (`ready`, `draft`, `flush-reply`, `open-link`, `open-entity`,
   `fullscreen`, `request-rename`, `request-archive`, `shortcut`); see
-  [`writing-isolation.md`](../plans/writing-isolation.md). A `writing.load`
+  [bundled editor boundaries](#bundled-editor-boundaries). A `writing.load`
   that names the entity and revision the editor already shows (the revision of
   the last applied load, updated by `writing.saved` when nothing is unsent)
   keeps the editor, its undo history and its selection; it only adopts the new
@@ -767,8 +798,7 @@ The following features are deferred, with their default behavior decided now:
 - **Remaining bundled UIs in isolated webviews:** deferred. Chronology, the
   Lore World graph, Language, and the Writing editor for manuscripts and
   reference pages already run in their plugin webviews. The isolation rule is
-  unchanged. Current surfaces are in
-  [`plugin-isolation.md`](../plans/plugin-isolation.md).
+  unchanged. See [bundled editor boundaries](#bundled-editor-boundaries).
 
 Any future change to identity, isolation, authority, package integrity, data
 ownership, or interaction semantics requires a new ADR and compatibility plan.
@@ -967,5 +997,5 @@ rule:
   paths, so shape-only rejections are caught too.
 - The contract representations agree: generated types are reviewed, tests are
   green, full suites are green, the drift guard fails on an intentional Rust
-  change without regen, and docs match code. Bundled UI isolation is not; see
-  [`plugin-isolation.md`](../plans/plugin-isolation.md).
+  change without regen, and docs match code. See the
+  [remaining isolation checks](../plans/extensions.md#bundled-webviews).

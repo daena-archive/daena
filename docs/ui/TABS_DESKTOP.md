@@ -1,7 +1,7 @@
 # Workspace tabs on desktop
 
 See [Workspace tabs](TABS.md) for commands, shortcuts and recovery, and
-[decisions and deferred work](../plans/tabs.md) for topics to revisit.
+[deferred tab work](../plans/workspace-ux.md#deferred-tab-work) for future layouts.
 
 ## Editor behavior
 

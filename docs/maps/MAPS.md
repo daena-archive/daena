@@ -977,6 +977,8 @@ be explicit rather than silently reinterpreting existing project data.
 
 ## Product verification
 
+Use the [Atlas regression checks](ATLAS_CHECKS.md) for rendering and export changes.
+
 Changes to Maps, physical worlds, or Atlas require evidence at the boundaries
 they affect:
 
@@ -1002,7 +1004,7 @@ lifecycle, persistence, recovery, deterministic rendering, or output safety.
 
 Physical worlds use a cube sphere with 512 cells per face edge by default
 or 1024 for high detail. Ground resolution depends on planetary radius.
-See the [world engine decisions and remaining work](../plans/world-engine.md).
+See the [physical model](WORLD_MODEL.md) and [remaining world engine work](../plans/world-engine.md).
 
 ### Source and budgets
 

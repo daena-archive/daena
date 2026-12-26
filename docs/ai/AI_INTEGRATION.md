@@ -22,8 +22,8 @@ filesystem API, network capability, or mutation authority.
 
 The shell and embedded Writing editor support text generation, retrieval
 and proposal review. Semantic indexing supports manual builds and opt-in automatic updates.
-See the [phase status](../plans/ai.md#text-and-retrieval-priorities) and
-[remaining release checks](../plans/ai.md#pending-evidence) for verification
+See the [text and retrieval priorities](../plans/ai.md#text-and-retrieval-priorities) and
+[remaining release checks](../plans/ai.md#ai-6-checks-before-release) for verification
 scope and dependencies.
 
 ### Current provider architecture
@@ -1010,9 +1010,9 @@ and review alive while the Writing editor stays in the webview pool.
 Closing or evicting that editor cancels its outstanding requests.
 
 Contract tests cover event ordering, queue limits, cancellation and
-deadlines. [AI-6](../plans/ai.md#ai-6--desktop-and-live-provider-evidence)
-records the native editor, integrated save, local-provider and authenticated
-remote checks, plus remaining platform coverage.
+deadlines. The [AI-6 release checks](../plans/ai.md#ai-6-checks-before-release)
+cover credentials and live providers. Repeat the [integrated checks](../plans/ai.md#integrated-save-and-index-checks)
+for editor, save and index changes.
 
 ---
 

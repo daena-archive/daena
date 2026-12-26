@@ -22,63 +22,6 @@ See [remaining work](#remaining-work) for epoch behavior, resource limits
 and hazards. The [physical-world roadmap](PHYSICAL_WORLD_ROADMAP.md) covers
 the author’s decisions about events, consequences and roads.
 
-## Decisions
-
-### World identity and ownership
-
-- [ADR 0004](../adr/0004-physical-world-authority-and-determinism.md) governs
-  authority and determinism. Accept a complete, validated world atomically.
-  Cancellation or failure leaves no new map.
-- One immutable `DAENAPW2` source owns the resolved causes, tectonic record,
-  reference water inventory, canonical elevations and generation hashes.
-  Reject unsupported or inconsistent sources. Do not reinterpret
-  `DAENAPW1` or migrate old feature identifiers by proximity.
-- The same settings, seed and contract versions must reproduce the same
-  world across worker counts, reloads and cache states. Rebuilding from
-  accepted elevation must reproduce the original physical fields without
-  a second erosion history.
-- During the pre-release V2 realism pass, keep versions unchanged. There
-  are no existing V2 worlds to migrate. Revisit compatibility before
-  distributing worlds that authors need to retain.
-- The [portable checkpoint](../storage/STORAGE.md) must suffice to recover
-  a clean project. Derived views, Atlas detail and caches are disposable.
-  Authored overlays, detached geometry, links and materialized events
-  survive a rebuild. Detaching geometry makes an independent authored copy.
-
-### Geography and product boundaries
-
-- The equiangular cube sphere defines physical geography. Use actual
-  surface areas and ground distances across seams, at the poles and on
-  planets of different sizes. Product resolutions are 512 cells per face
-  edge by default and 1024 for high detail.
-- The world engine owns physical causes and outcomes. Maps and Atlas
-  may present estimates, but must distinguish them from modelled values.
-  Keep physical inputs separate from artistic offsets and display choices.
-- Find Place, routes, claims, regions and event locations use canonical
-  cells. Raster resolution and zoom cannot change feature identity. A
-  missing feature stays unresolved at an epoch where it no longer exists.
-  A selection saved as authored geometry keeps its original extent.
-- Point queries report the containing cell's routed discharge. Only the
-  display raster interpolates it. A river cell must have an outgoing
-  channel. Neither a receiving ocean cell nor a lake counts as a river.
-- Hazard fields describe rates or potential. Event sampling and the
-  product's selection of notable storms are separate from the physical
-  census. Only explicit acceptance creates history. Never regenerate an
-  accepted event to match a newer model or alter a road because of a hazard.
-
-### Epochs
-
-Physical time is a signed offset from the reference world. Epoch zero
-must reproduce the accepted present exactly. A direct seek and playback
-from either direction must agree at the same offset.
-
-Keep bedrock, tectonics and reference elevations fixed. Temperature
-forcing, lagged land ice and thermal expansion can change sea level,
-coastlines, climate, rivers, lakes, biomes and climate-dependent hazards.
-Floating ice and stored land ice have different effects on sea level.
-An imposed temperature offset is distinct from the resulting global
-temperature change.
-
 ### Release checks
 
 Keep the [Maps budgets](../maps/MAPS.md#source-and-budgets) at both
@@ -92,6 +35,12 @@ worker-count identity, cold and warm caches, cancellation and epoch path
 independence. For durable changes, verify checkpoint recovery after deleting
 `.daena/` in a disposable project, including authored content, external
 edits and malformed input.
+
+Follow [ADR 0004](../adr/0004-physical-world-authority-and-determinism.md)
+and the [physical model](../maps/WORLD_MODEL.md). During the pre-release
+V2 realism pass keep versions unchanged. Before distribution, review
+compatibility with accepted hashes. Reject unsupported sources and never
+reassign feature IDs by proximity.
 
 ## Remaining work
 

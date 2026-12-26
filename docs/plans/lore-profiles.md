@@ -67,28 +67,24 @@ only reads. Always display the active calendar and date when applicable.
 | Fix a recorded mistake | Edit the history entry | Show the original date, source and affected fields. Update only that entry. |
 | Inspect a past chapter | Select a date or history entry | Reconstruct the values and derived results. Offer a clear return to Latest. |
 
-Preselect an explicit viewing date, or use the event's date. From Latest,
-require a date or event. **Retire automatic year advancement** for new
-edits. Preserve every existing row, including previously generated years.
-Keep starting values read-only after history begins pending the correction
-decision below. No silent switch between an initial correction and growth.
-
-Use one draft per change across groups. Show **Save 2 changes** with the
-date and field diffs. A second manual change on the same date opens the
-existing manual entry. Keep event entries separate. For collisions on the
-same field, show the order and final effective value before saving. Compute
-edits against the state just before the target row, preserving unrelated
-same-day patches and later results. Offer a reason-only edit on an existing
-entry. Prevent empty new entries. Explicitly confirm removal of the final
-patch. Preview downstream effects of backdating, removal and unlinking.
-
-Show date, field transitions, reason and event link in History. An event
-change uses the Timeline participant editor with a return path to the
-same Profile. Moving an event moves its effects. Identify unresolved
-events and invalid rows and keep them out of calculated values. Preserve
-independent participant saves and the existing Save, Discard and Cancel
-guard across Escape, navigation, date changes and closing. On a conflicting
-revision, preserve the draft and show which saved values changed.
+- From Latest, require a date or event. Check that an explicit viewing
+  date or event preselects the right day, no year advances automatically
+  and existing generated years survive. Starting values should lock
+  after history begins pending the correction decision below.
+- Review a draft across groups. Verify **Save 2 changes**, date and field
+  differences. Reopen the same manual entry for a second change that day.
+  Check separate event rows, collision order and final values. Compare
+  each edit with the state immediately before that row. Preserve unrelated
+  same-day patches and later results.
+- Test reason-only edits, empty new entries and confirmation before
+  removing the last patch. Check downstream previews for backdating,
+  removal and unlinking. Verify history transitions, reasons, event links
+  and a return path from the Timeline participant editor.
+- Move an event and check its effects move too. Exclude unresolved events
+  and invalid rows from calculations. Check independent participant saves
+  and Save, Discard and Cancel on Escape, navigation, date changes and
+  close. A conflicting revision must preserve the draft and identify
+  changed saved values.
 
 **Desktop acceptance.** Verify the Mira example, two steppers plus a typed edit in a single
 save, two events and a manual entry on one date, invalid days, custom
@@ -139,16 +135,13 @@ from setup preserves the in-progress draft.
 | Edit project preset | Preview the effect on future Profiles. Offer **Save as copy**. Existing Profiles retain all of their values, structure and rules. |
 | Restore bundled preset | Show differences from shipped defaults and confirm. Restore visibility. Bundled presets may be hidden. Only user presets may be deleted, with confirmation. |
 
-Use a searchable grouped field list, a focused editor for one field and
-a live sample Profile. Stack them at narrow widths. Support keyboard
-reordering, duplication and undo within a draft. Reveal relevant settings
-by kind. Edit ordered ranks as rows, defaults using the real value control,
-and point pools beside the calculated total. Let authors set optional
-strength and weakness bands with examples at each boundary. Flag overlapping
-bands and out-of-range thresholds. Insert formula references by
-field name while retaining stable IDs. Show sample results, missing inputs,
-cycles and incompatible defaults at the affected fields. Never silently
-clamp an authored default during a scale change.
+Check the grouped list, field editor and sample at narrow widths.
+Test keyboard reordering, duplication and draft undo. Edit ordered
+ranks as rows, defaults with the value control and pools beside totals.
+Check band boundaries, overlaps and out-of-range thresholds. Enter
+formula references by name and verify stable IDs, missing inputs,
+cycles, sample results and incompatible defaults. A scale change must
+never silently clamp an authored default.
 
 **Desktop acceptance.** Duplicate Fantasy Character, rename Magic, add Dreamwalking,
 edit a rank scale, create a formula by name and change the budget. Create

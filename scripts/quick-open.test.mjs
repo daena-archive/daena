@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { groupQuickOpenItems, moveQuickOpenIndex, rankQuickOpenItems } from "../src/lib/quick-open/model.ts";
+import { setDisplayLanguage } from "../src/lib/i18n/index.ts";
+import {
+  groupQuickOpenItems,
+  moveQuickOpenIndex,
+  quickOpenCreation,
+  quickOpenDestination,
+  rankQuickOpenItems,
+} from "../src/lib/quick-open/model.ts";
 
 const items = [
   {
@@ -40,6 +47,37 @@ assert.deepEqual(
   ["Results", "Destinations", "Commands"],
   "groups retain the product-defined order",
 );
+
+for (const [section, description, term] of [
+  ["home", "Recent entries and workspaces", "recent activity"],
+  ["lore", "People, places and factions", "cultures"],
+  ["houses", "Family trees and lineages", "kinship"],
+  ["timeline", "Events, eras and calendars", "chronology"],
+  ["writing", "Manuscripts and reference pages", "beside the world"],
+  ["language", "Writing systems, grammar and vocabulary", "sounds"],
+  ["maps", "Canvases and physical worlds", "geographic links"],
+]) {
+  const item = { ...items[0], ...quickOpenDestination(section) };
+  assert.equal(item.description, description);
+  assert.deepEqual(rankQuickOpenItems([item], term), [item]);
+  assert.deepEqual(rankQuickOpenItems([item], "workspace"), [item]);
+}
+const moduleName = "The Lantern · {0} / 海";
+for (const [language, summary, formerTerm, createTerm] of [
+  ["en", "Family trees and lineages", "kinship", "open focused creation"],
+  ["ja", "家系図と血統", "血縁関係", "このテンプレートで作成"],
+]) {
+  setDisplayLanguage(language);
+  const houses = { ...items[0], ...quickOpenDestination("houses") };
+  const create = { ...items[0], ...quickOpenCreation(moduleName, ["custom-template"]) };
+  assert.equal(houses.description, summary);
+  assert.equal(create.description, moduleName, "extension label is opaque");
+  for (const query of [createTerm, "custom-template", moduleName]) {
+    assert.deepEqual(rankQuickOpenItems([houses, create], query), [create]);
+  }
+  assert.deepEqual(rankQuickOpenItems([houses, create], formerTerm), [houses]);
+}
+setDisplayLanguage("en");
 
 const shell = await readFile(new URL("../src/routes/+page.svelte", import.meta.url), "utf8");
 const quickOpen = await readFile(new URL("../src/lib/shell/QuickOpen.svelte", import.meta.url), "utf8");

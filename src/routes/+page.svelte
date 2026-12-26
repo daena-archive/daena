@@ -124,7 +124,6 @@ import {
   WRITING_HOST_SURFACE,
   schemaEntityTypeIds,
   viewRenderer,
-  workspaceDescription,
   workspaceSectionLabel,
 } from "$lib/modules/workspace-presentation";
 import {
@@ -205,7 +204,12 @@ import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
 import { DEFAULT_TYPE_COLOR } from "$lib/entity-colors/presets";
 import { FALLBACK_ICON } from "$lib/entity-icons/catalog";
 import { trapModalTab } from "$lib/shell/modalFocus";
-import { rankQuickOpenItems, type QuickOpenItem } from "$lib/quick-open/model";
+import {
+  quickOpenCreation,
+  quickOpenDestination,
+  rankQuickOpenItems,
+  type QuickOpenItem,
+} from "$lib/quick-open/model";
 import SchemaFieldInput from "$lib/schema-workbench/SchemaFieldInput.svelte";
 import {
   overlayValidationStatus,
@@ -4161,16 +4165,14 @@ function quickOpenItems(): QuickOpenItem[] {
       id: "destination:home",
       category: "Destinations",
       label: $ui("Project Home"),
-      description: $ui("Overview, workspaces, and recent activity"),
-      keywords: ["home", "overview"],
+      ...quickOpenDestination("home"),
       action: { kind: "destination", destination: "home" },
     },
     ...workspaceNavigationItems().map((item): QuickOpenItem => ({
       id: `destination:${item.key}`,
       category: "Destinations",
       label: item.title,
-      description: $ui("{0} workspace", workspaceDescription(item.section)),
-      keywords: [item.section, "workspace"],
+      ...quickOpenDestination(item.section),
       action: { kind: "destination", destination: `navigation:${item.key}` },
     })),
     ...pluginViews().map((item): QuickOpenItem => ({
@@ -4188,8 +4190,11 @@ function quickOpenItems(): QuickOpenItem[] {
       id: `create:${option.key}`,
       category: "Create",
       label: $ui("Create {0}", templateName(option)),
-      description: $ui("{0} · open focused creation", $manifestText(option.module.id, "module", option.module.id, option.module.name)),
-      keywords: [option.module.name, option.template.entityType, templateDescription(option)],
+      ...quickOpenCreation($manifestText(option.module.id, "module", option.module.id, option.module.name), [
+        option.module.name,
+        option.template.entityType,
+        templateDescription(option),
+      ]),
       icon: presentation.icon,
       pluginId: presentation.pluginId,
       iconColor: presentation.iconColor,
@@ -4208,9 +4213,9 @@ function quickOpenItems(): QuickOpenItem[] {
     {
       id: "command:archive",
       category: "Commands",
-      label: "Open Archive",
-      description: "Review and restore archived entries",
-      keywords: ["restore", "archived", "recover"],
+      label: $ui("Open Archive"),
+      description: $ui("Review and restore archived entries"),
+      keywords: ["Open Archive", "restore", "archived", "recover"],
       action: { kind: "command", command: "archive" },
     },
     {
@@ -4273,7 +4278,10 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
       await target.handleMapsNavigation(action);
       return;
     }
-  } else if (entityId !== undefined && locations.redirectEntry(loc, entityId)) return;
+  } else if (entityId !== undefined && locations.redirectEntry(loc, entityId)) {
+    if (focusedLocation() !== loc) await focusActiveGroupPanel();
+    return;
+  }
   const run = async (loc: LocationStore) => {
     if (action.kind === "entity") {
       if (matchedEntity) await loc.selectSearchResult(matchedEntity);
@@ -4315,13 +4323,14 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
         : action.kind === "destination" && action.destination === "home"
           ? "home"
           : undefined;
-  if (intent !== "current")
+  if (intent !== "current") {
     await openInNewTab(
       run,
       { dedupe: !workspaceDestination, entityId, destination, group: intent === "side" ? "other" : "same" },
       loc,
     );
-  else await run(loc);
+    if (focusedLocation() !== loc) await focusActiveGroupPanel();
+  } else await run(loc);
 }
 
 function returnToWritingActions(loc: LocationStore, entityId: string) {

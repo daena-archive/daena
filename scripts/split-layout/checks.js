@@ -1,4 +1,4 @@
-import { mount, unmount, flushSync } from "svelte";
+import { mount, unmount, flushSync, tick } from "svelte";
 import { initializePluginTheme } from "../../packages/modules/plugin-theme.ts";
 import { applyPluginAppearance } from "../../packages/plugin-sdk/src/theme.ts";
 import { applyThemePreference, resolveAppliedTokens } from "$lib/theme.ts";
@@ -15,6 +15,7 @@ import ProfileEditor from "$lib/lore/ProfileEditor.svelte";
 import { BUNDLED_PROFILE_PRESET_SEEDS } from "$lib/lore/profilePresetSeed.ts";
 import { bundledPresetDocument } from "$lib/lore/profilePresets.ts";
 import GlobalToolbar from "$lib/shell/GlobalToolbar.svelte";
+import QuickOpen from "$lib/shell/QuickOpen.svelte";
 import Guide from "$lib/guides/WorkspaceGuide.svelte";
 import { timelineGuideSteps } from "$lib/guides/timeline.ts";
 import "$lib/shell/controls.css";
@@ -335,9 +336,78 @@ async function readArticle() {
   });
 }
 
+async function quickOpen() {
+  pane.style.width = "610px";
+  const source = document.createElement("button");
+  const destination = document.createElement("button");
+  pane.append(source, destination);
+  source.focus();
+  const items = Array.from({ length: 20 }, (_, i) => ({
+    id: String(i),
+    category: "Results",
+    label: i === 19 ? "海".repeat(70) : "Entry " + i,
+    description: "Person",
+    action: { kind: "entity", entityId: String(i) },
+  }));
+  const opened = [];
+  let closed = false;
+  const props = {
+    items,
+    query: "",
+    isMac: true,
+    loading: false,
+    onQueryChange: () => {},
+    onClose: () => (closed = true),
+    onSelect: (item, intent) => opened.push([item.id, intent]),
+  };
+  const app = mount(QuickOpen, { target: pane, props });
+  await tick();
+  await tick();
+  const input = get("#quick-open-query");
+  const key = async (key, options = {}) => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
+    await tick();
+  };
+  const selected = (index) => {
+    const row = get('.quick-open-item[aria-selected="true"]');
+    const bounds = box(".quick-open-results");
+    const rect = row.getBoundingClientRect();
+    check(row.id === "quick-open-item-" + index && input.getAttribute("aria-activedescendant") === row.id, "active result");
+    check(rect.top >= bounds.top && rect.bottom <= bounds.bottom, "active result scrolled out of view");
+    check(rect.right <= box(".open-side").left, "side action overlaps label");
+  };
+  try {
+    check(document.activeElement === input, "Quick Open search focus");
+    await key("End");
+    selected(19);
+    await key("ArrowDown");
+    selected(0);
+    await key("ArrowUp");
+    selected(19);
+    await key("Enter", { isComposing: true });
+    await key("Enter", { metaKey: true });
+    await key("Home");
+    selected(0);
+    await key("Enter", { altKey: true });
+    check(JSON.stringify(opened) === '[["19","new-tab"],["0","side"]]', "Quick Open keyboard intents");
+    await key("Escape");
+    check(closed, "Escape dismisses Quick Open");
+  } finally {
+    // Routing runs as soon as the overlay is gone. A delayed focus would switch back to the source.
+    const removal = unmount(app);
+    check(document.activeElement === source, "Quick Open restores its opener");
+    destination.focus();
+    await removal;
+    await tick();
+    check(document.activeElement === destination, "Quick Open stole focus from the other group");
+    pane.replaceChildren();
+  }
+}
+
 async function run() {
   checkAppearance();
   await readArticle();
+  await quickOpen();
   // WebKit can ignore min-height on a native select even when the CSS matches.
   pane.style.width = "240px";
   pane.innerHTML = `<select class="control-field"><option>Current version</option></select>

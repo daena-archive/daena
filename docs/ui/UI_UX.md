@@ -390,6 +390,13 @@ the query brings back the collection's groups and, if the scope and sort
 are unchanged, the previous page and scroll position. **Clear filters**
 removes both the search and type exclusions.
 
+Quick Open lists recent entries first when available. Destinations describe
+what opens there. Creation actions show the owning module below the template
+name. Earlier descriptions still match searches. Use Up and Down to move
+through results, Home and End to jump to the first and last, and Enter to
+open the highlighted result. Cmd+Enter on macOS or Ctrl+Enter on Windows
+and Linux opens an entry in a new tab.
+
 Opening an entry from Home or Quick Open selects the entry as its workspace
 opens. If the workspace is disabled, the shortcut points to **Project →
 Extensions**. A creation shortcut with no matching template explains what

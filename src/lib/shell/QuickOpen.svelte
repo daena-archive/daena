@@ -22,21 +22,28 @@ interface Props {
 let { query, items, loading, isMac, onQueryChange, onSelect, onClose }: Props = $props();
 let dialog = $state<HTMLElement | null>(null);
 let searchInput = $state<HTMLInputElement | null>(null);
-let activeIndex = $state(0);
+let results = $state<HTMLElement | null>(null);
+let activeId = $state<string | null>(null);
 let groups = $derived(groupQuickOpenItems(items));
 let orderedItems = $derived(groups.flatMap((group) => group.items));
 
+// A late search result or namesake excerpt can change the order under the cursor.
+let activeIndex = $derived(
+  orderedItems.length ? Math.max(0, orderedItems.findIndex((item) => item.id === activeId)) : -1,
+);
+
 $effect(() => {
   void query;
-  void orderedItems;
-  activeIndex = orderedItems.length > 0 ? 0 : -1;
+  activeId = null;
+  if (results) results.scrollTop = 0;
 });
 
 onMount(() => {
   const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   void tick().then(() => searchInput?.focus());
   return () => {
-    void tick().then(() => returnFocus?.focus());
+    // Restore before the shell routes a selection. A later focus can reactivate the source group.
+    returnFocus?.focus({ preventScroll: true });
   };
 });
 
@@ -53,26 +60,29 @@ function itemIcon(item: QuickOpenItem) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.defaultPrevented) return;
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
     onClose();
     return;
   }
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+  if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && orderedItems.length) {
     event.preventDefault();
-    activeIndex = moveQuickOpenIndex(activeIndex, event.key === "ArrowDown" ? 1 : -1, orderedItems.length);
-    document.getElementById(`quick-open-item-${activeIndex}`)?.scrollIntoView({ block: "nearest" });
-    return;
-  }
-  if (event.key === "Home" && orderedItems.length > 0) {
-    event.preventDefault();
-    activeIndex = 0;
-    return;
-  }
-  if (event.key === "End" && orderedItems.length > 0) {
-    event.preventDefault();
-    activeIndex = orderedItems.length - 1;
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? orderedItems.length - 1
+          : moveQuickOpenIndex(activeIndex, event.key === "ArrowDown" ? 1 : -1, orderedItems.length);
+    activeId = orderedItems[next].id;
+    const focusRow = event.target instanceof Element && event.target.closest(".quick-open-row");
+    // Revealing the side action can wrap a long label. Measure the finished row.
+    void tick().then(() => {
+      const row = results?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+      if (focusRow) row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+    });
     return;
   }
   if (
@@ -113,12 +123,27 @@ function handleKeydown(event: KeyboardEvent) {
         autocomplete="off"
         placeholder={$ui("Find entries, destinations, templates, and commands")}
         oninput={(event) => onQueryChange(event.currentTarget.value)} />
-      {#if query}<button class="clear-query" type="button" aria-label={$ui("Clear query")} onclick={() => onQueryChange("")}
-          ><X size={15} strokeWidth={1.8} aria-hidden="true" /></button
-        >{/if}<kbd>{$ui("Esc")}</kbd>
+      {#if query}
+        <button
+          class="clear-query"
+          type="button"
+          aria-label={$ui("Clear query")}
+          onclick={() => {
+            onQueryChange("");
+            searchInput?.focus();
+          }}>
+          <X size={15} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      {/if}
+      <kbd>{$ui("Esc")}</kbd>
     </header>
 
-    <div id="quick-open-results" class="quick-open-results" role="listbox" aria-label={$ui("Quick Open results")}>
+    <div
+      bind:this={results}
+      id="quick-open-results"
+      class="quick-open-results"
+      role="listbox"
+      aria-label={$ui("Quick Open results")}>
       {#if loading}<div class="quick-open-loading" role="status">{$ui("Searching project…")}</div>{/if}
       {#each groups as group}
         <section class="quick-open-group" role="group" aria-labelledby={`quick-open-${group.category.toLowerCase()}`}>
@@ -127,17 +152,17 @@ function handleKeydown(event: KeyboardEvent) {
             {@const index = orderedItems.indexOf(item)}
             {@const Icon = itemIcon(item)}
             {@const showSide = index === activeIndex && supportsSide(item)}
-            <div class="quick-open-row">
+            <div class="quick-open-row" class:active={index === activeIndex}>
               <button
-                class:with-side={showSide}
                 id={`quick-open-item-${index}`}
                 type="button"
                 role="option"
                 aria-selected={index === activeIndex}
-                class:active={index === activeIndex}
                 class="quick-open-item"
-                onfocus={() => (activeIndex = index)}
-                onmousemove={() => (activeIndex = index)}
+                onfocus={() => (activeId = item.id)}
+                onmousemove={(event) => {
+                  if (event.movementX || event.movementY) activeId = item.id;
+                }}
                 onmousedown={(event) => {
                   if (event.button === 1) event.preventDefault();
                 }}
@@ -190,13 +215,18 @@ function handleKeydown(event: KeyboardEvent) {
   display: grid;
   align-items: start;
   justify-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   padding: min(14vh, 120px) 20px 20px;
   background: color-mix(in srgb, var(--ink) 34%, transparent);
   backdrop-filter: blur(3px);
 }
 .quick-open {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   width: min(680px, 100%);
-  max-height: min(680px, calc(100vh - 80px));
+  max-height: min(680px, 100%);
   overflow: hidden;
   border: 1px solid var(--line-strong);
   border-radius: 14px;
@@ -211,7 +241,7 @@ function handleKeydown(event: KeyboardEvent) {
   gap: 11px;
   padding: 0 16px;
   border-bottom: 1px solid var(--line);
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
 }
 .quick-open-search:focus-within {
   box-shadow: inset 0 -3px 0 var(--focus-ring);
@@ -223,18 +253,22 @@ function handleKeydown(event: KeyboardEvent) {
   outline: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 15px;
+  font-size: 0.9375rem;
+}
+.quick-open-search input::placeholder {
+  color: var(--secondary-ink);
+  opacity: 1;
 }
 .clear-query {
   display: grid;
-  width: 36px;
-  height: 36px;
+  width: var(--control-min-height);
+  height: var(--control-min-height);
   padding: 0;
   place-items: center;
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
   cursor: pointer;
 }
 .clear-query:hover {
@@ -246,12 +280,14 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 5px;
   background: var(--canvas);
-  color: var(--ink-faint);
-  font: 500 10px var(--font-sans);
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
   box-shadow: 0 1px 0 var(--line);
 }
 .quick-open-results {
-  max-height: min(530px, calc(100vh - 210px));
+  min-height: 0;
+  max-height: 530px;
+  overscroll-behavior: contain;
   overflow-y: auto;
   padding: 8px;
 }
@@ -260,86 +296,92 @@ kbd {
 }
 .quick-open-group h2 {
   margin: 0;
-  padding: 7px 9px 5px;
-  color: var(--ink-faint);
-  font-size: 9px;
-  letter-spacing: 0.14em;
+  padding: 6px 10px 4px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+  font-weight: 600;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 .quick-open-row {
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-radius: var(--control-radius);
 }
-.quick-open-item.with-side {
-  padding-right: 134px;
+.quick-open-row:hover {
+  background: var(--canvas);
+}
+.quick-open-row.active {
+  box-shadow: inset 3px 0 var(--link-ink);
+  background: var(--selection-bg);
+}
+.quick-open-row.active small {
+  color: var(--ink);
 }
 .open-side {
-  position: absolute;
-  top: 50%;
-  right: 9px;
-  transform: translateY(-50%);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 7px 10px;
+  min-height: var(--control-min-height);
+  margin-inline-end: 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  padding: 5px 10px;
   background: var(--surface);
-  color: var(--accent-dark);
-  font-size: 11px;
+  color: var(--link-ink);
+  font: var(--type-control);
   font-weight: 600;
   cursor: pointer;
 }
 .open-side:hover {
-  border-color: var(--accent);
+  border-color: currentColor;
 }
 .quick-open-item {
   display: grid;
-  width: 100%;
   min-width: 0;
-  min-height: 44px;
+  min-height: 50px;
   grid-template-columns: 32px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 9px;
-  padding: 9px 10px;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--control-radius);
   background: transparent;
   color: var(--ink);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
+  scroll-margin-block: 4px;
 }
-.quick-open-item:hover,
-.quick-open-item.active {
-  border-color: var(--line);
-  background: var(--surface-muted);
+.quick-open-item:focus-visible {
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: -2px;
 }
 .quick-open-icon {
   display: grid;
   width: 30px;
   height: 30px;
   place-items: center;
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   background: var(--canvas);
-  color: var(--accent-dark);
+  color: var(--link-ink);
 }
 .quick-open-item strong,
 .quick-open-item small {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .quick-open-item strong {
-  font-size: 12px;
+  font: var(--type-control);
+  font-weight: 600;
 }
 .quick-open-item small {
-  margin-top: 2px;
-  color: var(--ink-faint);
-  font-size: 10px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
 }
 .quick-open-loading,
 .quick-open-empty {
   padding: 28px 18px;
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
   text-align: center;
-  font-size: 11px;
+  font: var(--type-control);
 }
 .quick-open-empty strong,
 .quick-open-empty span {
@@ -347,19 +389,19 @@ kbd {
 }
 .quick-open-empty strong {
   margin-bottom: 5px;
-  color: var(--ink-soft);
+  color: var(--ink);
 }
 footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 4px 12px;
   min-height: 38px;
-  padding: 0 16px;
+  padding: 6px 12px;
   border-top: 1px solid var(--line);
   background: var(--canvas);
-  color: var(--ink-faint);
-  font-size: 9px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
 }
 footer span {
   display: flex;
@@ -384,7 +426,30 @@ footer span {
     max-height: calc(100vh - 20px);
   }
   .quick-open-results {
-    max-height: calc(100vh - 145px);
+    max-height: none;
+  }
+}
+@media (max-width: 540px) {
+  .quick-open-search > kbd {
+    display: none;
+  }
+  .quick-open-search input::placeholder {
+    font: var(--type-control);
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 460px) {
+  .quick-open-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .open-side {
+    justify-self: start;
+    margin: 0 0 8px 50px;
+  }
+}
+@media (forced-colors: active) {
+  .quick-open-row.active {
+    border-inline-start: 3px solid Highlight;
   }
 }
 </style>

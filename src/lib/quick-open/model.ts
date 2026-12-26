@@ -1,4 +1,6 @@
 import type { EntityTypeColor, IconRef } from "$lib/project/client";
+import { localizeUi } from "../i18n/ui.ts";
+import { workspaceSectionDescription, type WorkspaceSection } from "../modules/workspace.ts";
 
 export type QuickOpenCategory = "Results" | "Recent" | "Destinations" | "Create" | "Commands";
 
@@ -22,6 +24,44 @@ export interface QuickOpenItem {
 }
 
 const categoryOrder: QuickOpenCategory[] = ["Results", "Recent", "Destinations", "Create", "Commands"];
+
+function destinationDescription(section: WorkspaceSection) {
+  switch (section) {
+    case "lore":
+      return localizeUi("People, places and factions");
+    case "houses":
+      return localizeUi("Family trees and lineages");
+    case "timeline":
+      return localizeUi("Events, eras and calendars");
+    case "writing":
+      return localizeUi("Manuscripts and reference pages");
+    case "language":
+      return localizeUi("Writing systems, grammar and vocabulary");
+    case "maps":
+      return localizeUi("Canvases and physical worlds");
+  }
+}
+
+// Keep the former localized descriptions searchable even after shortening the rows.
+export function quickOpenDestination(section: WorkspaceSection | "home") {
+  if (section === "home") {
+    return {
+      description: localizeUi("Recent entries and workspaces"),
+      keywords: ["home", "overview", localizeUi("Overview, workspaces, and recent activity")],
+    };
+  }
+  return {
+    description: destinationDescription(section),
+    keywords: [section, "workspace", localizeUi("{0} workspace", workspaceSectionDescription(section))],
+  };
+}
+
+export function quickOpenCreation(moduleLabel: string, keywords: string[]) {
+  return {
+    description: moduleLabel,
+    keywords: [...keywords, "open focused creation", localizeUi("{0} · open focused creation", moduleLabel)],
+  };
+}
 
 function normalized(value: string) {
   return value.trim().toLocaleLowerCase();

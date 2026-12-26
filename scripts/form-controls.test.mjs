@@ -122,7 +122,7 @@ await render(
       const field = target.querySelector(selector);
       field.focus();
       assert.equal(style(field).outlineStyle, "solid", selector);
-      assert.equal(style(field).borderRadius, "8px", selector);
+      assert.equal(style(field).borderRadius, "6px", selector);
       assert.equal(style(field).width, "100%", selector);
     }
   },
@@ -142,7 +142,7 @@ await render(
   (target) => {
     const button = target.querySelector(".primary-button");
     assert.equal(button?.textContent.trim(), "Create person", target.textContent);
-    assert.equal(style(button).borderRadius, "8px");
+    assert.equal(style(button).borderRadius, "6px");
     assert.equal(style(button).padding, "8px 12px");
     assert.notEqual(style(button).backgroundColor, style(target.querySelector(".quiet-button")).backgroundColor);
   },

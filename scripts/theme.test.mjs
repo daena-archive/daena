@@ -108,6 +108,36 @@ assert.equal(overlayRoot.properties.get("--accent"), "#aa7744");
 applyThemePreference("light", overlayRoot, false, { ink: "#fffefa", surface: "#fffefa" });
 assert.equal(overlayRoot.properties.get("--ink"), BUILTIN_THEME_TOKENS.light.ink);
 
+// A valid token map need not provide a usable button or link pair.
+const role = (name) => overlayRoot.properties.get(`--${name}`);
+assert.equal(role("action-bg"), "#365342");
+assert.equal(role("action-ink"), "#fffefa");
+assert.equal(role("link-ink"), "#365342");
+applyThemePreference("system", overlayRoot, true);
+assert.equal(role("action-bg"), "#abd4ae");
+assert.equal(role("action-ink"), "#25251f");
+assert.equal(role("link-ink"), "#abd4ae");
+applyThemePreference("dark", overlayRoot, true, {
+  "accent-dark": "#efb2f2",
+  "on-bright-accent": "#fff",
+  "ink-soft": "#131f1b",
+  "ink-faint": "#00000000",
+});
+assert.equal(role("action-bg"), "#efb2f2");
+assert.equal(role("action-ink"), role("surface"));
+assert.equal(role("secondary-ink"), role("ink"));
+assert.equal(role("control-border"), role("ink"));
+applyThemePreference("light", overlayRoot, false, { "accent-dark": "#747474" });
+assert.equal(role("action-bg"), "#747474");
+assert.equal(role("link-ink"), role("ink"), "readable on the button but too faint on the canvas");
+applyThemePreference("light", overlayRoot, false, { "accent-dark": "#ffffff00", danger: "#fff" });
+assert.equal(role("action-bg"), role("ink"));
+assert.equal(role("action-ink"), role("surface"));
+assert.equal(role("link-ink"), role("ink"));
+assert.equal(role("unavailable-ink"), role("ink"));
+applyThemePreference("dark", overlayRoot, false, { ink: "#123", surface: "#123" });
+assert.equal(role("action-bg"), "#abd4ae", "invalid pack falls back without stale roles");
+
 const pluginRoot = themeRoot();
 applyPluginAppearance({ preference: "dark", resolved: "dark", tokens: BUILTIN_THEME_TOKENS.dark }, pluginRoot);
 assert.equal(pluginRoot.dataset.theme, "dark");
@@ -210,11 +240,11 @@ function cssRule(source, selector) {
   return source.slice(start, end + 1);
 }
 
-const pageSource = await readFile(new URL("../src/routes/+page.svelte", import.meta.url), "utf8");
-assert.doesNotMatch(cssRule(pageSource, ":global(:root)"), /--ink:/);
-assert.doesNotMatch(cssRule(pageSource, ':global(:root[data-theme="dark"])'), /--ink:/);
-assert.match(cssRule(pageSource, ":global(:root)"), /--theme-surface-bg: var\(--surface\)/);
-assert.match(cssRule(pageSource, ':global(:root[data-theme="dark"])'), /--shadow-sm:/);
+const sharedStyles = await readFile(new URL("../src/lib/shell/appearance.css", import.meta.url), "utf8");
+assert.doesNotMatch(cssRule(sharedStyles, ":root"), /--ink:/);
+assert.doesNotMatch(cssRule(sharedStyles, ':root[data-theme="dark"]'), /--ink:/);
+assert.match(cssRule(sharedStyles, ":root"), /--theme-surface-bg: var\(--surface\)/);
+assert.match(cssRule(sharedStyles, ':root[data-theme="dark"]'), /--shadow-sm:/);
 
 const schemaSettingsSource = await readFile(new URL("../src/lib/SchemaSettingsPanel.svelte", import.meta.url), "utf8");
 assert.match(cssRule(schemaSettingsSource, ".schema-plugin-toolbar"), /var\(--surface\)/);

@@ -2758,85 +2758,6 @@ function observePanel(panel: HTMLElement) {
   font-weight: 500;
   letter-spacing: 0;
 }
-.primary-button,
-.quiet-button {
-  border: 0;
-  border-radius: 8px;
-  cursor: pointer;
-}
-.primary-button {
-  padding: 10px 15px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: var(--accent-dark);
-  color: #fff;
-  font-weight: 700;
-  font-size: 12px;
-  box-shadow:
-    0 2px 0 #263d30,
-    0 7px 16px rgba(42, 68, 51, 0.16);
-  transition:
-    background 0.16s ease,
-    box-shadow 0.16s ease,
-    transform 0.16s ease;
-}
-.primary-button:hover {
-  background: #2b4535;
-  box-shadow:
-    0 2px 0 #263d30,
-    0 10px 20px rgba(42, 68, 51, 0.2);
-  transform: translateY(-1px);
-}
-.primary-button:active {
-  box-shadow:
-    0 1px 0 #263d30,
-    0 3px 8px rgba(42, 68, 51, 0.14);
-  transform: translateY(1px);
-}
-.primary-button:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.32);
-  outline-offset: 2px;
-}
-.primary-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-  box-shadow: none;
-  transform: none;
-}
-.quiet-button {
-  padding: 10px 12px;
-  border: 1px solid var(--theme-warning-border, #ded8cd);
-  background: var(--surface);
-  color: var(--ink-soft);
-  font-size: 12px;
-  box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
-  transition:
-    background 0.16s ease,
-    border-color 0.16s ease,
-    box-shadow 0.16s ease,
-    color 0.16s ease,
-    transform 0.16s ease;
-}
-.quiet-button:hover {
-  border-color: var(--theme-warning-border, #cbbda9);
-  background: var(--surface-muted);
-  color: var(--ink);
-  box-shadow: 0 3px 8px rgba(48, 45, 38, 0.08);
-  transform: translateY(-1px);
-}
-.quiet-button:active {
-  box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
-  transform: translateY(1px);
-}
-.quiet-button:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.24);
-  outline-offset: 2px;
-}
-.quiet-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-  box-shadow: none;
-  transform: none;
-}
 .workspace-grid.language-surface,
 .workspace-grid.writing-surface {
   flex: 1 1 auto;
@@ -4217,9 +4138,6 @@ function observePanel(panel: HTMLElement) {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   white-space: nowrap;
-}
-.primary-button:active {
-  transform: translateY(1px);
 }
 .editor-header > div:first-child {
   min-width: 0;

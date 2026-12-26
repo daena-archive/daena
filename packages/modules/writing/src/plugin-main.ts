@@ -1,4 +1,5 @@
 import { listenForPluginLanguage } from "../../plugin-i18n.ts";
+import "../../../../src/lib/shell/controls.css";
 import "./plugin.css";
 import { flushSync, mount } from "svelte";
 import manifestJson from "../manifest.json";
@@ -9,7 +10,7 @@ import {
   transferText,
   uploadAssetChunks,
 } from "../../../plugin-sdk/src/index";
-import { applyPluginAppearance } from "../../../plugin-sdk/src/theme";
+import { initializePluginTheme } from "../../plugin-theme.ts";
 import type { ModuleManifest } from "../../../module-api/src/index";
 import { setDefaultEditorHost } from "../../../../src/lib/editor/host";
 import { createBrokerEditorHost } from "../../../../src/lib/editor/broker-host.ts";
@@ -34,7 +35,7 @@ async function start(target: HTMLElement): Promise<void> {
   const transport = createBrowserPluginRpcTransport({ maxResponseBytes: WRITING_RPC_MAX_RESPONSE_BYTES });
   const client = createPluginRpcClient(transport);
   const bootstrap = await client.bootstrap();
-  applyPluginAppearance(bootstrap.appearance, document.documentElement);
+  initializePluginTheme(bootstrap.appearance);
 
   // The effective manifest carries qualified entity type ids (`daena.writing:manuscript`) and the project's
   // schema overlay, which is what stored entities match against.

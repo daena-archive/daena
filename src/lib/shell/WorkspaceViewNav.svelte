@@ -59,7 +59,7 @@ function handleKeydown(event: KeyboardEvent, index: number) {
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: var(--ink-soft);
+  color: var(--secondary-ink);
   font: inherit;
   font-size: 11px;
   font-weight: 700;
@@ -70,8 +70,8 @@ function handleKeydown(event: KeyboardEvent, index: number) {
   color: var(--ink);
 }
 .workspace-view-nav button.active {
-  background: var(--accent-dark);
-  color: var(--on-accent);
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 
 @container workbench (max-width: 760px) {

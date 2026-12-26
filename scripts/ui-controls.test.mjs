@@ -6,13 +6,17 @@ import { loadControlStyles } from "./control-styles.mjs";
 // Deliberately mount without any panel CSS. A scoped rule in the parent cannot
 // rescue an otherwise unstyled button in a child component.
 for (const theme of ["light", "dark"]) {
-  const tokens = BUILTIN_THEME_TOKENS[theme];
+  const tokens = {
+    ...BUILTIN_THEME_TOKENS[theme],
+    "action-bg": theme === "dark" ? "#abd4ae" : "#365342",
+    "action-ink": theme === "dark" ? "#25251f" : "#fffefa",
+  };
   const window = new Window();
   const { document } = window;
   await loadControlStyles(document, null, theme);
   const controls = [
     ['button class="quiet-button"', "surface", "ink"],
-    ['button class="primary-button"', "accent-dark", "on-accent"],
+    ['button class="primary-button"', "action-bg", "action-ink"],
     ['button class="danger-button"', "danger-bg", "danger"],
     ['button class="primary-button danger-button"', "danger-bg", "danger"],
     ['input class="control-field" type="text"', "canvas", "ink"],
@@ -29,11 +33,11 @@ for (const theme of ["light", "dark"]) {
     element.focus();
     const style = window.getComputedStyle(element);
     assert.equal(style.outlineStyle, "solid", label);
-    assert.equal(style.outlineColor, tokens["accent-soft"], label);
+    assert.equal(style.outlineColor, tokens["action-bg"], label);
     if (background) {
       assert.equal(style.backgroundColor, tokens[background], label);
       assert.equal(style.color, tokens[foreground], label);
-      assert.equal(style.borderRadius, "8px", label);
+      assert.equal(style.borderRadius, "6px", label);
       assert.equal(style.minHeight, "36px", label);
       if (element.localName === "button") {
         assert.equal(style.display, "inline-flex", label);
@@ -45,7 +49,7 @@ for (const theme of ["light", "dark"]) {
         if (element.localName === "select") assert.equal(style.height, "36px", label);
       }
     } else {
-      assert.equal(style.accentColor, tokens["accent-dark"], label);
+      assert.equal(style.accentColor, tokens["action-bg"], label);
       assert.equal(style.width, "16px", label);
       assert.equal(style.height, style.width, label);
       assert.equal(style.flexShrink, "0", label);
@@ -78,7 +82,7 @@ for (const theme of ["light", "dark"]) {
   assert.equal(compact.minHeight, "22px");
   for (const element of document.querySelectorAll("button[aria-label], input")) {
     const style = window.getComputedStyle(element);
-    assert.notEqual(style.borderRadius, "8px", element.outerHTML);
+    assert.notEqual(style.borderRadius, "6px", element.outerHTML);
     assert.notEqual(style.width, "100%", element.outerHTML);
   }
   await window.happyDOM.close();

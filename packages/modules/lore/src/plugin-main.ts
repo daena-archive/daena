@@ -1,7 +1,7 @@
 import { listenForPluginLanguage } from "../../plugin-i18n.ts";
 import "./plugin.css";
 import manifestJson from "../manifest.json";
-import { applyPluginAppearance } from "../../../plugin-sdk/src/theme";
+import { initializePluginTheme } from "../../plugin-theme.ts";
 import {
   createBrowserPluginRpcTransport,
   createPluginRpcClient,
@@ -59,7 +59,7 @@ async function start() {
   if (!root) throw new Error("World graph root is missing");
   const client = createPluginRpcClient(createBrowserPluginRpcTransport());
   const bootstrap = await client.bootstrap();
-  applyPluginAppearance(bootstrap.appearance, document.documentElement);
+  initializePluginTheme(bootstrap.appearance);
   // Key events in this webview never reach the shell.
   window.addEventListener("keydown", (event) => forwardLoreTabShortcut(client, event), true);
   const source = await createLoreGraphSource(client, manifest);

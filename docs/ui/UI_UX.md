@@ -49,6 +49,15 @@ keeps a project override such as Hero. Installed extensions supply their own
 See the [development checks](../../README.DEV.md#ui-translation-checks) and
 [work before a third language](../plans/localization.md).
 
+## Appearance
+
+The launcher uses the application theme. An open project can follow that
+choice or override it. The shell and bundled views update together when the
+mode or pack changes. A pack can supply a usable button color that is too
+faint for a link on paper. Links and button labels use readable fallback
+colors independently, leaving the rest of the pack in place. See the
+[theme pack contract](../plugins/PLUGIN_PLATFORM.md#13-theme-packs).
+
 ## Shared lifecycle
 
 Every first-party workspace uses the same actions:

@@ -193,6 +193,39 @@ function contrastRatio(a: string, b: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+// These roles are private to the bundled UI. Only ink, surface and canvas are
+// guaranteed to form readable pairs in a valid pack. Other tokens can even be
+// translucent, so check each use independently after applying the overlay.
+export function applyThemeRoles(mode: ResolvedTheme, tokens: ThemeTokenMap, root: ThemeRoot): void {
+  const { ink, surface, canvas } = tokens;
+  const opaque = (color: string) => color.length !== 9 || color.endsWith("ff");
+  const readable = (color: string, background: string) =>
+    opaque(color) && contrastRatio(color, background) >= MIN_TEXT_CONTRAST;
+  const onPaper = (color: string, minimum = MIN_TEXT_CONTRAST) =>
+    opaque(color) && [surface, canvas].every((bg) => contrastRatio(color, bg) >= minimum);
+  const dark = mode === "dark";
+  const accent = tokens["accent-dark"];
+  const emphasis = dark && accent === BUILTIN_THEME_TOKENS.dark["accent-dark"] ? "#abd4ae" : accent;
+  const link = onPaper(emphasis) ? emphasis : ink;
+  const fill = onPaper(emphasis, MIN_CHROME_CONTRAST) ? emphasis : ink;
+  const foreground = [tokens[dark ? "on-bright-accent" : "on-accent"], surface, ink].find((color) =>
+    readable(color, fill),
+  );
+  const border = [tokens["line-strong"], tokens["ink-faint"], tokens["ink-soft"]].find((color) =>
+    onPaper(color, MIN_CHROME_CONTRAST),
+  );
+  const roles = {
+    "action-bg": foreground ? fill : ink,
+    "action-ink": foreground ?? surface,
+    "link-ink": link,
+    "secondary-ink": onPaper(tokens["ink-soft"]) ? tokens["ink-soft"] : ink,
+    "unavailable-ink": onPaper(tokens.danger) ? tokens.danger : ink,
+    "control-border": border ?? ink,
+    "focus-ring-strong": link,
+  };
+  for (const [role, value] of Object.entries(roles)) root.style.setProperty(`--${role}`, value);
+}
+
 function mergeResolvedTokens(resolved: ResolvedTheme, overlay: Record<string, string>): ThemeTokenMap {
   const merged: ThemeTokenMap = { ...BUILTIN_THEME_TOKENS[resolved] };
   for (const [key, value] of Object.entries(overlay)) {
@@ -257,6 +290,8 @@ export function applyThemePreference(
   root.dataset.theme = resolved;
   root.dataset.themePreference = preference;
   root.style.colorScheme = resolved;
-  applyThemeTokens(resolveAppliedTokens(resolved, overlay), root);
+  const tokens = resolveAppliedTokens(resolved, overlay);
+  applyThemeTokens(tokens, root);
+  applyThemeRoles(resolved, tokens, root);
   return resolved;
 }

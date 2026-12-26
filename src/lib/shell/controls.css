@@ -11,7 +11,7 @@
 }
 
 :where(button, input, select, textarea) {
-  accent-color: var(--accent-dark);
+  accent-color: var(--action-bg);
 }
 
 :where(button:disabled, input:disabled, select:disabled, textarea:disabled) {
@@ -28,20 +28,20 @@ button:where(.primary-button, .quiet-button, .danger-button) {
   gap: 6px;
   min-height: var(--control-min-height, 36px);
   padding: 8px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
   background: var(--surface);
   color: var(--ink);
-  font-size: 12px;
+  font: var(--type-control);
   font-weight: 600;
-  line-height: 1.4;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
 button:where(.primary-button) {
   border-color: transparent;
-  background: var(--accent-dark);
-  color: var(--on-accent);
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 
 /* A destructive confirmation may also be the primary action. */
@@ -52,8 +52,7 @@ button:where(.danger-button) {
 }
 
 button:where(.primary-button, .quiet-button, .danger-button):enabled:hover {
-  border-color: var(--accent-soft);
-  box-shadow: var(--shadow-sm);
+  border-color: currentColor;
 }
 
 button:where(.primary-button, .quiet-button, .danger-button):enabled:active {
@@ -75,11 +74,11 @@ textarea,
   min-width: 0;
   min-height: var(--control-min-height, 36px);
   padding: 9px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
   background: var(--canvas);
   color: var(--ink);
-  font: inherit;
+  font: var(--type-control);
 }
 
 textarea {
@@ -94,7 +93,8 @@ textarea {
 
 textarea::placeholder,
 input.control-field::placeholder {
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
+  opacity: 1;
 }
 
 input.choice-input {

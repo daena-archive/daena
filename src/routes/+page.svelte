@@ -198,6 +198,7 @@ import { canEditLoreProfile as entityTypeCanHaveProfile } from "$lib/lore/profil
 import { notifyProfileTimelineChanged } from "$lib/lore/profileStore";
 import { backupSummary, backupView, monitorBackup, refreshBackup } from "$lib/git/backup";
 import StatusCenter, { type StatusCenterItem, type StatusCenterTone } from "$lib/shell/StatusCenter.svelte";
+import "$lib/shell/appearance.css";
 import "$lib/shell/controls.css";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
@@ -7109,48 +7110,14 @@ function panelId(group: ShellTabGroup) {
   box-sizing: border-box;
 }
 :global(:root) {
-  --theme-surface-bg: var(--surface);
-  --theme-muted-bg: var(--surface-muted);
-  --theme-neutral-border: var(--line);
-  --theme-neutral-border-strong: var(--line-strong);
-  --theme-neutral-text: var(--ink);
-  --theme-neutral-text-soft: var(--ink-soft);
-  --theme-neutral-text-muted: var(--ink-faint);
-  --theme-danger-bg: var(--danger-bg);
-  --theme-danger-border: var(--danger-line);
-  --theme-danger-text: var(--danger);
-  --theme-success-bg: var(--success-bg);
-  --theme-success-border: var(--success-line);
-  --theme-success-text: var(--success);
-  --theme-warning-bg: var(--warning-bg);
-  --theme-warning-border: var(--warning-line);
-  --theme-warning-text: var(--warning);
-  --theme-info-bg: var(--info-bg);
-  --theme-info-border: var(--info-line);
-  --theme-info-text: var(--info);
-  --focus-ring: color-mix(in srgb, var(--accent-soft) 72%, transparent);
-  --focus-ring-strong: var(--accent-soft);
-  --control-min-height: 36px;
-  --touch-target-min: 44px;
   --rail-width: 220px;
   --rail-collapsed-width: 56px;
-  --shadow-sm: 0 2px 8px rgba(38, 42, 33, 0.05);
-  --shadow-md: 0 8px 24px rgba(38, 42, 33, 0.12);
-  --shadow-lg: 0 18px 50px rgba(38, 42, 33, 0.08);
-  --font-display: Georgia, serif;
-  color-scheme: light;
-}
-:global(:root[data-theme="dark"]) {
-  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.22);
-  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.28);
-  --shadow-lg: 0 22px 70px rgba(0, 0, 0, 0.34);
-  color-scheme: dark;
 }
 :global(body) {
   margin: 0;
   background: var(--canvas);
   color: var(--ink);
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
 }
 .studio-shell {
   /* The outer shell includes the rail. Each location measures its own available width. */
@@ -7229,85 +7196,6 @@ function panelId(group: ShellTabGroup) {
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.18em;
-}
-.primary-button,
-.quiet-button {
-  border: 0;
-  border-radius: 8px;
-  cursor: pointer;
-}
-.primary-button {
-  padding: 10px 15px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: var(--accent-dark);
-  color: #fff;
-  font-weight: 700;
-  font-size: 12px;
-  box-shadow:
-    0 2px 0 #263d30,
-    0 7px 16px rgba(42, 68, 51, 0.16);
-  transition:
-    background 0.16s ease,
-    box-shadow 0.16s ease,
-    transform 0.16s ease;
-}
-.primary-button:hover {
-  background: #2b4535;
-  box-shadow:
-    0 2px 0 #263d30,
-    0 10px 20px rgba(42, 68, 51, 0.2);
-  transform: translateY(-1px);
-}
-.primary-button:active {
-  box-shadow:
-    0 1px 0 #263d30,
-    0 3px 8px rgba(42, 68, 51, 0.14);
-  transform: translateY(1px);
-}
-.primary-button:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.32);
-  outline-offset: 2px;
-}
-.primary-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-  box-shadow: none;
-  transform: none;
-}
-.quiet-button {
-  padding: 10px 12px;
-  border: 1px solid var(--theme-warning-border, #ded8cd);
-  background: var(--surface);
-  color: var(--ink-soft);
-  font-size: 12px;
-  box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
-  transition:
-    background 0.16s ease,
-    border-color 0.16s ease,
-    box-shadow 0.16s ease,
-    color 0.16s ease,
-    transform 0.16s ease;
-}
-.quiet-button:hover {
-  border-color: var(--theme-warning-border, #cbbda9);
-  background: var(--surface-muted);
-  color: var(--ink);
-  box-shadow: 0 3px 8px rgba(48, 45, 38, 0.08);
-  transform: translateY(-1px);
-}
-.quiet-button:active {
-  box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
-  transform: translateY(1px);
-}
-.quiet-button:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.24);
-  outline-offset: 2px;
-}
-.quiet-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-  box-shadow: none;
-  transform: none;
 }
 /* Language and Writing are native webviews, which the page cannot scroll under: their sections fill the
    viewport, and the collection list and the webview each scroll inside their own column.
@@ -7534,11 +7422,6 @@ function panelId(group: ShellTabGroup) {
 :global(body.modal-open) {
   overflow: hidden;
 }
-.primary-button:active {
-  transform: translateY(1px);
-}
-.primary-button,
-.quiet-button,
 .new-form-close {
   transition:
     background 0.16s ease,

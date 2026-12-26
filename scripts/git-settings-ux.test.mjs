@@ -83,7 +83,7 @@ function checkReaderButtons() {
   for (const button of buttons) {
     const style = window.getComputedStyle(button);
     assert.equal(style.display, "inline-flex", button.textContent);
-    assert.equal(style.borderRadius, "8px", button.textContent);
+    assert.equal(style.borderRadius, "6px", button.textContent);
     assert.equal(style.cursor, button.disabled ? "not-allowed" : "pointer", button.textContent);
   }
 }
@@ -507,7 +507,7 @@ async function typeIn(selector, value) {
   input.dispatchEvent(new window.Event("input", { bubbles: true }));
   await settle();
 }
-assert.equal(window.getComputedStyle(document.querySelector("#git-commit-message")).borderRadius, "8px");
+assert.equal(window.getComputedStyle(document.querySelector("#git-commit-message")).borderRadius, "6px");
 assert.equal(window.getComputedStyle(document.querySelector(".git-change-list input")).width, "16px");
 await typeIn("#git-commit-message", "Coast draft");
 await new Promise((resolve) => setTimeout(resolve, 230));

@@ -2,7 +2,7 @@ import { listenForPluginLanguage } from "../../plugin-i18n.ts";
 import "vis-timeline/styles/vis-timeline-graph2d.min.css";
 import "./plugin.css";
 import manifestJson from "../manifest.json";
-import { applyPluginAppearance } from "../../../plugin-sdk/src/theme";
+import { initializePluginTheme } from "../../plugin-theme.ts";
 import {
   createBrowserPluginRpcTransport,
   createPluginRpcClient,
@@ -60,7 +60,7 @@ async function start() {
   if (!root) throw new Error("Chronology root is missing");
   const client = createPluginRpcClient(createBrowserPluginRpcTransport());
   const bootstrap = await client.bootstrap();
-  applyPluginAppearance(bootstrap.appearance, document.documentElement);
+  initializePluginTheme(bootstrap.appearance);
   // Key events in this webview never reach the shell.
   window.addEventListener("keydown", (event) => forwardTimelineTabShortcut(client, event), true);
   const source = await createTimelineProjectionSource(client, manifest);

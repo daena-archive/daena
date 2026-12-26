@@ -9,7 +9,7 @@ import {
   onHostMessage,
   uploadAssetChunks,
 } from "../../../plugin-sdk/src/index";
-import { applyPluginAppearance } from "../../../plugin-sdk/src/theme";
+import { initializePluginTheme } from "../../plugin-theme.ts";
 import {
   createBrokerModuleContext,
   type EntrySaveResult,
@@ -43,7 +43,7 @@ async function start(target: HTMLElement): Promise<void> {
   const transport = createBrowserPluginRpcTransport({ maxResponseBytes: LANGUAGE_RPC_MAX_RESPONSE_BYTES });
   const client = createPluginRpcClient(transport);
   const bootstrap = await client.bootstrap();
-  applyPluginAppearance(bootstrap.appearance, document.documentElement);
+  initializePluginTheme(bootstrap.appearance);
 
   // The effective manifest carries qualified entity type ids (`daena.language:language`)
   // and the project's schema overlay, which is what stored entities match against.

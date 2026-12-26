@@ -1,4 +1,7 @@
 import { mount, unmount, flushSync } from "svelte";
+import { initializePluginTheme } from "../../packages/modules/plugin-theme.ts";
+import { applyPluginAppearance } from "../../packages/plugin-sdk/src/theme.ts";
+import { applyThemePreference, resolveAppliedTokens } from "$lib/theme.ts";
 import { mountTimeline } from "../../packages/modules/timeline/src/index.ts";
 import "vis-timeline/styles/vis-timeline-graph2d.min.css";
 import Fixture from "./Fixture.svelte";
@@ -240,7 +243,53 @@ async function profileSetup() {
     await unmount(app);
   }
 }
+function checkAppearance() {
+  const root = document.documentElement;
+  pane.style.width = "480px";
+  pane.innerHTML = `<h2 style="font:var(--type-subject)">Mira Vale</h2>
+    <div style="font:var(--type-row);min-height:var(--row-min-height)">Person</div>
+    <a href="#mira" style="color:var(--link-ink)">Harbour Watch</a>
+    <input class="control-field" aria-label="Occupation"><button class="primary-button">New person</button>`;
+  const sample = () => {
+    const css = (selector) => getComputedStyle(get(selector));
+    return [
+      css("h2").fontSize,
+      css("div").fontSize,
+      box("div").height,
+      css("a").color,
+      css("input").borderTopColor,
+      css("button").backgroundColor,
+      css("button").color,
+    ];
+  };
+  const cases = [
+    ["light", {}, "rgb(54, 83, 66)"],
+    ["dark", {}, "rgb(171, 212, 174)"],
+    ["light", { "accent-dark": "#624288", "on-accent": "#624288" }, "rgb(98, 66, 136)"],
+  ];
+  const expected = cases.map(([mode, overlay, color]) => {
+    applyThemePreference(mode, root, false, overlay);
+    const values = sample();
+    check(values[0] === "28px" && values[1] === "14px" && values[2] >= 37, "entry type scale");
+    check(values[3] === color && values[5] === color && values[6] !== color, "action pair in " + mode);
+    check(values[4] !== getComputedStyle(get("input")).backgroundColor, "invisible field");
+    return values;
+  });
+  cases.forEach(([resolved, overlay], i) => {
+    const detail = { preference: resolved, resolved, tokens: resolveAppliedTokens(resolved, overlay) };
+    if (i === 0) initializePluginTheme(detail);
+    else {
+      // Native appearance pushes replace the public tokens before notifying the webview.
+      applyPluginAppearance(detail, root);
+      window.dispatchEvent(new CustomEvent("daena:appearance", { detail }));
+    }
+    check(JSON.stringify(sample()) === JSON.stringify(expected[i]), "webview theme drift in " + resolved);
+  });
+  applyThemePreference("light", root, false);
+  pane.replaceChildren();
+}
 async function run() {
+  checkAppearance();
   // WebKit can ignore min-height on a native select even when the CSS matches.
   pane.style.width = "240px";
   pane.innerHTML = `<select class="control-field"><option>Current version</option></select>

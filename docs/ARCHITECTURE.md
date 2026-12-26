@@ -24,8 +24,11 @@ in the [open work index](./plans/README.md).
 - [`AI_IMAGE_GENERATION.md`](./ai/AI_IMAGE_GENERATION.md) defines the implemented local ComfyUI V1 workflow.
 - [`EXTERNAL_IMPORT_SYSTEM.md`](./import/EXTERNAL_IMPORT_SYSTEM.md) defines the
   reviewable external-source migration pipeline and importer boundary.
-- [`UI_UX.md`](./ui/UI_UX.md) defines entity lifecycle, Houses/Tree, and Fields &
-  Types author experience.
+- [`DESIGN_LANGUAGE.md`](./ui/DESIGN_LANGUAGE.md) defines the visual,
+  interaction, accessibility, and writing standards for the shell and
+  first-party workspaces, including bundled webviews.
+- [`UI_UX.md`](./ui/UI_UX.md) defines current shell and workspace behavior,
+  author-facing vocabulary, entity lifecycle, Houses/Tree, and Fields & Types.
 - [Workspace tabs](./ui/TABS.md) covers navigation, split groups, keyboard
   shortcuts, and saving across panes.
 - [`HOUSES.md`](./houses/HOUSES.md) defines the Houses module and Tree view contracts.

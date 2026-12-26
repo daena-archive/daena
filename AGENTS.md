@@ -18,6 +18,7 @@
 ## Architecture authorities
 
 - `docs/ARCHITECTURE.md` defines the product and current architecture.
+- For changes to the shell or bundled UI, follow the [design language](docs/ui/DESIGN_LANGUAGE.md) and use the [UI contract](docs/ui/UI_UX.md) for current behavior and vocabulary. Update the relevant contract when behavior changes.
 - `docs/maps/MAPS.md` defines Maps, physical-world and Atlas behavior. See `docs/plans/` for remaining Atlas, world-engine and physical-world work.
 - `docs/plugins/PLUGIN_PLATFORM.md` defines plugin-platform acceptance criteria.
 - `docs/storage/STORAGE.md` defines canonical project-storage behavior.
@@ -47,6 +48,7 @@ Run `index_repository` first if the project is not indexed. Fall back to `rg` on
 
 ## Verification
 
+- For UI changes, apply the [design review checklist](docs/ui/DESIGN_LANGUAGE.md#review-checklist) to the affected views and states.
 - Run tests for the changed behavior and directly affected integrations, plus relevant build and type checks. Start with the smallest meaningful selection. The Maps and application suites are expensive. Run a full suite only when the user requests it or the scope, risk or focused results justify it. Explain why before expanding to a full suite.
 - For Rust, use `rtk cargo test -p <crate> --locked --offline <filter>` when dependencies are cached. For frontend changes, use the affected script or task, such as `rtk deno task check:maps:atlas` for Atlas. For documentation-only edits, check the diff, references and affected contracts.
 - For storage work, verify canonical round trips and recovery after deleting `.daena/` in a disposable project. Account for external edits and malformed paths where applicable.

@@ -1,10 +1,13 @@
 # Daena Archive UI/UX
 
-This document covers the shell, entity lifecycle, Houses and Tree, and
-Fields & Types. Product architecture and storage remain in
-[`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`STORAGE.md`](../storage/STORAGE.md). Tree
-data contracts remain in
-[`HOUSES.md`](../houses/HOUSES.md).
+This document defines current behavior and author-facing vocabulary for the
+shell, workspaces, entity lifecycle, Houses and Tree, and Fields & Types.
+Follow the [design language](./DESIGN_LANGUAGE.md) when presenting these
+actions and states. Update the relevant section here when behavior or labels
+change, including any effect on keyboard access, saving, or recovery.
+
+See [architecture](../ARCHITECTURE.md), [storage](../storage/STORAGE.md),
+and [Houses](../houses/HOUSES.md) for the underlying product and data contracts.
 
 Author-facing labels in the app must match this vocabulary. Do not invent
 parallel names for the same actions. Shared host chrome for these actions lives

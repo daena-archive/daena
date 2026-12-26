@@ -28,9 +28,9 @@ let { fullscreen, mapEditorActive, children, element = $bindable(null), onScroll
   overflow: clip;
   padding: 24px 25px 18px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--pane-radius, 12px);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--pane-shadow, var(--shadow-sm));
 }
 .map-editor-active {
   display: flex;
@@ -92,7 +92,7 @@ let { fullscreen, mapEditorActive, children, element = $bindable(null), onScroll
     width: 100%;
     min-height: auto;
     padding: 18px 14px 14px;
-    border-radius: 11px;
+    border-radius: var(--pane-radius, 11px);
   }
   .editor-fullscreen {
     inset: 0;

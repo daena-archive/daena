@@ -126,7 +126,10 @@ assert.match(
   "a duplicate redirect must settle before the menu decides whether to return focus",
 );
 assert.match(rowActions, /position:\s*fixed/);
-assert.match(rowActions, /touch-target-min/);
+assert.match(rowActions, /\.row-actions-trigger\s*\{[^}]*width: var\(--control-min-height\);\s*height: var\(--control-min-height\)/);
+const appearance = await read("src/lib/shell/appearance.css");
+assert.match(appearance, /--touch-target-min: 44px/);
+assert.match(appearance, /@media \(pointer: coarse\)[\s\S]*--control-min-height: var\(--touch-target-min\)/);
 assert.match(
   rowActions,
   /!archived && focused && triggerEl && document\.contains\(triggerEl\)/,

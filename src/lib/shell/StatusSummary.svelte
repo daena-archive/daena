@@ -40,11 +40,12 @@ let { visible, loading, loadError, saving, saveError, dirty, savedAt, actions, o
 <style>
 .editor-status {
   display: flex;
-  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 4px;
-  color: var(--ink-faint);
-  font-size: 11px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
 }
 .status-dot {
   display: inline-block;
@@ -60,29 +61,5 @@ let { visible, loading, loadError, saving, saveError, dirty, savedAt, actions, o
 .status-saved {
   margin-right: 1px;
   color: var(--theme-success-text, #6fa276);
-}
-.quiet-button {
-  padding: 10px 12px;
-  border: 1px solid var(--theme-warning-border, #ded8cd);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
-  color: var(--ink-soft);
-  cursor: pointer;
-  font-size: 12px;
-}
-.quiet-button:hover {
-  border-color: var(--theme-warning-border, #cbbda9);
-  background: var(--surface-muted);
-  color: var(--ink);
-}
-.quiet-button:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.24);
-  outline-offset: 2px;
-}
-@media (max-width: 760px) {
-  .editor-status {
-    flex-wrap: wrap;
-  }
 }
 </style>

@@ -6035,21 +6035,24 @@ function locationActions(loc: LocationStore) {
     );
   }
   function entityFieldsTabs(): EntityFieldsTab[] {
-    const tabs: EntityFieldsTab[] = [{ id: "relationships", label: "Relationships", count: relationshipLinkCount() }];
+    const labels = $messages.inspector;
+    const tabs: EntityFieldsTab[] = [
+      { id: "relationships", label: labels.relationships, count: relationshipLinkCount() },
+    ];
     if (
       loc.selected &&
       (canEditLoreProfile(loc.selected.entity_type) || isTimelineEventEntity(loc.selected.entity_type))
     ) {
-      tabs.push({ id: "profile", label: "Profile" });
+      tabs.push({ id: "profile", label: labels.profile });
     }
-    tabs.push({ id: "assets", label: "Assets", count: loc.assets.length });
+    tabs.push({ id: "assets", label: labels.assets, count: loc.assets.length });
     if (mapsEnabled())
       tabs.push({
         id: "maps",
-        label: "Maps",
+        label: labels.maps,
         count: loc.mapLocations.filter((location) => location.resolution !== "unresolved").length,
       });
-    tabs.push({ id: "backlinks", label: "Backlinks", count: backlinkRelationships().length });
+    tabs.push({ id: "backlinks", label: labels.backlinks, count: backlinkRelationships().length });
     return tabs;
   }
   function openFieldsDialog(tab?: EntityFieldsTabId) {

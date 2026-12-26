@@ -27,7 +27,7 @@
   --control-border: var(--ink);
   --focus-ring-strong: var(--ink);
   --focus-ring: var(--focus-ring-strong);
-  --selection-bg: color-mix(in srgb, var(--link-ink) 9%, var(--surface));
+  --selection-bg: var(--surface);
   --control-radius: 6px;
   --row-min-height: 37px;
   --control-min-height: 36px;

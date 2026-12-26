@@ -73,9 +73,9 @@ let {
   min-height: 0;
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--pane-radius, 12px);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--pane-shadow, var(--shadow-sm));
 }
 .inspector-panel:focus-visible {
   outline-offset: -3px;
@@ -119,7 +119,7 @@ let {
   .inspector-panel {
     width: 100%;
     min-height: auto;
-    border-radius: 11px;
+    border-radius: var(--pane-radius, 11px);
   }
 }
 </style>

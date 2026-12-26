@@ -64,13 +64,15 @@ $effect(() => {
   position: relative;
 }
 .entry-actions :global(button) {
+  min-width: var(--control-min-height);
+  min-height: var(--control-min-height);
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   padding: 7px 9px;
   background: transparent;
-  color: var(--ink-soft);
+  color: var(--secondary-ink);
   cursor: pointer;
-  font-size: 12px;
+  font: var(--type-control);
 }
 .commands {
   position: absolute;

@@ -55,14 +55,13 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 }
 .workspace-view-nav button {
   padding: 4px 10px;
-  min-height: 26px;
+  min-height: var(--control-min-height);
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--secondary-ink);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 700;
+  font: var(--type-control);
+  font-weight: 600;
   cursor: pointer;
 }
 .workspace-view-nav button:hover:not(.active) {

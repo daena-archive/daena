@@ -28,7 +28,7 @@ $effect(() => {
     <div>
       <strong>{title}</strong>{#if preview && !expanded}<small>{preview}</small>{/if}
     </div>
-    {#if count !== undefined}<span>{count}</span>{/if}
+    {#if count !== undefined && count > 0}<span>{count}</span>{/if}
   </summary>
   <div class="inspector-group-body">{@render children()}</div>
 </details>
@@ -39,7 +39,7 @@ $effect(() => {
 }
 .inspector-group summary {
   display: grid;
-  min-height: 42px;
+  min-height: max(42px, var(--control-min-height));
   grid-template-columns: 16px minmax(0, 1fr) auto;
   align-items: center;
   gap: 7px;
@@ -62,7 +62,8 @@ $effect(() => {
   transform: rotate(90deg);
 }
 .inspector-group summary strong {
-  font-size: 10px;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -76,9 +77,10 @@ $effect(() => {
   min-width: 20px;
   padding: 2px 6px;
   border-radius: 999px;
-  background: var(--surface-muted);
-  color: var(--ink-faint);
-  font-size: 9px;
+  background: var(--canvas);
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+  font-variant-numeric: tabular-nums;
   text-align: center;
 }
 .inspector-group-body {

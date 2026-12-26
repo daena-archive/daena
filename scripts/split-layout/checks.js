@@ -9,6 +9,7 @@ import SandboxView from "$lib/plugins/SandboxView.svelte";
 import { reserveMenuSpace } from "$lib/plugins/popover-overlap.ts";
 import Settings from "$lib/SettingsView.svelte";
 import Editor from "$lib/editor/RichTextEditor.svelte";
+import InspectorOverview from "$lib/shell/InspectorOverview.svelte";
 import ProfileEditor from "$lib/lore/ProfileEditor.svelte";
 import { BUNDLED_PROFILE_PRESET_SEEDS } from "$lib/lore/profilePresetSeed.ts";
 import { bundledPresetDocument } from "$lib/lore/profilePresets.ts";
@@ -320,6 +321,31 @@ async function run() {
     }
   });
   pane.style.display = "";
+  const fields = {
+    typeLabel: "Person",
+    entityName: person.name,
+    chips: [
+      { id: "relationships", label: "Relationships", count: 2 },
+      { id: "profile", label: "Profile" },
+      { id: "assets", label: "Assets", count: 0 },
+    ],
+  };
+  let opened;
+  await test(InspectorOverview, { ...fields, onOpenTab: (id) => (opened = id) }, async () => {
+    check(get(".inspector-heading h2").textContent === "Details", "pane name differs from toggle");
+    check(get(".entity-name").textContent.includes(person.name), "missing subject in Details");
+    const chips = [...pane.querySelectorAll(".chip")];
+    check(chips.length === 3 && get(".chip em").textContent === "2", "lost field shortcut or count");
+    check(pane.querySelectorAll(".chip em").length === 1, "empty field count");
+    chips[2].click();
+    check(opened === "assets" && document.activeElement === chips[2], "empty field shortcut lost focus");
+  });
+  await test(Editor, { value: "An entry.", embedded: true, editable: true }, async () => {
+    fits(".editor-toolbar");
+    check(getComputedStyle(get(".editor-shell")).boxShadow === "none", "nested editor surface");
+    check(box(".editor-toolbar button").height >= 36, "short editing action");
+    check(getComputedStyle(get(".editor-statusbar")).borderTopWidth === "1px", "missing status separator");
+  });
   pane.style.paddingInline = "30px";
   await test(Editor, { value: "Mira waited at the quay.", editable: true, onChange: () => {} }, async (width) => {
     if (width === 480) {

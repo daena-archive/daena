@@ -172,9 +172,11 @@ properties, chronology and calendar settings where available. For example,
 change a person’s occupation while reading their article. **Edit** switches
 to prose editing. Opening Details leaves the document mode unchanged.
 
-**Edit fields** opens a modal for the remaining sections. Count chips open the
-matching tab. Fill with AI reviews suggestions in the pane. Saves stay live;
-closing the modal does not discard edits. Changing the selected entry retargets
+**Edit fields** opens a modal for the remaining sections. Shortcuts open the
+matching tab directly. A shortcut stays available when empty and shows a
+count only when it has items. Fill with AI reviews suggestions in the pane.
+Edits save as you work. Closing the modal keeps your edits.
+Changing the selected entry retargets
 the modal and keeps the current tab when that tab still applies.
 
 | Tab            | Contents                                              | Shown when                          |
@@ -189,7 +191,7 @@ Relationship fields are grouped by the module that defines them (Lore, Houses,
 Maps, Timeline, Language), not by the current workspace. Groups with no links
 start collapsed and preview up to three field names, followed by a count of
 any additional fields. Edit actions identify the field and linked entry.
-Closing the fields dialog returns focus to the chip or button that opened it.
+Closing the fields dialog returns focus to the shortcut or button that opened it.
 Field order stays put when a link is added so the picker does
 not jump. Expanding a group keeps it open while editing. Era links stay in
 Details → Chronology.
@@ -310,6 +312,12 @@ fills the group and Details waits for a selection. A search with no results
 offers **Clear search**, which keeps type filters and returns focus to search.
 Previous and Next appear only when results span multiple pages. A manuscript
 outline pages by roots and counts all manuscripts in the heading.
+
+In the Lore library, each group shows the type icon, label and count. Rows
+show the names and any text needed to tell namesakes apart. Flat lists and
+search results keep each entry’s type label and icon. A leading rule marks
+the selected entry. A separate outline follows keyboard focus or the search
+match. Long names wrap. The row’s actions menu stays separate from Open.
 
 Each tab group uses its own available width. Its header has compact icons
 for the list (**Manuscripts** or **Entries**) and **Layout**. The selected

@@ -65,22 +65,27 @@ const showEditor = $derived(hasValue || editorOpen);
 }
 .property-field > span {
   display: block;
-  margin-bottom: 5px;
-  color: var(--ink-soft);
-  font-size: 10px;
+  margin-bottom: 4px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+  overflow-wrap: anywhere;
 }
 .property-field b {
   margin-left: 3px;
-  color: var(--accent);
+  color: var(--ink);
 }
 .date-empty {
   width: fit-content;
-  padding: 8px 10px;
-  border: 1px dashed var(--theme-warning-border, #d3c0a9);
-  border-radius: 7px;
+  min-height: var(--control-min-height);
+  padding: 6px 10px;
+  border: 1px dashed var(--control-border);
+  border-radius: var(--control-radius);
   background: transparent;
-  color: var(--accent);
-  font-size: 10px;
+  color: var(--link-ink);
+  font: var(--type-control);
   cursor: pointer;
+}
+.date-empty:hover {
+  background: var(--selection-bg);
 }
 </style>

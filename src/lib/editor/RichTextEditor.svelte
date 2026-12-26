@@ -161,6 +161,7 @@ const Spoiler = Mark.create({
 });
 
 export let value = "";
+export let embedded = false;
 export let placeholder = $ui("Start writing…");
 export let onChange: (value: string) => void = () => {};
 export let onSelectionChange: (markdown: string, plainText: string) => void = () => {};
@@ -2293,7 +2294,7 @@ $: if (editor && editor.isEditable !== editable) {
 $: inTable = editorState?.isActive("table") ?? false;
 </script>
 
-<div class="editor-shell">
+<div class="editor-shell" class:embedded>
   <div class="editor-toolbar" role="toolbar" aria-label={$messages.editor.formattingTools}>
     <div class="editor-toolbar-tools">
       <div class="toolbar-group" aria-label={$messages.editor.textFormatting}>
@@ -3035,10 +3036,13 @@ $: inTable = editorState?.isActive("table") ?? false;
 .editor-toolbar button:hover,
 .editor-toolbar button:focus-visible,
 .editor-toolbar button.active {
-  border-color: var(--theme-warning-border, #d3c0a9);
-  background: var(--accent-dark);
-  color: var(--on-accent);
-  outline: 0;
+  border-color: var(--action-bg);
+  background: var(--action-bg);
+  color: var(--action-ink);
+}
+.editor-toolbar button:focus-visible {
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: 1px;
 }
 .editor-toolbar button:disabled {
   color: var(--ink-faint);
@@ -3431,8 +3435,8 @@ $: inTable = editorState?.isActive("table") ?? false;
   box-shadow: none;
 }
 .editor-content :global(a[data-entity-id]) {
-  border-bottom: 1px solid var(--accent);
-  color: var(--accent-dark);
+  border-bottom: 1px solid currentColor;
+  color: var(--link-ink);
   cursor: pointer;
   text-decoration: none;
 }
@@ -3532,7 +3536,8 @@ $: inTable = editorState?.isActive("table") ?? false;
   border-top: 1px solid var(--line);
 }
 .editor-content :global(a) {
-  color: var(--accent-dark);
+  color: var(--link-ink);
+  overflow-wrap: anywhere;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -3584,9 +3589,6 @@ $: inTable = editorState?.isActive("table") ?? false;
 .editor-content :global(img.daena-content-image) {
   max-width: 100%;
 }
-.editor-content :global(a) {
-  word-break: break-all;
-}
 .editor-content :global(table) {
   width: 100%;
   margin: 1.2em 0;
@@ -3618,6 +3620,40 @@ $: inTable = editorState?.isActive("table") ?? false;
 .editor-content :global(li[data-type="taskItem"] > div) {
   flex: 1;
 }
+.editor-shell.embedded {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.embedded .editor-toolbar {
+  padding-inline: 2px;
+  background: var(--surface);
+}
+.embedded .toolbar-group,
+.embedded .editor-toolbar-actions {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.embedded .editor-toolbar button:not(.ai-toolbar-menu button) {
+  min-width: var(--control-min-height);
+  min-height: var(--control-min-height);
+  height: auto;
+  padding: 4px;
+}
+.embedded .editor-content {
+  padding-inline: 2px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.embedded .editor-content.is-empty::before {
+  inset-inline: 2px;
+  color: var(--secondary-ink);
+}
+.embedded .editor-statusbar {
+  flex-wrap: wrap;
+  background: var(--surface);
+}
 .editor-statusbar {
   grid-row: 4;
   display: flex;
@@ -3627,17 +3663,12 @@ $: inTable = editorState?.isActive("table") ?? false;
   padding: 7px 13px;
   border-top: 1px solid var(--line);
   background: var(--surface-muted);
-  color: var(--ink-faint);
-  font: 11px/1.3 var(--font-body, system-ui, sans-serif);
-}
-.status-separator {
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .status-spacer {
   flex: 1;
-}
-.editor-mode {
-  color: var(--ink-faint);
 }
 .sr-only {
   position: absolute;

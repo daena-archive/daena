@@ -34,7 +34,7 @@ let {
   {#if aiEnabled && onFillAi}
     <div class="heading-actions">
       <button class="ai-action" type="button" onclick={onFillAi} disabled={aiBusy}
-        ><span aria-hidden="true">✦</span>{aiBusy
+        >{aiBusy
           ? $messages.inspector.finding
           : $messages.inspector.fillWithAi}</button>
     </div>
@@ -61,14 +61,14 @@ let {
             onOpenTab(chip.id);
           }}>
           <span>{chip.label}</span>
-          {#if chip.count !== undefined}<em>{chip.count}</em>{/if}
+          {#if chip.count !== undefined && chip.count > 0}<em>{chip.count}</em>{/if}
         </button>
       {/each}
     </div>
   {/if}
 
   <button
-    class="edit-fields"
+    class="edit-fields quiet-button"
     type="button"
     onclick={(event) => {
       event.currentTarget.focus();
@@ -79,6 +79,7 @@ let {
 <style>
 .inspector-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
@@ -96,81 +97,62 @@ let {
   overflow-wrap: anywhere;
 }
 .heading-actions {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 5px;
+  max-width: 100%;
 }
 .ai-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 6px;
-  border: 1px solid var(--theme-warning-border, #d9b98f);
-  border-radius: 5px;
-  background: var(--warning-bg);
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 700;
+  min-height: var(--control-min-height);
+  padding: 4px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--link-ink);
+  font: var(--type-control);
   cursor: pointer;
 }
 .ai-action:disabled {
   opacity: 0.65;
   cursor: wait;
 }
-.ai-action span {
-  font-size: 10px;
-}
 .overview-more {
   display: grid;
-  gap: 12px;
-  padding: 14px 17px 18px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 16px 16px;
 }
 .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 0 6px;
 }
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 0 8px 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--ink-soft);
+  gap: 4px;
+  min-height: var(--control-min-height);
+  max-width: 100%;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--link-ink);
   cursor: pointer;
-  font-size: 10px;
-  font-weight: 700;
+  font: var(--type-control);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
-.chip:hover {
-  background: var(--surface-muted);
-  color: var(--ink);
+.chip:hover,
+.ai-action:enabled:hover {
+  background: var(--selection-bg);
+  text-decoration: underline;
 }
 .chip em {
-  min-width: 16px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--surface-muted);
-  color: var(--ink-faint);
-  font-style: normal;
-  font-size: 9px;
+  min-width: 18px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--canvas);
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+  font-variant-numeric: tabular-nums;
   text-align: center;
-}
-.edit-fields {
-  min-height: 34px;
-  border: 1px solid var(--accent-dark);
-  border-radius: 8px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-}
-.edit-fields:hover {
-  filter: brightness(1.05);
 }
 </style>

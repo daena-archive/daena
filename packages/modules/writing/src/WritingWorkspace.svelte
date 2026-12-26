@@ -1,6 +1,7 @@
 <script lang="ts">
 import { pluginText } from "../../plugin-i18n.ts";
 import { onMount } from "svelte";
+import DocumentMode from "../../../../src/lib/editor/DocumentMode.svelte";
 import DetailsToggle from "../../../../src/lib/entity-lifecycle/DetailsToggle.svelte";
 import EntryActions from "../../../../src/lib/editor/EntryActions.svelte";
 import { ENTITY_ACTIONS } from "../../../../src/lib/entity-lifecycle/vocabulary.ts";
@@ -587,18 +588,7 @@ onMount(() => {
       <header class="writing-header">
         <h2 title={source.title} ondblclick={requestRename}>{source.title}</h2>
         <div class="writing-controls">
-          <div class="writing-mode-toggle" aria-label={$pluginText("Document mode")}>
-            <button
-              type="button"
-              class:active={mode === "read"}
-              aria-pressed={mode === "read"}
-              onclick={() => setMode("read")}>{$pluginText("Article")}</button
-            ><button
-              type="button"
-              class:active={mode === "edit"}
-              aria-pressed={mode === "edit"}
-              onclick={() => setMode("edit")}>{$pluginText("Edit")}</button>
-          </div>
+          <DocumentMode {mode} onChange={setMode} />
           {#if !fullscreen}
             <DetailsToggle
               bind:element={detailsButton}
@@ -762,30 +752,6 @@ onMount(() => {
   min-height: 14px;
   color: var(--secondary-ink);
   font: var(--type-secondary);
-}
-.writing-mode-toggle {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: var(--control-radius);
-  background: var(--canvas);
-}
-.writing-mode-toggle button {
-  min-height: calc(var(--control-min-height) - 6px);
-  padding: 4px 10px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--secondary-ink);
-  cursor: pointer;
-  font: var(--type-control);
-}
-.writing-mode-toggle button.active {
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--control-border);
-  font-weight: 600;
-  color: var(--ink);
 }
 .writing-conflict {
   display: flex;

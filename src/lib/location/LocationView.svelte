@@ -109,6 +109,7 @@ import { reversedDateRange } from "$lib/date";
 import TreeSurface from "$lib/houses/TreeSurface.svelte";
 import EntityAvatar from "$lib/EntityAvatar.svelte";
 import EntityArchiveAction from "$lib/entity-lifecycle/EntityArchiveAction.svelte";
+import DocumentMode from "$lib/editor/DocumentMode.svelte";
 import DetailsToggle from "$lib/entity-lifecycle/DetailsToggle.svelte";
 import EntityEmptyState from "$lib/entity-lifecycle/EntityEmptyState.svelte";
 import EntityRowActions from "$lib/entity-lifecycle/EntityRowActions.svelte";
@@ -127,6 +128,7 @@ import {
   Plus,
   X,
   Search,
+  ListFilter,
   ChevronDown,
   ChevronRight,
   UsersRound,
@@ -579,7 +581,9 @@ $effect(() => {
 });
 
 function collectionRowSubtitle(entity: Entity) {
-  if (rowContext[entity.id]) return rowContext[entity.id];
+  if (loc.section === "lore") {
+    return [workspace.entityTypeLabel(entity.entity_type), rowContext[entity.id]].filter(Boolean).join(" · ");
+  }
   if (
     loc.section === "houses" &&
     ((entity.entity_type ?? "") === HOUSE_TYPE || (entity.entity_type ?? "").endsWith(":house"))
@@ -597,7 +601,7 @@ function collectionRowSubtitle(entity: Entity) {
 
 function workspaceHeadingKicker() {
   return loc.section === "lore"
-    ? $messages.workspace.worldBible
+    ? undefined
     : loc.section === "timeline"
       ? $ui("CHRONOLOGY")
       : loc.section === "maps"
@@ -639,7 +643,7 @@ function collectionLabel() {
 }
 
 function collectionKicker() {
-  if (loc.section === "lore") return $messages.workspace.loreCollection;
+  if (loc.section === "lore") return undefined;
   if (loc.section === "maps") return $ui("MAPS");
   if (loc.section === "houses") return $ui("HOUSES");
   if (loc.section === "language") return $ui("LANGUAGES");
@@ -749,14 +753,22 @@ function handlePaneKey(event: KeyboardEvent) {
 function observePanel(panel: HTMLElement) {
   const measure = () => loc.setPanelWidth(panel.getBoundingClientRect().width);
   untrack(measure);
-  const observer = new ResizeObserver(measure);
+  // Changing tracks resizes the panes we observe. Let the current delivery finish first.
+  let frame = 0;
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(measure);
+  });
   observer.observe(panel);
 
   // Handles and visibility toggles can resize the columns without resizing the panel.
   for (const pane of [loc.collectionPaneElement, loc.contentPaneElement, loc.inspectorPaneElement]) {
     if (pane) observer.observe(pane);
   }
-  return () => observer.disconnect();
+  return () => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+  };
 }
 </script>
 
@@ -1285,6 +1297,7 @@ function observePanel(panel: HTMLElement) {
             : $ui("Show guide")} />
     {/if}
     <section
+      class:lore-library={loc.section === "lore"}
       class:map-surface-expanded={loc.mapSurfaceOpen}
       class:language-surface={languagePaneShown}
       class:writing-surface={writingWebviewShown}
@@ -1306,7 +1319,10 @@ function observePanel(panel: HTMLElement) {
             class="filter-toggle"
             class:active={loc.filterOpen || loc.collectionQuery.excludedTypes.length > 0}
             aria-label={$messages.workspace.filters}
-            onclick={() => (loc.filterOpen = !loc.filterOpen)}>⫶</button>
+            aria-expanded={loc.filterOpen}
+            onclick={() => (loc.filterOpen = !loc.filterOpen)}>
+            <ListFilter size={17} strokeWidth={1.8} aria-hidden="true" />
+          </button>
           {#if loc.filterOpen}<div class="filter-popover" role="dialog" aria-label={$messages.workspace.collectionFilters}>
               <fieldset class="filter-section">
                 <legend>{$messages.workspace.sortBy}</legend>
@@ -1387,6 +1403,53 @@ function observePanel(panel: HTMLElement) {
               loc.collectionPage.items.length,
             )}
           {:else if searching && !loc.collectionLoading && !loc.collectionPage.total}{$ui("No matches.")}{/if}
+        </div>
+      {/snippet}
+      {#snippet collectionRow(entity: Entity, grouped: boolean)}
+        {@const member = grouped && loc.section === "lore"}
+        {@const subtitle = member ? rowContext[entity.id] : collectionRowSubtitle(entity)}
+        <div
+          class:group-member={member}
+          class:selected={loc.selected?.id === entity.id}
+          class:search-match={activeMatch?.id === entity.id}
+          class="collection-item">
+          <button
+            type="button"
+            class="collection-item-main"
+            data-collection-id={entity.id}
+            aria-current={loc.selected?.id === entity.id ? "true" : undefined}
+            onclick={(event) => void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
+            onauxclick={(event) => {
+              if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
+            }}
+            onmousedown={(event) => {
+              if (event.button === 1) event.preventDefault();
+            }}>
+            {#if !member}
+              {@const rowIcon = workspace.iconForEntityType(entity.entity_type)}
+              <EntityGlyph
+                icon={rowIcon.icon}
+                iconColor={rowIcon.iconColor}
+                pluginId={rowIcon.pluginId}
+                size={16}
+                box={loc.section === "lore" ? 24 : 40} />
+            {/if}
+            <span class="item-copy">
+              <strong>{entity.name}</strong>
+              {#if subtitle}<small>{subtitle}</small>{/if}
+            </span>
+          </button>
+          <EntityRowActions
+            {focused}
+            entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
+            openTree={loc.section === "houses" && entity.entity_type === HOUSE_TYPE}
+            onOpen={() => void loc.selectEntity(entity)}
+            onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
+            onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
+            onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
+            onArchive={() => entityActions.archiveEntity(entity)}
+            onOpenTree={() => void navigation.openHouseTree(entity)}
+            contextHost=".collection-item" />
         </div>
       {/snippet}
       {#snippet collectionItems()}
@@ -1512,8 +1575,9 @@ function observePanel(panel: HTMLElement) {
             {/each}
           {/snippet}
           {@render manuscriptOutlineTree(manuscriptOutlinePage().items, 0, false)}
-        {:else if loc.collectionQuery.viewMode === "grouped" && !searching}{#each workspace.collectionResult().groups ?? [] as group}{@const groupIcon =
-              workspace.iconForEntityType(group.type === "__uncategorized" ? null : group.type)}
+        {:else if loc.collectionQuery.viewMode === "grouped" && !searching}
+          {#each workspace.collectionResult().groups ?? [] as group (group.type)}
+            {@const groupIcon = workspace.iconForEntityType(group.type === "__uncategorized" ? null : group.type)}
             <div class="collection-group">
               <button
                 type="button"
@@ -1533,79 +1597,19 @@ function observePanel(panel: HTMLElement) {
                   iconColor={groupIcon.iconColor}
                   pluginId={groupIcon.pluginId}
                   size={16}
-                  box={22} /><strong>{group.label}</strong><small>{group.count}</small></button
-              >{#if loc.expandedGroups.has(group.type)}{#each group.entities as entity (entity.id)}{@const rowIcon =
-                    workspace.iconForEntityType(entity.entity_type)}
-                  <div class:selected={loc.selected?.id === entity.id} class="collection-item">
-                    <button
-                      type="button"
-                      class="collection-item-main"
-                      data-collection-id={entity.id}
-                      onclick={(event) =>
-                        void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
-                      onauxclick={(event) => {
-                        if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
-                      }}
-                      onmousedown={(event) => {
-                        if (event.button === 1) event.preventDefault();
-                      }}>
-                      <EntityGlyph
-                        icon={rowIcon.icon}
-                        iconColor={rowIcon.iconColor}
-                        pluginId={rowIcon.pluginId}
-                        size={16}
-                        box={40} /><span class="item-copy"
-                        ><strong>{entity.name}</strong><small>{collectionRowSubtitle(entity)}</small></span>
-                    </button>
-                    <EntityRowActions
-                      {focused}
-                      entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
-                      openTree={loc.section === "houses" && entity.entity_type === HOUSE_TYPE}
-                      onOpen={() => void loc.selectEntity(entity)}
-                      onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
-                      onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
-                      onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
-                      onArchive={() => entityActions.archiveEntity(entity)}
-                      onOpenTree={() => void navigation.openHouseTree(entity)}
-                      contextHost=".collection-item" />
-                  </div>{/each}{/if}
-            </div>{/each}{:else}{#each loc.collectionPage.items as entity (entity.id)}{@const rowIcon =
-              workspace.iconForEntityType(entity.entity_type)}
-            <div
-              class:selected={loc.selected?.id === entity.id}
-              class:search-match={activeMatch?.id === entity.id}
-              class="collection-item">
-              <button
-                type="button"
-                class="collection-item-main"
-                data-collection-id={entity.id}
-                onclick={(event) => void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
-                onauxclick={(event) => {
-                  if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
-                }}
-                onmousedown={(event) => {
-                  if (event.button === 1) event.preventDefault();
-                }}>
-                <EntityGlyph
-                  icon={rowIcon.icon}
-                  iconColor={rowIcon.iconColor}
-                  pluginId={rowIcon.pluginId}
-                  size={16}
-                  box={40} /><span class="item-copy"
-                  ><strong>{entity.name}</strong><small>{collectionRowSubtitle(entity)}</small></span>
-              </button>
-              <EntityRowActions
-                {focused}
-                entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
-                openTree={loc.section === "houses" && entity.entity_type === HOUSE_TYPE}
-                onOpen={() => void loc.selectEntity(entity)}
-                onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
-                onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
-                onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
-                onArchive={() => entityActions.archiveEntity(entity)}
-                onOpenTree={() => void navigation.openHouseTree(entity)}
-                contextHost=".collection-item" />
-            </div>{/each}{/if}
+                  box={22} /><strong>{group.label}</strong><small>{group.count}</small></button>
+              {#if loc.expandedGroups.has(group.type)}
+                {#each group.entities as entity (entity.id)}
+                  {@render collectionRow(entity, true)}
+                {/each}
+              {/if}
+            </div>
+          {/each}
+        {:else}
+          {#each loc.collectionPage.items as entity (entity.id)}
+            {@render collectionRow(entity, false)}
+          {/each}
+        {/if}
       {/snippet}
       {#snippet collectionFooter()}
         {@const outline = workspace.manuscriptStructureMode() ? manuscriptOutlinePage() : null}
@@ -1842,7 +1846,7 @@ function observePanel(panel: HTMLElement) {
               <div class="editor-title">
                 <span class="panel-kicker"
                   >{loc.selected
-                    ? workspace.entityTypeLabel(loc.selected.entity_type).toUpperCase()
+                    ? workspace.entityTypeLabel(loc.selected.entity_type)
                     : emptyEditorKicker()}</span>
                 <div class="editor-title-row">
                   <h2
@@ -1878,20 +1882,10 @@ function observePanel(panel: HTMLElement) {
               <div class="editor-header-controls">
                 {#if loc.selected}
                   <div class="document-actions">
-                    <div class="document-mode-toggle" aria-label={$messages.workspace.documentMode}>
-                      <button
-                        type="button"
-                        class:active={loc.documentMode === "read"}
-                        aria-pressed={loc.documentMode === "read"}
-                        disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
-                        onclick={() => void loc.setDocumentMode("read")}>{$messages.workspace.article}</button
-                      ><button
-                        type="button"
-                        class:active={loc.documentMode === "edit"}
-                        aria-pressed={loc.documentMode === "edit"}
-                        disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
-                        onclick={() => void loc.setDocumentMode("edit")}>{$messages.workspace.edit}</button>
-                    </div>
+                    <DocumentMode
+                      mode={loc.documentMode}
+                      disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
+                      onChange={(mode) => void loc.setDocumentMode(mode)} />
                     {#if workspace.workbenchSupportsInspector() && !loc.editorFullscreen}
                       <DetailsToggle
                         bind:element={detailsButton}
@@ -2083,6 +2077,7 @@ function observePanel(panel: HTMLElement) {
                 {:else}
                   {#key loc.selected?.id}
                     <RichTextEditor
+                      embedded={loc.section === "lore"}
                       bind:this={loc.editorRef}
                       value={loc.documentBody}
                       {entities}
@@ -2859,10 +2854,10 @@ function observePanel(panel: HTMLElement) {
 .workbench-pane-toggles > button {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: var(--control-min-height);
+  height: var(--control-min-height);
   padding: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 6px;
   background: transparent;
   color: var(--ink-soft);
@@ -2911,6 +2906,10 @@ function observePanel(panel: HTMLElement) {
 .workspace-view-fallback {
   padding: 8px 40px;
   border-bottom: 1px solid var(--line);
+}
+.lore-library {
+  --pane-radius: 4px;
+  --pane-shadow: none;
 }
 .workspace-grid {
   display: grid;
@@ -2966,30 +2965,33 @@ function observePanel(panel: HTMLElement) {
   color: var(--theme-warning-text, #765a39);
   font-size: 11px;
 }
+.editor-title .panel-kicker {
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+  font-weight: 600;
+  letter-spacing: 0.035em;
+  overflow-wrap: anywhere;
+  text-transform: uppercase;
+}
 .editor-header {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   min-height: 58px;
-  gap: 16px;
+  gap: 8px 16px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
 }
 .editor-header h2 {
   margin: 0;
   min-width: 0;
-  display: -webkit-box;
-  line-clamp: 2;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
   overflow-wrap: anywhere;
-  font: 500 22px/1.1 var(--font-display);
+  font: var(--type-subject);
 }
 .editor-title {
   min-width: 0;
-  flex: 1 1 10rem;
+  flex: 1 1 9rem;
 }
 .editor-title-row {
   display: flex;
@@ -3018,33 +3020,6 @@ function observePanel(panel: HTMLElement) {
 .document-actions {
   max-width: 100%;
   flex-wrap: wrap;
-}
-.document-mode-toggle {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--canvas);
-}
-.document-mode-toggle button {
-  padding: 5px 9px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink-faint);
-  cursor: pointer;
-  font-size: 10px;
-  font-weight: 700;
-}
-.document-mode-toggle button.active {
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  color: var(--ink);
-}
-.document-mode-toggle button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
 }
 .conflict-workbench-actions {
   width: min(560px, 100%);
@@ -3440,10 +3415,11 @@ function observePanel(panel: HTMLElement) {
 .inspector-section h3,
 .section-title h3 {
   margin: 0;
-  color: var(--ink-soft);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  color: var(--secondary-ink);
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
+  overflow-wrap: anywhere;
 }
 .property-field {
   display: block;
@@ -3451,28 +3427,27 @@ function observePanel(panel: HTMLElement) {
 }
 .property-field span {
   display: block;
-  margin-bottom: 5px;
-  color: var(--ink-soft);
-  font-size: 10px;
+  margin-bottom: 4px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+  overflow-wrap: anywhere;
 }
 .property-field b {
   margin-left: 3px;
-  color: var(--accent);
+  color: var(--ink);
 }
 .property-field input:not([type="checkbox"]),
 .property-field select {
   box-sizing: border-box;
   width: 100%;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  outline: 0;
+  min-height: var(--control-min-height);
+  padding: 6px 9px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
   background: var(--canvas);
   color: var(--ink);
-  font-size: 11px;
-  line-height: 1.4;
+  font: var(--type-control);
+  font-weight: 400;
 }
 .property-field select:not([multiple]) {
   appearance: none;
@@ -3490,8 +3465,9 @@ function observePanel(panel: HTMLElement) {
 }
 .property-field input:focus,
 .property-field select:focus {
-  border-color: var(--accent-soft);
-  box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
+  border-color: var(--focus-ring-strong);
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: 1px;
 }
 .section-title {
   display: flex;
@@ -3848,7 +3824,7 @@ function observePanel(panel: HTMLElement) {
 }
 .collection-item.search-match,
 .collection-search:has(> input:focus) {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring-strong);
   outline-offset: 1px;
 }
 .collection-search {
@@ -3858,45 +3834,51 @@ function observePanel(panel: HTMLElement) {
   gap: 8px;
   min-height: 40px;
   margin: 0 10px 8px;
-  padding: 0 10px;
-  border: 1px solid var(--theme-warning-border, #ebe7de);
-  border-radius: 9px;
+  padding: 0 2px 0 10px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
   background: var(--surface);
-  box-shadow: 0 1px 2px rgba(38, 42, 33, 0.03);
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
 }
 .collection-search span {
   flex: 0 0 auto;
-  font-size: 17px;
   line-height: 1;
 }
 .collection-search > input {
   min-width: 0;
+  min-height: var(--control-min-height);
   flex: 1;
   border: 0;
   outline: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 11px;
+  font: var(--type-control);
+}
+.collection-search > input::placeholder,
+.property-field input::placeholder {
+  color: var(--secondary-ink);
+  opacity: 1;
 }
 .filter-toggle {
   appearance: none;
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: var(--control-min-height);
+  height: var(--control-min-height);
   border: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   background: transparent;
-  color: var(--ink-faint);
-  font-size: 14px;
+  color: var(--secondary-ink);
   cursor: pointer;
 }
 .filter-toggle:hover,
 .filter-toggle.active {
-  background: var(--theme-warning-bg, #f0ece5);
-  color: var(--accent-dark);
+  background: var(--selection-bg);
+  color: var(--link-ink);
+}
+.filter-toggle.active {
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 .filter-popover {
   position: absolute;
@@ -3910,7 +3892,7 @@ function observePanel(panel: HTMLElement) {
   overflow-y: auto;
   scroll-padding-block: 8px;
   padding: 12px;
-  border: 1px solid var(--theme-warning-border, #ebe7de);
+  border: 1px solid var(--control-border);
   border-radius: 9px;
   background: var(--surface);
   box-shadow: var(--shadow-md, 0 4px 12px rgba(38, 42, 33, 0.12));
@@ -3924,8 +3906,8 @@ function observePanel(panel: HTMLElement) {
   border: 0;
 }
 .filter-section legend {
-  color: var(--ink-faint);
-  font-size: 10px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -3941,10 +3923,10 @@ function observePanel(panel: HTMLElement) {
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 20px;
+  min-height: var(--control-min-height);
   overflow-wrap: anywhere;
   color: var(--ink);
-  font-size: 11px;
+  font: var(--type-control);
   cursor: pointer;
 }
 .filter-type-list {
@@ -3955,9 +3937,9 @@ function observePanel(panel: HTMLElement) {
   appearance: none;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--theme-warning-border, #ebe7de);
+  width: var(--control-min-height);
+  height: var(--control-min-height);
+  border: 1px solid var(--control-border);
   border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
@@ -3968,6 +3950,9 @@ function observePanel(panel: HTMLElement) {
   background: var(--theme-warning-bg, #f0ece5);
 }
 .collection-group-header {
+  min-width: 0;
+  min-height: var(--row-min-height);
+  text-align: start;
   appearance: none;
   display: flex;
   align-items: center;
@@ -3989,48 +3974,37 @@ function observePanel(panel: HTMLElement) {
   flex: 0 0 22px;
 }
 .collection-group-header strong {
-  font-size: 12px;
+  overflow-wrap: anywhere;
+  font: var(--type-secondary);
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
 }
 .collection-group-header small {
-  color: var(--ink-faint);
-  font-size: 10px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .group-chevron {
   flex: 0 0 auto;
   width: 12px;
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
   font-size: 13px;
   line-height: 1;
   text-align: center;
 }
 .collection-group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 6px;
 }
 .collection-group + .collection-group {
   margin-top: 6px;
 }
-.collection-group .collection-item {
-  margin-left: 6px;
-}
-.collection-item {
-  appearance: none;
-  border: 1px solid transparent;
-  box-shadow: 0 1px 2px rgba(38, 42, 33, 0.03);
-}
-.collection-item:hover {
-  border-color: var(--theme-warning-border, #e5d8c6);
-  box-shadow: var(--shadow-sm);
-}
-.collection-item.selected {
-  border-color: var(--theme-warning-border, #d8c3a5);
-  box-shadow:
-    inset 3px 0 var(--accent),
-    var(--shadow-sm);
+.workspace-grid:not(.lore-library) .collection-group .collection-item {
+  margin-inline-start: 6px;
+  width: auto;
 }
 .collection-loading,
 .collection-error {
@@ -4078,37 +4052,115 @@ function observePanel(panel: HTMLElement) {
   display: flex;
   align-items: center;
   gap: 4px;
-  width: 100%;
-  height: 58px;
-  min-height: 58px;
-  max-height: 58px;
-  margin: 0;
-  padding: 4px 6px 4px calc(4px + var(--outline-depth, 0) * 16px);
-  overflow: visible;
-  border: 1px solid var(--theme-warning-border, #ebe7de);
-  border-radius: 9px;
-  background: var(--surface);
+  min-width: 0;
+  min-height: var(--row-min-height);
+  border-radius: 4px;
   color: var(--ink);
-  font: inherit;
-  line-height: 1.2;
-  text-align: left;
-  text-decoration: none;
 }
 .collection-item-main {
   display: flex;
   min-width: 0;
+  min-height: var(--row-min-height);
   flex: 1;
+  align-self: stretch;
   align-items: center;
-  gap: 9px;
-  height: 100%;
-  padding: 5px 6px;
+  gap: 8px;
+  padding: 4px 6px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 4px;
   background: transparent;
   color: inherit;
-  font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
+}
+.collection-item-main:focus-visible {
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: -2px;
+}
+.item-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.item-copy strong {
+  font: var(--type-row);
+}
+.item-copy small {
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+}
+.lore-library .collection-group {
+  gap: 2px;
+}
+.lore-library .collection-group-header:hover,
+.lore-library .collection-item:hover {
+  background: var(--canvas);
+}
+.lore-library .collection-item :global(.entity-glyph) {
+  flex: 0 0 24px;
+}
+.lore-library .group-member {
+  margin-inline-start: 8px;
+}
+.group-member .collection-item-main {
+  padding-inline-start: 28px;
+}
+.lore-library .collection-item.selected {
+  background: var(--selection-bg);
+  color: var(--link-ink);
+  box-shadow: inset 3px 0 currentColor;
+}
+.lore-library .collection-item.selected strong {
+  font-weight: 700;
+}
+.lore-library .collection-item.selected small {
+  color: var(--ink);
+}
+@media (forced-colors: active) {
+  .lore-library .collection-item.selected {
+    border-inline-start: 3px solid Highlight;
+  }
+}
+/* Keep outline indentation and type badges in the other collections. */
+.workspace-grid:not(.lore-library) .collection-item {
+  min-height: 58px;
+  padding: 4px 6px 4px calc(4px + var(--outline-depth, 0) * 16px);
+  border: 1px solid var(--theme-warning-border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.workspace-grid:not(.lore-library) .collection-item:hover {
+  box-shadow: var(--shadow-sm);
+}
+.workspace-grid:not(.lore-library) .collection-item.selected {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.workspace-grid:not(.lore-library) .collection-item :global(.entity-glyph) {
+  flex: 0 0 40px;
+}
+.workspace-grid:not(.lore-library) .item-copy {
+  gap: 4px;
+  overflow: hidden;
+}
+.workspace-grid:not(.lore-library) .item-copy strong {
+  overflow: hidden;
+  font: 700 13px/1.15 var(--font-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-grid:not(.lore-library) .item-copy small {
+  width: max-content;
+  max-width: 220px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--theme-warning-bg);
+  color: var(--ink-faint);
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 .outline-toggle,
 .outline-toggle-spacer {
@@ -4130,64 +4182,6 @@ function observePanel(panel: HTMLElement) {
 .outline-toggle:focus-visible {
   color: var(--accent);
   background: var(--canvas);
-}
-.collection-item-main:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.25);
-  outline-offset: 0;
-}
-.collection-item:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.25);
-  outline-offset: 1px;
-}
-.collection-item :global(.entity-glyph) {
-  flex: 0 0 40px;
-}
-.collection-item .item-copy {
-  display: grid;
-  min-width: 0;
-  align-content: center;
-  gap: 4px;
-  overflow: hidden;
-}
-.collection-item .item-copy strong {
-  overflow: hidden;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.collection-item .item-copy small {
-  width: max-content;
-  max-width: 220px;
-  margin: 0;
-  padding: 3px 6px;
-  border-radius: 4px;
-  background: var(--theme-warning-bg, #f4f0e8);
-  color: var(--ink-faint);
-  font-size: 10px;
-  line-height: 1;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-.editor-header > div:first-child {
-  min-width: 0;
-}
-.editor-header h2 {
-  overflow-wrap: anywhere;
-}
-.collection-search,
-.property-field input,
-.property-field select {
-  transition:
-    border-color 0.16s ease,
-    box-shadow 0.16s ease;
-}
-.collection-search:has(> input:focus) {
-  border-color: var(--accent-soft);
-  box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
 }
 .primary-button,
 .quiet-button {

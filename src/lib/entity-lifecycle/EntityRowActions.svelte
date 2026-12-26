@@ -254,33 +254,19 @@ $effect(() => {
 .row-actions-trigger {
   display: grid;
   box-sizing: border-box;
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  min-height: 28px;
-  max-width: 28px;
-  max-height: 28px;
+  width: var(--control-min-height);
+  height: var(--control-min-height);
   place-items: center;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
   cursor: pointer;
 }
 .row-actions-trigger :global(svg) {
   width: 15px;
   height: 15px;
-}
-@media (pointer: coarse) {
-  .row-actions-trigger {
-    width: var(--touch-target-min, 44px);
-    height: var(--touch-target-min, 44px);
-    min-width: var(--touch-target-min, 44px);
-    min-height: var(--touch-target-min, 44px);
-    max-width: var(--touch-target-min, 44px);
-    max-height: var(--touch-target-min, 44px);
-  }
 }
 .row-actions-trigger:hover,
 .row-actions-trigger:focus-visible,
@@ -288,7 +274,6 @@ $effect(() => {
   border-color: var(--line-strong);
   background: var(--canvas);
   color: var(--ink);
-  outline: 0;
 }
 .row-actions-trigger:disabled {
   opacity: 0.4;
@@ -310,7 +295,7 @@ $effect(() => {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  min-height: 32px;
+  min-height: var(--control-min-height);
   padding: 0 10px;
   border: 0;
   border-radius: 7px;
@@ -318,17 +303,16 @@ $effect(() => {
   color: var(--ink);
   text-align: left;
   cursor: pointer;
-  font-size: 12px;
-}
-@media (pointer: coarse) {
-  .row-actions-menu button {
-    min-height: var(--touch-target-min, 44px);
-  }
+  font: var(--type-control);
 }
 .row-actions-menu button:hover,
 .row-actions-menu button:focus-visible {
   background: var(--surface-muted, var(--canvas));
-  outline: 0;
+}
+.row-actions-trigger:focus-visible,
+.row-actions-menu button:focus-visible {
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: -2px;
 }
 .row-actions-menu button.danger {
   color: var(--danger);

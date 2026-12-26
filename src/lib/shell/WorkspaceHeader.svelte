@@ -11,7 +11,7 @@ let {
   onGuide,
   guideLabel = "Show guide",
 }: {
-  kicker: string;
+  kicker?: string;
   title: string;
   description: string;
   nav?: Snippet;
@@ -26,7 +26,7 @@ const descriptionId = $props.id();
 
 <header class="workspace-heading" aria-describedby={description ? descriptionId : undefined}>
   <div class="heading-title">
-    <span class="overline">{kicker}</span>
+    {#if kicker}<span class="overline">{kicker}</span>{/if}
     <h1 title={description || undefined}>{title}</h1>
     {#if description}<p id={descriptionId} class="visually-hidden">{description}</p>{/if}
   </div>
@@ -95,13 +95,13 @@ const descriptionId = $props.id();
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: var(--control-min-height);
+  height: var(--control-min-height);
   padding: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 50%;
   background: transparent;
-  color: var(--ink-soft);
+  color: var(--secondary-ink);
   font-size: 14px;
   font-weight: 700;
   cursor: pointer;

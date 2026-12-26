@@ -127,7 +127,7 @@ assert.equal(paneControls.match(/<(PanelLeft|LayoutGrid) size=\{15\}[^>]*\/>\s*<
 assert.doesNotMatch(paneControls, /<PanelRight|<DetailsToggle/);
 assert.match(paneControls, /aria-label=\{listLabel\}/);
 const documentActions = locationView.slice(locationView.indexOf('class="document-actions"'), locationView.indexOf("<StatusSummary"));
-assert.match(documentActions, /document-mode-toggle[\s\S]*<DetailsToggle[\s\S]*<EntryActions/);
+assert.match(documentActions, /<DocumentMode[\s\S]*<DetailsToggle[\s\S]*<EntryActions/);
 assert.match(documentActions, /open=\{loc\.layout\.inspector\}/);
 const details = await read("src/lib/entity-lifecycle/DetailsToggle.svelte");
 assert.match(details, /aria-pressed=\{open\}/);
@@ -305,7 +305,9 @@ const rowActions = components.get("src/lib/entity-lifecycle/EntityRowActions.sve
 assert.match(rowActions, /ENTITY_ACTIONS\.openInNewTab/, "the row menu offers Open in new tab");
 assert.match(rowActions, /addEventListener\("contextmenu"/, "a right-click on the row opens the row menu");
 const rowActionUses = locationView.match(/<EntityRowActions[\s\S]*?\/>/g) ?? [];
-assert.equal(rowActionUses.length, 3, "the shell has three collection row menus");
+assert.equal(rowActionUses.length, 2, "entry lists share a menu and the manuscript outline has its own");
+assert.match(locationView, /@render collectionRow\(entity, true\)/);
+assert.match(locationView, /@render collectionRow\(entity, false\)/);
 for (const use of rowActionUses) {
   assert.match(use, /onOpenToSide=/);
   assert.match(use, /onOpenInNewTab=\{/, "every collection row menu passes onOpenInNewTab");

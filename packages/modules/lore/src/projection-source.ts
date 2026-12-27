@@ -1,3 +1,4 @@
+import type { MapLocationRef, MapFocusResult } from "../../map-action.ts";
 import { setPackageLocalizations } from "../../projection-labels.ts";
 import type { ModuleManifest } from "../../../module-api/src/index";
 
@@ -5,11 +6,8 @@ export type LoreEntityRef = { id: string; name: string; type: string | null };
 
 export type LoreRelationshipRef = { id: string; sourceId: string; targetId: string; type: string };
 
-export type LoreMapLocation = { id: string; mapEntityId: string };
-
-export type LoreFocusResult =
-  | { status?: undefined; mapEntityId: string; linkId: string }
-  | { status: "multiple-links"; locations: readonly LoreMapLocation[] };
+export type LoreMapLocation = MapLocationRef;
+export type LoreFocusResult = MapFocusResult;
 
 /** Exactly the data and services the World graph reads. */
 export interface LoreGraphSource {
@@ -17,6 +15,7 @@ export interface LoreGraphSource {
   listEntities(entityTypes: readonly string[]): Promise<LoreEntityRef[]>;
   listRelationships(entityId: string): Promise<LoreRelationshipRef[]>;
   mapsNavigationEnabled(): boolean;
+  listLocations(entityId: string): Promise<readonly LoreMapLocation[]>;
   focusEntity(entityId: string): Promise<LoreFocusResult>;
   openEntityInNewTab(entityId: string): Promise<void>;
   openMap(input: { mapEntityId: string; linkId?: string }): Promise<void>;
@@ -106,6 +105,13 @@ export async function createLoreGraphSource(
     async listRelationships(entityId) {
       const relationships = await client.call<WireRelationship[]>("relationship.list", { entityId });
       return relationships.map(relationshipFromWire);
+    },
+    async listLocations(entityId) {
+      return client.call<LoreMapLocation[]>("service.call", {
+        name: MAPS_NAVIGATION,
+        major: 1,
+        payload: { operation: "listLocations", entityId },
+      });
     },
     async focusEntity(entityId) {
       return client.call<LoreFocusResult>("service.call", {

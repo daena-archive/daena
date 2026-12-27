@@ -15,6 +15,7 @@ await build({
     pluginUiCatalogPlugin({
       roots: [
         "packages/modules/timeline/src",
+        "packages/modules/map-action.ts",
         "packages/modules/plugin-i18n.ts",
         "packages/modules/projection-labels.ts",
         "packages/modules/manifest-copy.ts",

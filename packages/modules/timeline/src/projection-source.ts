@@ -1,14 +1,12 @@
+import type { MapLocationRef, MapFocusResult } from "../../map-action.ts";
 import { setPackageLocalizations } from "../../projection-labels.ts";
 import type { FieldRecord, ModuleManifest } from "../../../module-api/src/index";
 import { CALENDAR_DEFINITION_COLLECTION } from "./calendar.ts";
 
 export type TimelineEntityRef = { id: string; name: string; type: string | null };
 
-export type TimelineMapLocation = { id: string; mapEntityId: string };
-
-export type TimelineFocusResult =
-  | { status?: undefined; mapEntityId: string; linkId: string }
-  | { status: "multiple-links"; locations: readonly TimelineMapLocation[] };
+export type TimelineMapLocation = MapLocationRef;
+export type TimelineFocusResult = MapFocusResult;
 
 export interface TimelineProjectionSource {
   module: ModuleManifest;

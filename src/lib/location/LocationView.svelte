@@ -2607,6 +2607,9 @@ function observePanel(panel: HTMLElement) {
             onRetry={() => void loc.reloadSelectedFromDisk()} />{/if}
         {#if loc.fieldsDialogOpen}
           <EntityFieldsDialog
+            entities={loc.referenceEntities}
+            isMac={workspace.isMac()}
+            onOpenEntity={navigation.openEntityWithIntent}
             title={inspectedEntity.name}
             subtitle={workspace.entityTypeLabel(inspectedEntity.entity_type)}
             tabs={inspector.entityFieldsTabs()}

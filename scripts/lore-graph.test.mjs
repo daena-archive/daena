@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { Window } from "happy-dom";
 import cytoscape from "cytoscape";
 import { relationshipDescription } from "../packages/modules/relationship-copy.ts";
+import { appendMapAction } from "../packages/modules/map-action.ts";
 import { bindGraphNavigation } from "../packages/modules/lore/src/graph-navigation.ts";
 import {
   connectionLabel,
@@ -49,6 +50,7 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     window,
     performance,
     relationshipDescription,
+    appendMapAction,
     graphLabels: () => {},
     typeIcon: () => document.createElement("span"),
     navigator: window.navigator,
@@ -92,11 +94,21 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     { id: "b", name: "Nora", type: "person" },
   ];
   const links = ["created_by", "owned_by"].map((type) => ({ id: type, type, sourceId: "a", targetId: "b" }));
+  let locations = [];
+  const opened = [];
+  let enabled = false;
   const cleanup = mountLoreGraph(root, {
     module: { schemas: [] },
     listEntities: async () => entries,
     listRelationships: async () => links,
-    mapsNavigationEnabled: () => false,
+    mapsNavigationEnabled: () => enabled,
+    listLocations: async (id) => id === "b" ? locations : [],
+    focusEntity: async () => {
+      if (!locations.length) throw Error("not-on-map");
+      if (locations.length === 1) return { mapEntityId: "one", linkId: "l1" };
+      return { status: "multiple-links", locations };
+    },
+    openMap: async (link) => opened.push(link),
     reportSurfaceMeta: (meta) => (subtitle = meta.subtitle),
   });
   try {
@@ -105,6 +117,33 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     graph.getElementById("b").emit("tap");
     const details = root.querySelector(".lore-graph-details");
     assert.match(details.textContent, /Nora created Lantern/);
+    const settled = () => new Promise((resolve) => setImmediate(resolve));
+    const mapButton = () => details.querySelector(".lore-graph-map-button");
+    const inspect = (id) => graph.getElementById(id).emit("tap");
+    assert.equal(mapButton(), null);
+    enabled = true;
+    inspect("b");
+    await settled();
+    assert.equal(mapButton(), null);
+    locations = [{ id: "l1", mapEntityId: "one" }];
+    inspect("b");
+    inspect("a");
+    await settled();
+    assert.equal(mapButton(), null, "late results belong to the previous selection");
+    inspect("b");
+    await settled();
+    mapButton().click();
+    await settled();
+    assert.deepEqual(opened, [], "single-link navigation is handled by focusEntity");
+    locations.push({ id: "l2", mapEntityId: "two" });
+    mapButton().click();
+    await settled();
+    assert.deepEqual(opened, [{ mapEntityId: "one", linkId: "l1" }]);
+    locations = [];
+    mapButton().click();
+    await settled();
+    assert.match(details.querySelector('[role="status"]').textContent, /no longer available/);
+    assert.equal(graph.nodes(".selected")[0].id(), "b");
     const before = graph.nodes().map((node) => ({ ...node.position() }));
     const pan = { ...graph.pan() };
     for (const input of root.querySelectorAll('input[type="checkbox"]')) input.click();

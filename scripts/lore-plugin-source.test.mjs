@@ -58,6 +58,7 @@ function fakeClient({ manifests = [mapsManifest, loreManifest], focus, openMap }
         ];
       }
       if (method === "service.call") {
+        if (payload.payload.operation === "listLocations") return [];
         if (payload.payload.operation === "focusEntity") return focus ?? { mapEntityId: "map-1", linkId: "link-1" };
         return openMap ?? null;
       }
@@ -165,11 +166,13 @@ function fakeClient({ manifests = [mapsManifest, loreManifest], focus, openMap }
 {
   const client = fakeClient();
   const source = await createLoreGraphSource(client, bundledLore);
+  assert.deepEqual(await source.listLocations("person-1"), []);
   assert.deepEqual(await source.focusEntity("person-1"), { mapEntityId: "map-1", linkId: "link-1" });
   await source.openMap({ mapEntityId: "map-1", linkId: "link-1" });
   assert.deepEqual(
     client.calls.filter((call) => call.method === "service.call").map((call) => call.payload),
     [
+      { name: "daena.maps/navigation", major: 1, payload: { operation: "listLocations", entityId: "person-1" } },
       { name: "daena.maps/navigation", major: 1, payload: { operation: "focusEntity", entityId: "person-1" } },
       {
         name: "daena.maps/navigation",

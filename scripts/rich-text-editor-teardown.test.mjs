@@ -248,7 +248,7 @@ await scenario("Escape and Cancel settle each language discard prompt exactly on
   });
 });
 
-await scenario("a pending field form stays visible and dirty until Save or Cancel", async () => {
+await scenario("a pending field form stays visible and dirty until Apply to draft or Cancel", async () => {
   let dirty = false;
   await renderDialog(
     harness.ModuleSchemaPanel,
@@ -277,7 +277,7 @@ await scenario("a pending field form stays visible and dirty until Save or Cance
       assert.match(target.textContent, /Unsaved field edits/);
       assert.ok(tab("Types").disabled);
       assert.ok(target.querySelector(".save-button").disabled);
-      click("Save");
+      click("Apply to draft");
       assert.ok(dirty);
       assert.equal(tab("Types").disabled, false);
       assert.equal(target.querySelector(".save-button").disabled, false);
@@ -548,6 +548,44 @@ await scenario("Return adds a namesake once and cannot toggle it off", async () 
       pressReturn(input);
       pressReturn(input);
       assert.deepEqual(added, [["west"]]);
+    },
+  );
+});
+
+await scenario("Relationship previews are reachable inside the fields dialog and dismiss first", async () => {
+  let closed = false;
+  const entity = { id: "place", name: "The Glass Coast", entity_type: "daena.lore:place" };
+  let opened;
+  await renderDialog(
+    harness.EntityFieldsDialog,
+    {
+      title: "Captain Elian Rook",
+      tabs: [{ id: "relationships", label: "Relationships" }],
+      activeTab: "relationships",
+      entities: [entity],
+      onOpenEntity: (target) => (opened = target.id),
+      onClose: () => (closed = true),
+    },
+    async (root) => {
+      await wait(35);
+      const dialog = root.querySelector("[role=dialog]");
+      const trigger = document.createElement("button");
+      trigger.className = "related-item-trigger";
+      trigger.dataset.entityId = entity.id;
+      dialog.querySelector("[role=tabpanel]").append(trigger);
+      trigger.click();
+      await wait(10);
+      const open = dialog.querySelector(".entity-hover-card button");
+      assert.ok(open && document.activeElement === open);
+      open.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await wait(10);
+      assert.equal(closed, false);
+      assert.ok(document.activeElement === trigger && !dialog.querySelector(".entity-hover-card"));
+      trigger.click();
+      await wait(10);
+      dialog.querySelector(".entity-hover-card button").click();
+      assert.equal(opened, entity.id);
+      assert.equal(closed, true);
     },
   );
 });
@@ -1085,6 +1123,28 @@ await scenario("Fantasy allocation can be undone, restored or discarded via Esca
   }),
 );
 
+await scenario("Preset exit offers Save only when the editor accepts the draft", () =>
+  withProfileSetup(async ({ click, target }) => {
+    click("Presets");
+    await wait(15);
+    click("New preset");
+    click("Add field");
+    const input = target.querySelector('[aria-label="Preset name"]');
+    const escape = () => input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    escape();
+    assert.equal(harness.dialogState.current.kind, "draft");
+    assert.equal(harness.dialogState.current.saveLabel, undefined);
+    harness.resolveDialog(null);
+    await wait(5);
+    inputValue(input, "Navigator");
+    escape();
+    assert.equal(harness.dialogState.current.saveLabel, "Save preset");
+    harness.resolveDialog("discard");
+    await wait(5);
+    assert.ok(!target.querySelector('[aria-label="Preset name"]'));
+  }),
+);
+
 await scenario("Project edits, hide and reset preserve the in-progress Profile and affect future selections", () =>
   withProfileSetup(async ({ db, click, target, get, choose }) => {
     choose("Fantasy Character");
@@ -1582,7 +1642,12 @@ await scenario(
         assert.equal(target.querySelector(".entity-reference").textContent.trim(), "Harbor");
         assert.doesNotMatch(target.textContent, /Inland coast/);
       });
-      await renderDialog(harness.WikiView, { ...props, initialEntityId: null }, async (target) => {
+      // The host qualifies the packaged manifest's local IDs before mounting Wiki.
+      const manifest = structuredClone(harness.loreManifest);
+      for (const schema of manifest.schemas)
+        for (const type of schema.entityTypes) type.id = manifest.id + ":" + type.id;
+      const index = { ...props, manifest, projectEntries: [person, east, port], initialEntityId: null };
+      await renderDialog(harness.WikiView, index, async (target) => {
         inputValue(target.querySelector('input[placeholder="Search the knowledge base"]'), "Qyx");
         await wait(230);
         assert.match(target.textContent, /0 matches · 3 published pages/);
@@ -1971,6 +2036,11 @@ await scenario("correcting a blank lemma clears the error before resubmission", 
       await wait(0);
       assert.match(target.textContent, /Lemma is required/);
       const lemma = target.querySelector('input[name="lemma"]');
+      assert.ok(lemma.required && document.activeElement === lemma);
+      assert.equal(lemma.getAttribute("aria-invalid"), "true");
+      const message = document.getElementById(lemma.getAttribute("aria-describedby"));
+      assert.ok(lemma.parentElement.contains(message));
+      assert.match(message.textContent, /Lemma is required/);
       lemma.value = "nara";
       harness.flushSync(() => lemma.dispatchEvent(new window.Event("input", { bubbles: true })));
       assert.doesNotMatch(target.textContent, /Lemma is required/);
@@ -1978,7 +2048,7 @@ await scenario("correcting a blank lemma clears the error before resubmission", 
   );
 });
 
-await scenario("selecting a person clears the House error before resubmission", async () => {
+await scenario("House membership requires an explicit keyboard or pointer selection", async () => {
   for (const method of ["keyboard", "pointer"]) {
     const context = {
       module: {},
@@ -1996,13 +2066,17 @@ await scenario("selecting a person clears the House error before resubmission", 
       harness.FamilyMembershipDialog,
       { context, houseId: "h", houseName: "Westwind", onSaved: () => {}, onClose: () => {} },
       async (target, click) => {
-        click("Add to House");
-        assert.match(target.textContent, /Choose a person to add/);
+        const submit = target.querySelector(".primary-button");
+        assert.ok(submit.disabled);
         const input = target.querySelector('[aria-label="Search people to add"]');
         input.focus();
         input.value = "Mira";
         input.dispatchEvent(new window.Event("input", { bubbles: true }));
         await wait(300);
+        const row = target.querySelector('[role="option"]');
+        assert.equal(input.getAttribute("aria-activedescendant"), row.id);
+        assert.equal(row.getAttribute("aria-selected"), "false");
+        assert.ok(submit.disabled);
         if (method === "keyboard")
           input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         else
@@ -2010,6 +2084,8 @@ await scenario("selecting a person clears the House error before resubmission", 
             .querySelector('[role="option"]')
             .dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }));
         harness.flushSync();
+        assert.equal(row.getAttribute("aria-selected"), "true");
+        assert.ok(!submit.disabled);
         assert.match(target.textContent, /Selected: Mira/);
         assert.doesNotMatch(target.textContent, /Choose a person to add/);
       },

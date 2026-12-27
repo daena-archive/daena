@@ -1,3 +1,4 @@
+import { appendMapAction } from "../../map-action.ts";
 import { get } from "svelte/store";
 import { manifestText } from "../../projection-labels.ts";
 import { translatePluginText as t } from "../../plugin-i18n.ts";
@@ -187,48 +188,6 @@ function createLegend() {
   return legend;
 }
 
-async function showOnMap(source: TimelineProjectionSource, entityId: string) {
-  try {
-    const result = await source.focusEntity(entityId);
-    if (result.status === "multiple-links" && result.locations.length > 0) {
-      const location = result.locations[0];
-      await source.openMap({ mapEntityId: location.mapEntityId, linkId: location.id });
-    }
-  } catch (cause) {
-    const message = cause instanceof Error ? cause.message : String(cause);
-    if (
-      message.includes("not-on-map") ||
-      message.includes("link-unresolved") ||
-      message.includes("map-unavailable") ||
-      message.includes("forbidden") ||
-      message.includes("denied")
-    )
-      return;
-    console.error("show on map failed", cause);
-  }
-}
-
-async function appendShowOnMapButton(
-  details: HTMLElement,
-  source: TimelineProjectionSource,
-  entityId: string,
-  selectionKey: string,
-) {
-  if (!source.mapsNavigationEnabled()) return;
-  try {
-    const locations = await source.listLocations(entityId);
-    if (locations.length === 0 || details.dataset.selectionKey !== selectionKey) return;
-    const mapButton = document.createElement("button");
-    mapButton.type = "button";
-    mapButton.className = "timeline-map-button";
-    mapButton.textContent = t("Show on map");
-    mapButton.onclick = () => void showOnMap(source, entityId);
-    details.append(mapButton);
-  } catch {
-    // A project without map locations still shows the inspector without the action.
-  }
-}
-
 function renderSelection(
   details: HTMLElement,
   event: TimelineEvent,
@@ -237,8 +196,6 @@ function renderSelection(
   displayCalendarName: string,
   typeLabels: ReadonlyMap<string, string>,
 ) {
-  const selectionKey = event.id;
-  details.dataset.selectionKey = selectionKey;
   details.replaceChildren();
   const kicker = document.createElement("small");
   kicker.className = "timeline-inspector-kicker";
@@ -261,12 +218,10 @@ function renderSelection(
     contextLine.textContent = contextText;
     details.append(contextLine);
   }
-  void appendShowOnMapButton(details, source, event.entity.id, selectionKey);
+  void appendMapAction(details, source, event.entity.id, "timeline-map-button");
 }
 
 function renderUndatedSelection(details: HTMLElement, event: UndatedEvent, source: TimelineProjectionSource) {
-  const selectionKey = event.entity.id;
-  details.dataset.selectionKey = selectionKey;
   details.replaceChildren();
   const kicker = document.createElement("small");
   kicker.className = "timeline-inspector-kicker";
@@ -287,7 +242,7 @@ function renderUndatedSelection(details: HTMLElement, event: UndatedEvent, sourc
     contextLine.textContent = contextText;
     details.append(contextLine);
   }
-  void appendShowOnMapButton(details, source, event.entity.id, selectionKey);
+  void appendMapAction(details, source, event.entity.id, "timeline-map-button");
 }
 
 function renderOutline(
@@ -672,7 +627,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           row.classList.toggle("is-selected", selected);
           row.setAttribute("aria-pressed", String(selected));
         }
-        if (!id && details) delete details.dataset.selectionKey;
       };
 
       if (allEvents.length === 0 && scopedEras.length === 0 && scopedUndated.length === 0) {

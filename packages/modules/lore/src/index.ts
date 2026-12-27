@@ -1,3 +1,4 @@
+import { appendMapAction } from "../../map-action.ts";
 import { translatePluginText as t } from "../../plugin-i18n.ts";
 import { get } from "svelte/store";
 import { schemaLabels } from "../../projection-labels.ts";
@@ -235,15 +236,8 @@ function renderSelection(
   type.textContent = t(connected.length === 1 ? "{type} · {count} connection" : "{type} · {count} connections", { type: typeNames.get(displayType(entity.type)) ?? get(schemaLabels).type(entity.type), count: connected.length });
   const actionRow = document.createElement("div");
   actionRow.className = "lore-graph-toolbar-actions";
-  if (source.mapsNavigationEnabled()) {
-    const mapButton = document.createElement("button");
-    mapButton.type = "button";
-    mapButton.className = "lore-graph-map-button";
-    mapButton.textContent = t("Show on map");
-    mapButton.onclick = () => void showOnMap(source, entity.id);
-    actionRow.append(mapButton);
-  }
   details.append(name, type, actionRow);
+  void appendMapAction(actionRow, source, entity.id, "lore-graph-map-button");
   if (connected.length === 0) return;
   const list = document.createElement("ul");
   list.className = "lore-graph-details-list";
@@ -277,31 +271,6 @@ function applyGraphVisibility(graph: Core, hiddenTypes: Set<string>, hiddenRelat
     edge.toggleClass("type-hidden", hidden);
     if (hidden) edge.removeClass("related selected");
   });
-}
-
-async function showOnMap(source: LoreGraphSource, entityId: string) {
-  try {
-    const result = await source.focusEntity(entityId);
-    // focusEntity emits shell navigation for a single resolved link. Multiple links
-    // return choices without emitting; open the first so Lore still jumps to a map.
-    if (result?.status === "multiple-links" && Array.isArray(result.locations) && result.locations.length > 0) {
-      const location = result.locations[0] as { mapEntityId?: string; id?: string };
-      if (location.mapEntityId && location.id) {
-        await source.openMap({ mapEntityId: location.mapEntityId, linkId: location.id });
-      }
-    }
-  } catch (cause) {
-    const message = cause instanceof Error ? cause.message : String(cause);
-    if (
-      message.includes("not-on-map") ||
-      message.includes("link-unresolved") ||
-      message.includes("map-unavailable") ||
-      message.includes("forbidden") ||
-      message.includes("denied")
-    )
-      return;
-    console.error("show on map failed", cause);
-  }
 }
 
 export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {

@@ -1,4 +1,7 @@
 <script lang="ts">
+import EntityHoverCard from "$lib/EntityHoverCard.svelte";
+import type { Entity } from "$lib/project/client";
+import type { OpenIntent } from "$lib/navigation/open-intent";
 import { ui } from "$lib/i18n/ui";
 import { messages } from "$lib/i18n";
 import type { Snippet } from "svelte";
@@ -16,6 +19,9 @@ let {
   assets,
   maps,
   backlinks,
+  entities = [],
+  isMac = false,
+  onOpenEntity,
   beforeLeaveProfile,
   onClose,
 }: {
@@ -28,6 +34,9 @@ let {
   assets?: Snippet;
   maps?: Snippet;
   backlinks?: Snippet;
+  entities?: Entity[];
+  isMac?: boolean;
+  onOpenEntity?: (entity: Entity, intent: OpenIntent) => void;
   beforeLeaveProfile?: () => Promise<boolean>;
   onClose: () => void;
 } = $props();
@@ -169,6 +178,14 @@ function onTabKeydown(event: KeyboardEvent) {
         {/if}
       {/if}
     </div>
+    {#if dialogEl && onOpenEntity}
+      {#key currentTab?.id}
+        <EntityHoverCard owner={dialogEl} {entities} {isMac} onOpen={(entity, intent) => {
+          onClose();
+          onOpenEntity?.(entity, intent);
+        }} />
+      {/key}
+    {/if}
     <div class="footer">
       <p class="save-hint">
         {currentTab?.id === "profile" && beforeLeaveProfile

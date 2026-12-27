@@ -19,6 +19,7 @@ await build({
         "src/lib/entity-colors/presets.ts",
         "src/lib/entity-icons/catalog.ts",
         "src/lib/i18n/ui.ts",
+        "packages/modules/map-action.ts",
         "packages/modules/plugin-i18n.ts",
         "packages/modules/projection-labels.ts",
         "packages/modules/relationship-copy.ts",

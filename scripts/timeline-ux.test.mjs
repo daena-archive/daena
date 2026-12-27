@@ -42,7 +42,7 @@ assert.match(
 );
 assert.match(
   source,
-  /source\.listLocations\(entityId\)[\s\S]*locations\.length === 0[\s\S]*Show on map/,
+  /appendMapAction\(details, source, event.entity.id, "timeline-map-button"\)/,
   "Show on map appears only when the event has map locations",
 );
 

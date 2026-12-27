@@ -287,6 +287,9 @@ A failed save leaves search open. **Edit details** appears for links with
 editable metadata. **Unlink** removes only the relationship after confirmation.
 Escape closes the nested editor first. Closing the fields dialog returns
 focus to the shortcut or button that opened it.
+Hover over or focus a linked entry in Relationships or Backlinks to preview
+it. Click or press Enter to reach **Open fully**. Escape closes the preview
+and returns focus to its row. Unavailable entries have no Open action.
 Field order stays put when a link is added so the picker does
 not jump. Expanding a group keeps it open while editing. Era links stay in
 Details → Chronology.
@@ -564,6 +567,11 @@ even when there is no room for a label between nodes. Type icons remain
 at overview scale. Filtering keeps positions, zoom, pan and any selection
 still visible. **Fit graph** frames visible entries. **Rearrange** recomputes
 placement.
+
+World graph and Chronology offer **Show on map** when the Maps service
+reports a location for the selected entry. With several links, Daena opens
+the first location returned by Maps. If the link disappears, the inspector
+reports that the destination is unavailable and keeps the selection.
 
 Wiki home starts with a paginated index of active Lore pages. Returning from
 an article highlights the last eligible page read in this Wiki view, its

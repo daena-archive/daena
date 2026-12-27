@@ -1,14 +1,18 @@
 <script lang="ts">
-import { BookOpen, ChevronLeft, ChevronRight, Clock, Layers, Plus, RotateCcw, X } from "@lucide/svelte";
+import { BookOpen, Link, NotebookPen, Trash2, ChevronLeft, ChevronRight, Clock, Layers, Plus, RotateCcw, X } from "@lucide/svelte";
 import { tick, type Snippet } from "svelte";
 import { ui } from "$lib/i18n/ui";
 import EntityIcon from "$lib/entity-icons/EntityIcon.svelte";
 import type { HomeCreation, Target } from "../ProjectHome.svelte";
+import AsyncEntityPicker from "$lib/entity-lifecycle/AsyncEntityPicker.svelte";
+import type { AsyncEntitySearchFn } from "$lib/entity-lifecycle/asyncEntityQuery";
 import HomeIconPicker from "./HomeIconPicker.svelte";
 import OrderRow from "./OrderRow.svelte";
 import { resetHome, type Destination, type HomeLayout, type HomeSection } from "./layout";
 
-let { draft = $bindable(), projectName, creation, heading, resolve, glyph, failure, save, cancel }: {
+let { choices, search, draft = $bindable(), projectName, creation, heading, resolve, glyph, failure, save, cancel }: {
+  choices: { kind: Destination["kind"]; label: string; options: { key: string; name: string }[] }[];
+  search: AsyncEntitySearchFn;
   draft: HomeLayout;
   projectName: string;
   creation: HomeCreation;
@@ -20,20 +24,31 @@ let { draft = $bindable(), projectName, creation, heading, resolve, glyph, failu
   cancel: () => void;
 } = $props();
 
-type View = "layout" | "section" | "choose" | "shortcut";
+type View = "layout" | "section" | "choose" | "shortcut" | "widgets" | "button" | "remove";
 let view = $state<View>("layout");
 let active = $state("start");
 let item = $state<Destination>();
+let button = $state<Destination>({ kind: "entry", key: "" });
+const destination = $derived(resolve(button));
+const widgets = $derived([
+  { kind: "buttons", icon: Link, label: $ui("Custom buttons"), help: $ui("Add shortcuts to entries, workspaces or actions.") },
+  { kind: "note", icon: NotebookPen, label: $ui("Project note"), help: $ui("Leave yourself a reminder or a writing prompt.") },
+  { kind: "templates", icon: Layers, label: $ui("Template list"), help: $ui("Group new entries by what you use them for.") },
+] as const);
 let query = $state("");
 let title: HTMLElement;
 let content: HTMLElement;
 const start = $derived(draft.sections.find((s) => s.id === "start")!);
 const section = $derived(draft.sections.find((s) => s.id === active) ?? start);
 const titles = $derived({
+  widgets: $ui("Add a widget"), button: item ? $ui("Edit button") : $ui("Add button"), remove: $ui("Remove widget"),
   layout: $ui("Customize Home"), section: $ui("Edit section"),
   choose: $ui("Quick access templates"), shortcut: $ui("Edit shortcut"),
 });
 const help = $derived({
+  widgets: $ui("You can rename and move each widget."),
+  button: $ui("Choose a destination, then a short label and a recognizable icon."),
+  remove: $ui("Saving the layout will delete the note “{0}” from this device.", heading(section)),
   layout: $ui("Your layout for {0} on this device.", projectName),
   section: $ui("Changes appear in the preview. Save the layout to keep them."),
   choose: $ui("Select the templates you want on Home. Removing a shortcut leaves its template intact."),
@@ -56,7 +71,7 @@ export function edit(s: HomeSection) {
 export function back() {
   if (view === "layout") cancel();
   else if (view === "choose" && query) query = "";
-  else void show(view === "shortcut" ? "section" : "layout");
+  else void show(["shortcut", "button", "remove"].includes(view) ? "section" : "layout");
 }
 
 const groups = $derived.by(() => {
@@ -82,6 +97,36 @@ function toggle(items: Destination[], target: Destination) {
     const gallery = items.findIndex((entry) => entry.kind === "gallery");
     items.splice(gallery < 0 ? items.length : gallery, 0, target);
   } else items.splice(i, 1);
+}
+
+function addWidget(kind: "templates" | "buttons" | "note") {
+  const base = { id: crypto.randomUUID(), visible: true };
+  draft.sections.push(kind === "note" ? { ...base, kind, text: "" } : { ...base, kind, items: [] });
+  active = base.id;
+  void show("section");
+}
+
+function removeWidget() {
+  if (section.kind === "note" && section.text.trim() && view !== "remove") {
+    void show("remove");
+    return;
+  }
+  draft.sections = draft.sections.filter((s) => s.id !== active);
+  active = "start";
+  void show("layout");
+}
+
+function editButton(entry?: Destination) {
+  item = entry;
+  button = entry ? { ...entry } : { kind: "entry", key: "" };
+  void show("button");
+}
+
+function applyButton() {
+  if (section.kind !== "buttons" || !destination) return;
+  if (item) Object.assign(item, button);
+  else section.items.push(button);
+  void show("section");
 }
 
 function shortcut(entry: Destination) {
@@ -125,18 +170,20 @@ function shortcut(entry: Destination) {
       </div>
       <div class="line group">
         <h3>{$ui("Sections")}</h3>
+        <button type="button" onclick={() => show("widgets")}><Plus size={14} /> {$ui("Add widget")}</button>
       </div>
       <p>{$ui("Drag or use the arrows to reorder. Select a name to edit it.")}</p>
       <div class="list">
         {#each draft.sections as s, index (s.id)}
           {@const blocked = !draft.activity && (s.kind === "continue" || s.kind === "recent")}
-          {@const Icon = s.kind === "continue" ? BookOpen : s.kind === "recent" ? Clock : Layers}
+          {@const Icon = s.kind === "continue" ? BookOpen : s.kind === "recent" ? Clock : s.kind === "note" ? NotebookPen : s.kind === "buttons" ? Link : Layers}
           <OrderRow items={draft.sections} {index} label={heading(s)}>
             <button type="button" class="edit" class:muted={blocked || !s.visible} onclick={() => edit(s)}>
               {#if s.icon}<EntityIcon icon={{ kind: "catalog", id: s.icon }} size={16} />{:else}<Icon size={16} />{/if}
               <span><strong>{heading(s)}</strong>
                 <small>{blocked ? $ui("Recent activity is off") : s.kind === "templates"
-                  ? $ui("{0} shortcuts", s.items.length) : $ui("Edit section")} <ChevronRight size={11} /></small>
+                  ? $ui("{0} shortcuts", s.items.length) : s.kind === "buttons" ? $ui("{0} buttons", s.items.length)
+                  : s.kind === "note" ? $ui("Edit note") : $ui("Edit section")} <ChevronRight size={11} /></small>
               </span>
             </button>
             {#snippet action()}{@render switcher(s, heading(s), blocked)}{/snippet}
@@ -154,12 +201,67 @@ function shortcut(entry: Destination) {
           {#each start.items as entry, index (entry)}
             <div class="line simple">
               <button type="button" class="edit" onclick={() => { active = start.id; shortcut(entry); }}>
-                {@render glyph(entry, resolve(entry))}<strong>{name(entry)}</strong>
+                {@render glyph(entry, resolve(entry))}
+                <span><strong>{name(entry)}</strong>{#if !resolve(entry)}<small>{$ui("Destination unavailable")}</small>{/if}</span>
               </button>
               {@render remove(start.items, index)}
             </div>
           {/each}
         </div>
+      {/if}
+      {#if draft.sections.some((s) => s.kind === "note" && s.text.trim())}
+        <p>{$ui("Reset keeps your notes as hidden sections.")}</p>
+      {/if}
+    {:else if view === "widgets"}
+      {#each widgets as widget}
+        {@const Icon = widget.icon}
+        <button type="button" class="widget" onclick={() => addWidget(widget.kind)}>
+          <Icon size={18} />
+          <span><strong>{widget.label}</strong><small>{widget.help}</small></span>
+          <ChevronRight size={15} />
+        </button>
+      {/each}
+    {:else if view === "remove" && section.kind === "note"}
+      <p class="note-copy">{section.text}</p>
+    {:else if view === "button"}
+      <label>{$ui("Open")}
+        <select class="control-field" value={button.kind === "entry" ? "entry" : button.kind + ":" + button.key}
+          onchange={(event) => {
+            const value = event.currentTarget.value;
+            const kind = value.split(":")[0] as Destination["kind"];
+            button = { kind, key: value === "entry" ? "" : value.slice(kind.length + 1) };
+          }}>
+          <option value="entry">{$ui("Entry")}</option>
+          {#if !destination && button.kind !== "entry"}
+            <option disabled value={button.kind + ":" + button.key}>{$ui("Destination unavailable")}</option>
+          {/if}
+          {#each choices as group}
+            {#if group.options.length}
+              <optgroup label={group.label}>
+                {#each group.options as option}
+                  <option value={group.kind + ":" + option.key}>{option.name}</option>
+                {/each}
+              </optgroup>
+            {/if}
+          {/each}
+        </select>
+      </label>
+      {#if button.kind === "entry"}
+        <div class="group">
+          <h3>{$ui("Find an entry")}</h3>
+          <AsyncEntityPicker {search} placeholder={$ui("Find an entry")} ariaLabel={$ui("Find an entry")}
+            resultsSectionLabel={$ui("Entries")} selectedIds={button.key ? [button.key] : []}
+            onSelect={(entry) => button.key = entry.id} />
+          {#if destination}<p>{destination.name} · {destination.description}</p>{/if}
+        </div>
+      {/if}
+      {#if destination}
+        <label class="group">{$ui("Button label")}
+          <input type="text" class="control-field" placeholder={destination.label} bind:value={button.label} />
+        </label>
+        <HomeIconPicker label={$ui("Button icon")} bind:value={button.icon} />
+      {:else if button.key}
+        <p role="status">{$ui("Destination unavailable. Choose another destination or remove this button.")}</p>
       {/if}
     {:else if view === "choose" && section.kind === "templates"}
       {@const items = section.items}
@@ -188,20 +290,30 @@ function shortcut(entry: Destination) {
       <label>{$ui("Section title")}
         <input class="control-field" type="text" placeholder={heading({ ...section, title: "" })} bind:value={section.title} />
       </label>
-      {#if section.kind === "templates"}
+      {#if section.kind === "note"}
+        <label class="group">{$ui("Note")}
+          <textarea rows="7" bind:value={section.text}></textarea>
+        </label>
+        <p>{$ui("This note stays on this device. Project backups and snapshots don’t include it.")}</p>
+      {:else if section.kind === "templates" || section.kind === "buttons"}
         {@const items = section.items}
         <div class="line group">
-          <h3>{$ui("Templates")}</h3>
-          <button type="button" onclick={() => show("choose")}><Plus size={14} /> {$ui("Choose templates")}</button>
+          {#if section.kind === "templates"}
+            <h3>{$ui("Templates")}</h3>
+            <button type="button" onclick={() => show("choose")}><Plus size={14} /> {$ui("Choose templates")}</button>
+          {:else}
+            <h3>{$ui("Buttons")}</h3>
+            <button type="button" onclick={() => editButton()}><Plus size={14} /> {$ui("Add button")}</button>
+          {/if}
         </div>
         <div class="list">
           {#each items as entry, index (entry)}
             {@const target = resolve(entry)}
             <OrderRow {items} {index} label={name(entry)}>
-              <button type="button" class="edit" onclick={() => shortcut(entry)}>
+              <button type="button" class="edit" onclick={() => section.kind === "buttons" ? editButton(entry) : shortcut(entry)}>
                 {@render glyph(entry, target)}
                 <span><strong>{name(entry)}</strong>
-                  <small>{target ? $ui("Edit label or icon") : $ui("Destination unavailable")}</small>
+                  <small>{target ? section.kind === "buttons" ? target.label : $ui("Edit label or icon") : $ui("Destination unavailable")}</small>
                 </span>
               </button>
               {#snippet action()}{@render remove(items, index)}{/snippet}
@@ -210,12 +322,18 @@ function shortcut(entry: Destination) {
         </div>
       {/if}
       <HomeIconPicker label={$ui("Heading icon")} bind:value={section.icon} />
+      {#if section.id !== "start" && (section.kind === "note" || section.kind === "templates" || section.kind === "buttons")}
+        <button class="group" type="button" onclick={removeWidget}><Trash2 size={15} /> {$ui("Remove widget")}</button>
+      {/if}
     {:else if view === "shortcut" && item}
       {@const target = resolve(item)}
       <label>{$ui("Shortcut label")}
         <input class="control-field" type="text" placeholder={target?.label} bind:value={item.label} />
       </label>
       <p>{target?.label ?? $ui("Destination unavailable")}</p>
+      {#if !target}
+        <button type="button" onclick={() => show("choose")}>{$ui("Choose templates")}</button>
+      {/if}
       <HomeIconPicker label={$ui("Shortcut icon")} bind:value={item.icon} />
     {/if}
   </div>
@@ -227,6 +345,14 @@ function shortcut(entry: Destination) {
       </button>
       <button type="button" class="quiet-button" onclick={cancel}>{$ui("Cancel")}</button>
       <button type="button" class="primary-button" onclick={save}>{failure ? $ui("Retry") : $ui("Save layout")}</button>
+    {:else if view === "button"}
+      <button type="button" class="reset" onclick={back}>{$ui("Cancel")}</button>
+      <button type="button" class="primary-button" disabled={!destination} onclick={applyButton}>{$ui("Apply")}</button>
+    {:else if view === "remove"}
+      <button type="button" class="quiet-button" onclick={back}>{$ui("Keep note")}</button>
+      <button type="button" class="danger-button" onclick={removeWidget}>{$ui("Remove note")}</button>
+    {:else if view === "widgets"}
+      <button type="button" class="quiet-button" onclick={back}>{$ui("Back to layout")}</button>
     {:else}
       {#if view === "choose" && section.kind === "templates"}
         <span>{$ui("{0} selected", section.items.length)}</span>
@@ -255,7 +381,7 @@ header, .content, footer { padding: 18px 22px; }
 header, .master { border-bottom: 1px solid var(--line); }
 .master { padding-bottom: 16px; }
 .content { overflow: auto; flex: 1; }
-.line, footer, .choice, button:not(.primary-button, .quiet-button) {
+.line, footer, .choice, button:not(.primary-button, .quiet-button, .danger-button) {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -276,7 +402,7 @@ p { margin-top: 5px; }
 .failure { color: var(--danger); padding: 8px 20px; }
 .group { margin-top: 18px; }
 .list { border-top: 1px solid var(--line); margin-top: 8px; }
-button:not(.primary-button, .quiet-button) {
+button:not(.primary-button, .quiet-button, .danger-button) {
   color: var(--link-ink);
   background: transparent;
   border: none;
@@ -287,7 +413,7 @@ button:not(.primary-button, .quiet-button) {
   text-align: start;
   min-height: var(--control-min-height);
 }
-button:enabled:hover:not(.primary-button, .quiet-button) { background: var(--selection-bg); }
+button:enabled:hover:not(.primary-button, .quiet-button, .danger-button) { background: var(--selection-bg); }
 button.icon { width: 28px; justify-content: center; color: var(--secondary-ink); }
 button.edit { flex: 1; padding-block: 6px; min-width: 0; }
 .edit strong { color: var(--ink); font-weight: 600; }
@@ -301,7 +427,17 @@ button.switch { padding-inline-start: 6px; }
 .switch[aria-checked="true"] span::before { margin-inline-start: auto; background: var(--action-ink); }
 .switch:disabled { opacity: .45; cursor: default; }
 label { font-weight: 600; }
-input.control-field { margin-top: 7px; background: var(--surface); }
+label.group { display: block; }
+textarea { margin-top: 6px; }
+.note-copy { white-space: pre-wrap; }
+button.widget {
+  width: 100%;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.widget span { flex: 1; color: var(--ink); }
+.widget small { color: var(--secondary-ink); }
+input.control-field, select.control-field { margin-top: 7px; background: var(--surface); }
 .simple, .choice {
   min-height: 41px;
   border-bottom: 1px solid var(--line);

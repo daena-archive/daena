@@ -972,6 +972,12 @@ function observePanel(panel: HTMLElement) {
       projectName={projectInfo?.name ?? $messages.workspace.project}
       isMac={workspace.isMac()}
       creation={workspace.homeCreation()}
+      search={inspector.searchEntitiesPaged()}
+      entryById={(key) => {
+        const entity = entities.find((candidate) => candidate.id === key && !candidate.deleted);
+        if (!entity || !enabled.includes(loc.searchResultSection(entity))) return;
+        return { entity, ...workspace.iconForEntityType(entity.entity_type), typeLabel: workspace.entityTypeLabel(entity.entity_type) };
+      }}
       diagnostic={projectDiagnostics.length ? $nativeErrorText(projectDiagnostics[0]) : ""}
       missingExtensions={missingPlugins.length > 0}
       activeEntityCount={entities.filter((entity) => !entity.deleted).length}

@@ -133,16 +133,45 @@ Shared chrome for every lifecycle action:
 
 Optimistic-concurrency failures use the machine code `revision-conflict`.
 
+### Personal Home
+
+**Customize Home** opens a live preview and a draft for this project folder
+on this device. Select a section to change its title, heading icon and contents.
+Drag sections and shortcuts or use the arrows to reorder them. Clearing a label
+or choosing the default icon restores the inherited value. **Save layout**
+applies the draft. **Cancel** discards it. **Reset layout** previews the defaults
+and keeps nonempty notes as hidden sections. If saving fails, the draft stays
+open for retry. If another window saved first, cancel to load its layout.
+
+You can hide every section. Project settings, Snapshots, warnings, workspace
+access, **Customize Home** and rail **New** remain available. Add a template
+list, a group of buttons or a plain-text note. A button can open an entry,
+workspace, creation template, Project settings, Extensions or Snapshots.
+Entry names follow renames unless you set a label. Unavailable buttons and
+template shortcuts disappear from Home. The editor keeps them for replacement
+or removal. Restoring the same entry or enabling its workspace brings them back.
+Removing a shortcut leaves the entry or template intact.
+
+Layouts and notes stay in local application storage, outside project files,
+snapshots and backups. Moving a project or working on a separate copy in a
+different folder starts a separate layout. Removing a nonempty note requires
+confirmation and takes effect when you save the layout.
+
+**Continue working** and **Recent edits** share the six most recently updated
+active entries. With Continue working hidden, Recent edits can show all six.
+**Show recent activity** hides both without changing either switch, pinned
+buttons, the underlying history or Quick Open.
+
 ### Contextual New
 
-Home offers the project's enabled Manuscript, Person and Place templates
+By default, Home offers the project's enabled Manuscript, Person and Place templates
 in that order. **All templates** includes custom templates. Without a usable
 template, open **Extensions** to enable one. **Browse workspaces** reveals
 the enabled workspaces and their entry counts. Project settings, Snapshots
 and portable file warnings stay above the work.
 
 After the first save, **Continue working** offers the most recently updated
-active entry. Open it here or use **Open to the side**. The same creation
+active entry. Open it here or use **Open to the side**. In the default layout, the creation
 shortcuts follow, then **Recent edits** lists up to five other active entries.
 Saving a document updates its entry's timestamp, including in the portable
 checkpoint. Viewing an entry leaves the order alone. Archiving it removes it

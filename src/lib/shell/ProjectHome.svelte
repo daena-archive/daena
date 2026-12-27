@@ -12,6 +12,10 @@ export interface Target {
   label: string;
   description: string;
   glyph?: HomeIcon;
+  symbol?: typeof import("@lucide/svelte").Layers;
+  entity?: Entity;
+  workspace?: WorkspaceSection;
+  action?: () => void;
 }
 
 type Template = HomeIcon & Target & { key: string; group: string };
@@ -27,11 +31,12 @@ export interface HomeCreation {
 <script lang="ts">
 import { tick, untrack } from "svelte";
 import {
-  ArrowRight, CalendarRange, Castle, ChevronDown, ChevronRight, Columns2,
+  ArrowRight, Boxes, Settings, History, CalendarRange, Castle, ChevronDown, ChevronRight, Columns2,
   Languages, Layers, Library, Eye, SlidersHorizontal, SquarePen, Map as MapIcon, Pencil,
 } from "@lucide/svelte";
 import { messages } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
+import type { AsyncEntitySearchFn } from "$lib/entity-lifecycle/asyncEntityQuery";
 import type { WorkspaceSection } from "$lib/modules/workspace";
 import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
@@ -67,6 +72,8 @@ let {
   activeEntityCount,
   snapshotChangeCount,
   workspaces,
+  search,
+  entryById,
   recents,
   onNewEntry,
   onCreate,
@@ -86,6 +93,8 @@ let {
   activeEntityCount: number;
   snapshotChangeCount: number;
   workspaces: ProjectHomeWorkspace[];
+  search: AsyncEntitySearchFn;
+  entryById: (key: string) => (HomeIcon & { entity: Entity; typeLabel: string }) | undefined;
   recents: ProjectHomeRecent[];
   onNewEntry: (event: MouseEvent) => void;
   onCreate: (key: string) => void;
@@ -162,24 +171,57 @@ function heading(s: HomeSection): string {
   if (s.title?.trim()) return s.title.trim();
   if (s.kind === "continue") return $ui("Continue working");
   if (s.kind === "recent") return $ui("Recent edits");
+  if (s.kind === "buttons") return $ui("Custom buttons");
+  if (s.kind === "note") return $ui("Project note");
   if (s.id === "start") return empty ? $ui("Where would you like to begin?") : $ui("Start something new");
   return $ui("Template list");
 }
+
+const actions = $derived([
+  { key: "project", name: $ui("Project settings"), symbol: Settings, action: onProjectCenter },
+  { key: "snapshots", name: $messages.workspace.snapshots, symbol: History, action: onSnapshots },
+  { key: "extensions", name: $messages.workspace.openExtensions, symbol: Boxes, action: onExtensions },
+]);
+const choices = $derived([
+  { kind: "workspace" as const, label: $ui("Workspace"), options: workspaces.map((w) => ({ key: w.section, name: w.title })) },
+  { kind: "template" as const, label: $ui("Templates"), options: creation.templates.map((t) => ({ key: t.key, name: t.group + " · " + t.label })) },
+  { kind: "action" as const, label: $ui("Project actions"), options: actions },
+]);
 
 function resolve(item: Destination): Target | undefined {
   if (item.kind === "gallery" && creation.hasTemplates) {
     const name = $ui("All templates");
     return { name, label: name, description: $ui("Browse the entry types in this project.") };
   }
+  if (item.kind === "workspace") {
+    const workspace = workspaces.find((w) => w.section === item.key);
+    if (workspace) return {
+      label: workspace.title, name: workspace.title, description: workspace.description,
+      symbol: sectionIcons[workspace.section], workspace: workspace.section,
+    };
+  } else if (item.kind === "action") {
+    const action = actions.find((a) => a.key === item.key);
+    if (action) return { ...action, label: action.name, description: action.name };
+  } else if (item.kind === "entry") {
+    const entry = entryById(item.key);
+    if (entry) return {
+      label: entry.entity.name, name: entry.entity.name, description: entry.typeLabel, glyph: entry, entity: entry.entity,
+    };
+  }
   const template = item.kind === "template" && templates.get(item.key);
   if (template) return { ...template, glyph: template };
 }
 
 function activate(item: Destination, event: MouseEvent) {
-  if (draft || !resolve(item)) return;
+  const target = resolve(item);
+  if (draft || !target || (event.button !== 0 && (!target.entity || event.button !== 1))) return;
+  event.preventDefault();
   (event.currentTarget as HTMLButtonElement).focus();
   if (item.kind === "gallery") onNewEntry(event);
   else if (item.kind === "template") onCreate(item.key);
+  else if (target.entity) onOpenEntity(target.entity, openIntent(event, isMac));
+  else if (target.workspace) onOpenWorkspace(target.workspace);
+  else target.action?.();
 }
 const empty = $derived(!activeEntityCount);
 const sectionIcons = {
@@ -212,6 +254,9 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
 {#snippet itemGlyph(item: Destination, target: Target | undefined)}
   {#if item.icon}<EntityIcon icon={{ kind: "catalog", id: item.icon }} size={18} />
   {:else if target?.glyph}{@render glyph(target.glyph, 18)}
+  {:else if target?.symbol}
+    {@const SymbolIcon = target.symbol}
+    <SymbolIcon size={18} aria-hidden="true" />
   {:else}<Layers size={18} aria-hidden="true" />{/if}
 {/snippet}
 
@@ -306,12 +351,30 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
         {/if}
       </div>
     </section>
-  {:else if section.kind === "templates"}
+  {:else if section.kind === "note" && section.text.trim()}
+    <section class="widget" aria-labelledby="{id}-{section.id}">
+      {@render sectionHeading(section)}
+      <p class="note">{section.text}</p>
+    </section>
+  {:else if section.kind === "templates" || section.kind === "buttons"}
     {@const rows = section.items.flatMap((item) => {
       const target = resolve(item);
       return target ? [{ item, target }] : [];
     })}
-    {#if rows.length}
+    {#if rows.length && section.kind === "buttons"}
+      <section class="widget" aria-labelledby="{id}-{section.id}">
+        {@render sectionHeading(section)}
+        <div class="buttons" inert={!!draft}>
+          {#each rows as { item, target }}
+            <button class="quiet-button" type="button" title={target.label}
+              onclick={(event) => activate(item, event)} onauxclick={(event) => activate(item, event)}>
+              {@render itemGlyph(item, target)}
+              {item.label?.trim() || target.label}
+            </button>
+          {/each}
+        </div>
+      </section>
+    {:else if rows.length}
       <section class="start" aria-labelledby="{id}-{section.id}">
         {@render sectionHeading(section)}
         {#if section.id === "start" && empty && creation.canLinkPerson}
@@ -412,7 +475,7 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
   <dialog class="customization" aria-label={$ui("Customize Home")} {@attach showDialog}
     oncancel={(event) => { event.preventDefault(); editor?.back(); }}>
     <div class="preview">{@render page()}</div>
-    <HomeEditor bind:this={editor} bind:draft {projectName} {creation} {heading} {resolve} glyph={itemGlyph}
+    <HomeEditor {search} {choices} bind:this={editor} bind:draft {projectName} {creation} {heading} {resolve} glyph={itemGlyph}
       {failure} {save} {cancel} />
   </dialog>
 {:else}
@@ -511,7 +574,26 @@ h2 {
   color: var(--warning);
 }
 .notice span { flex: 1 1 320px; }
-.continue, .start, .edits {
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+.buttons button { max-width: 100%; }
+.buttons :global(svg) { flex: none; color: var(--link-ink); }
+.note {
+  margin-top: 10px;
+  border-inline-start: 2px solid var(--line-strong);
+  padding: 4px 16px;
+  white-space: pre-wrap;
+  color: var(--ink);
+  font: var(--type-article);
+  font-size: 1.125rem;
+  line-height: 1.5;
+  max-width: 76ch;
+}
+.continue, .start, .edits, .widget {
   margin-top: var(--section-gap);
 }
 .continue {

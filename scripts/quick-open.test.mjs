@@ -97,12 +97,12 @@ assert.match(quickOpen, /ArrowDown/, "Quick Open supports arrow-key navigation")
 assert.match(quickOpen, /aria-activedescendant/, "Quick Open exposes its active option accessibly");
 assert.match(quickOpen, /trapModalTab/, "Quick Open traps focus while open");
 assert.match(shell, /createDialogView/, "creation uses one progressive dialog state");
-assert.match(shell, /create-template-tiles/, "the creation menu presents templates as tiles");
-for (const option of ["option", "createOption"]) {
-  assert.ok(shell.includes(`{templateDescription(${option})}`), "the gallery and form use the same localized description");
-}
-assert.match(shell, /handleCreateDialogKeydown/, "the template gallery supports arrow navigation and tab trapping");
-assert.match(shell, /"ArrowLeft", "ArrowRight"/, "tile navigation supports both axes");
+const gallery = await readFile(new URL("../src/lib/shell/TemplateGallery.svelte", import.meta.url), "utf8");
+assert.match(shell, /groups=\{createGroups\(\)\}/, "the picker uses the enabled catalog");
+assert.match(shell, /label: templateName\(option\)/, "template names follow the display language");
+assert.match(shell, /description: templateDescription\(option\)/, "the picker uses the localized help");
+assert.match(gallery, /role="searchbox"/, "the gallery has a labelled search box");
+assert.match(shell, /trapModalTab\(event, createDialogElement\)/, "focus stays inside creation");
 assert.match(shell, /requiredCreateFields/, "focused creation derives required fields from the template");
 assert.match(shell, /optionalCreateFields/, "focused creation derives optional details separately");
 assert.match(
@@ -110,7 +110,7 @@ assert.match(
   /aria-expanded=\{createMoreDetailsOpen\}/,
   "optional fields use an accessible collapsed disclosure",
 );
-assert.match(shell, /openFocusedCreate\(option\.key\)/, "template tiles open focused creation directly");
+assert.match(shell, /onChoose=\{\(key\) => openFocusedCreate\(key\)/, "a choice opens the keyed creation form");
 assert.doesNotMatch(
   shell,
   /showQuickCreate|requiresGuidedCreation/,

@@ -16,6 +16,7 @@ import { BUNDLED_PROFILE_PRESET_SEEDS } from "$lib/lore/profilePresetSeed.ts";
 import { bundledPresetDocument } from "$lib/lore/profilePresets.ts";
 import GlobalToolbar from "$lib/shell/GlobalToolbar.svelte";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
+import TemplateGallery from "$lib/shell/TemplateGallery.svelte";
 import Guide from "$lib/guides/WorkspaceGuide.svelte";
 import { timelineGuideSteps } from "$lib/guides/timeline.ts";
 import "$lib/shell/controls.css";
@@ -404,10 +405,65 @@ async function quickOpen() {
   }
 }
 
+async function templateGallery() {
+  pane.style.width = "692px";
+  const groups = [
+    ["Lore", ["Person", "Place", "Object", "Culture", "Species", "Religion"]],
+    ["Houses", ["House"]],
+    ["Timeline", ["Event", "Period", "Date", "Calendar"]],
+    ["Writing", ["Manuscript", "Reference"]],
+    ["Language", ["Language"]],
+  ].map(([label, templates]) => ({
+    id: label,
+    label,
+    options: templates.map((key) => ({
+      key,
+      label: key,
+      description: "About " + key,
+      icon: { kind: "catalog", id: "unknown" },
+    })),
+  }));
+  const choices = [];
+  const app = mount(TemplateGallery, { target: pane, props: { groups, onChoose: (key) => choices.push(key) } });
+  await tick();
+  const search = get(".template-search input");
+  const key = async (key, options = {}) => {
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
+    await tick();
+  };
+  const filter = async (value) => {
+    search.focus();
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+  };
+  try {
+    check(document.activeElement === search, "New focuses search");
+    check(box('[data-template-key="House"]').left < box('[data-template-key="Event"]').left, "template column order");
+    await key("ArrowDown");
+    await key("ArrowRight");
+    for (let i = 0; i < 3; i++) await key("ArrowDown");
+    check(document.activeElement.dataset.templateKey === "Calendar", "calendar reachable across groups");
+    check(get(".template-hint").textContent === "About Calendar", "focused template help");
+    await filter("ＷＲＩＴＩＮＧ manu");
+    await key("Enter", { isComposing: true });
+    await key("Enter");
+    await filter("absent");
+    await key("Enter");
+    check(choices.join() === "Manuscript" && !!get('[role="status"]'), "composition and empty queries never choose");
+    get(".template-search button").click();
+    await tick();
+    check(document.activeElement === search && pane.querySelectorAll("[data-template-key]").length === 14, "clear search");
+  } finally {
+    await unmount(app);
+  }
+}
+
 async function run() {
   checkAppearance();
   await readArticle();
   await quickOpen();
+  await templateGallery();
   // WebKit can ignore min-height on a native select even when the CSS matches.
   pane.style.width = "240px";
   pane.innerHTML = `<select class="control-field"><option>Current version</option></select>

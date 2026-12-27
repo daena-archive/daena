@@ -483,6 +483,8 @@
   "Choose a seed and planet, then generate.": "シード値と惑星を選んで地形を生成してください。",
   "Choose a starting sheet. Values can be edited after you create it.": "開始シートを選択します。作成後に値が編集できます。",
   "Choose a template": "テンプレートを選択",
+  "Find a template": "テンプレートを検索",
+  "No matching templates": "一致するテンプレートはありません",
   "Choose a template to begin.": "まずテンプレートを選んでください。",
   "Choose a template to preview it or customize its fields and defaults.": "テンプレートを選ぶと、プレビューの確認やフィールドと初期値の編集ができます。",
   "Choose a type": "種類を選択してください",

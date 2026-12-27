@@ -200,6 +200,7 @@ import StatusCenter, { type StatusCenterItem, type StatusCenterTone } from "$lib
 import "$lib/shell/appearance.css";
 import "$lib/shell/controls.css";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
+import TemplateGallery, { type TemplateGroup } from "$lib/shell/TemplateGallery.svelte";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
 import { DEFAULT_TYPE_COLOR } from "$lib/entity-colors/presets";
 import { FALLBACK_ICON } from "$lib/entity-icons/catalog";
@@ -300,7 +301,6 @@ type InstalledModule = ProjectModuleManifest;
 type AiFieldSuggestion = { value: unknown; rationale: string; confidence: string };
 type RecentProject = { name: string; root: string };
 type CreateOption = { key: string; module: InstalledModule; template: EntityTemplate };
-type CreateGroup = { module: InstalledModule; options: CreateOption[] };
 type CreateField = { namespace: string; field: FieldDefinition; required: boolean };
 type CreateDialogView = "templates" | "form";
 type WorkspaceNavigationItem = {
@@ -789,6 +789,8 @@ let searchRequest = 0;
 let showCreateForm = $state(false);
 let createOwner: LocationStore | null = null;
 let createDialogView = $state<CreateDialogView>("templates");
+let templateQuery = $state("");
+let returnToTemplate = $state<string>();
 let createMoreDetailsOpen = $state(false);
 let createBusy = $state(false);
 let createDialogElement = $state<HTMLElement | null>(null);
@@ -843,8 +845,12 @@ $effect(() => {
       event.preventDefault();
       closeQuickOpen();
     } else if (showCreateForm) {
+      if (event.isComposing) return;
       event.preventDefault();
-      closeCreateForm();
+      if (createDialogView === "templates" && templateQuery) {
+        templateQuery = "";
+        createDialogElement?.querySelector<HTMLInputElement>('[role="searchbox"]')?.focus();
+      } else if (!createBusy) closeCreateForm();
     } else if (loc.profileEditorOpen) {
       // Profile and its nested preset dialog handle Escape after checking drafts.
       return;
@@ -1138,14 +1144,23 @@ function createOptions(): CreateOption[] {
       module.templates.map((template) => ({ key: `${module.id}:${template.id}`, module, template })),
     );
 }
-function createGroups(): CreateGroup[] {
-  const groups = new Map<string, CreateGroup>();
+function createGroups(): TemplateGroup[] {
+  const groups = new Map<string, TemplateGroup>();
   for (const option of createOptions()) {
-    const group = groups.get(option.module.id) ?? { module: option.module, options: [] };
-    group.options.push(option);
-    groups.set(option.module.id, group);
+    const { id, name } = option.module;
+    const group: TemplateGroup = groups.get(id) ?? { id, label: $manifestText(id, "module", id, name), options: [] };
+    group.options.push({
+      key: option.key,
+      label: templateName(option),
+      description: templateDescription(option),
+      ...iconForCreateOption(option),
+    });
+    groups.set(id, group);
   }
-  return [...groups.values()];
+  // Installed manifests can arrive in a different order from the rail.
+  const order = workspaceSectionOrder.map(workspaceModuleId);
+  const rank = (group: TemplateGroup) => order.includes(group.id) ? order.indexOf(group.id) : order.length;
+  return [...groups.values()].sort((a, b) => rank(a) - rank(b));
 }
 function templateName(option: CreateOption) {
   return $manifestText(option.module.id, "template", option.template.id, option.template.name);
@@ -3953,12 +3968,17 @@ function closeCreateForm() {
     resetCreateFields(null);
     const returnFocus = createDialogReturnFocus;
     createDialogReturnFocus = null;
-    void tick().then(() => returnFocus?.focus());
+    void tick().then(() => {
+      if (returnFocus?.getClientRects().length) returnFocus.focus();
+      else focusTabControl(activeTab(shellTabs).id);
+    });
   });
 }
 
 function rememberCreateReturnFocus() {
   if (showCreateForm) return;
+  templateQuery = "";
+  returnToTemplate = undefined;
   createOwner = focusedLocation();
   createDialogReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 }
@@ -4049,7 +4069,6 @@ function openCreationMenu() {
   rememberCreateReturnFocus();
   createDialogView = "templates";
   showCreateForm = true;
-  setTimeout(() => createDialogElement?.querySelector<HTMLButtonElement>("[data-template-index]")?.focus(), 0);
 }
 
 function openContextualCreate() {
@@ -4071,43 +4090,16 @@ function openContextualCreate() {
 }
 
 function returnToCreationMenu() {
+  returnToTemplate = selectedCreateKey;
   createDialogView = "templates";
-  setTimeout(
-    () =>
-      createDialogElement?.querySelector<HTMLButtonElement>(`[data-template-index="${selectedCreateKey}"]`)?.focus(),
-    0,
-  );
 }
 
-function toggleCreateForm() {
+function toggleCreateForm(event?: MouseEvent) {
   if (showCreateForm) closeCreateForm();
-  else openCreationMenu();
-}
-
-function handleCreateDialogKeydown(event: KeyboardEvent) {
-  const templateButton = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-template-index]");
-  if (templateButton && ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) {
-    const buttons = Array.from(createDialogElement?.querySelectorAll<HTMLButtonElement>("[data-template-index]") ?? []);
-    const index = buttons.indexOf(templateButton);
-    if (index >= 0 && buttons.length > 0) {
-      event.preventDefault();
-      const columnCount = Math.max(
-        1,
-        getComputedStyle(templateButton.parentElement ?? templateButton).gridTemplateColumns.split(" ").length,
-      );
-      const offset =
-        event.key === "ArrowDown"
-          ? columnCount
-          : event.key === "ArrowUp"
-            ? -columnCount
-            : event.key === "ArrowRight"
-              ? 1
-              : -1;
-      buttons[(index + offset + buttons.length) % buttons.length]?.focus();
-    }
-    return;
+  else {
+    if (event?.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus();
+    openCreationMenu();
   }
-  trapModalTab(event, createDialogElement);
 }
 
 function isMac() {
@@ -6603,12 +6595,12 @@ function panelId(group: ShellTabGroup) {
         <div
           bind:this={createDialogElement}
           class="dialog create-dialog"
+          class:picker={createDialogView === "templates"}
           role="dialog"
           aria-modal="true"
           aria-labelledby="create-dialog-title"
           tabindex="-1"
-          onkeydown={handleCreateDialogKeydown}>
-          <form class="create-dialog-form" onsubmit={createEntity}>
+          onkeydown={(event) => trapModalTab(event, createDialogElement)}>
             {#if creationError}<p role="alert" class="chronology-warning">{creationError}</p>{/if}
             {#if reversedDateRange(createFieldValues.birth, createFieldValues.death)}<p
                 role="alert"
@@ -6627,9 +6619,9 @@ function panelId(group: ShellTabGroup) {
             {/if}
             <div class="create-dialog-heading">
               <div>
-                {#if createDialogView === "templates"}<span class="panel-kicker">{$ui("CREATE")}</span><strong
-                    id="create-dialog-title">{$ui("Choose a template")}</strong>
-                  <p>{$ui("Start with the kind of entry you want to add to this world.")}</p>{:else if createOption}<button
+                {#if createDialogView === "templates"}
+                  <h2 id="create-dialog-title">{$ui("New entry")}</h2>
+                {:else if createOption}<button
                     type="button"
                     class="create-dialog-back"
                     disabled={createBusy}
@@ -6645,32 +6637,15 @@ function panelId(group: ShellTabGroup) {
                 disabled={createBusy}
                 onclick={closeCreateForm}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
             </div>
-            {#if createDialogView === "templates"}<div class="create-template-gallery">
-                {#each createGroups() as group}<section class="create-template-group">
-                    <div class="create-template-group-heading">
-                      <span>{$manifestText(group.module.id, "module", group.module.id, group.module.name)}</span><small
-                        >{group.options.length === 1 ? $ui("{0} template", 1) : $ui("{0} templates", group.options.length)}</small>
-                    </div>
-                    <div class="create-template-tiles">
-                      {#each group.options as option}{@const optionIcon = iconForCreateOption(option)}<button
-                          type="button"
-                          data-template-index={option.key}
-                          class="create-template-card"
-                          disabled={createBusy}
-                          onclick={() => openFocusedCreate(option.key)}
-                          ><EntityGlyph
-                            icon={optionIcon.icon}
-                            iconColor={optionIcon.iconColor}
-                            pluginId={optionIcon.pluginId}
-                            size={19}
-                            box={40} /><span class="create-template-copy"><strong>{templateName(option)}</strong></span
-                          ><span class="create-template-arrow">›</span><span class="create-template-detail"
-                            ><small>{templateDescription(option)}</small></span
-                          ></button
-                        >{/each}
-                    </div>
-                  </section>{/each}
-              </div>{:else}<section class="create-form-panel">
+            {#if createDialogView === "templates"}
+              <TemplateGallery
+                groups={createGroups()}
+                bind:query={templateQuery}
+                returnTo={returnToTemplate}
+                onChoose={(key) => openFocusedCreate(key)} />
+            {:else}
+              <form class="create-dialog-form" onsubmit={createEntity}>
+              <section class="create-form-panel">
                 {#if createOption}<label class="create-input-field" for="new-entity"
                     ><span>{$ui("Name")} <b>*</b></span><input
                       id="new-entity"
@@ -6749,8 +6724,8 @@ function panelId(group: ShellTabGroup) {
                             ></label
                           >{/if}
                       </div>{/if}{/if}{:else}<div class="create-form-empty">{$ui("Choose a template to begin.")}</div>{/if}
-              </section>{/if}
-            {#if createDialogView === "form"}<div class="create-dialog-actions">
+              </section>
+              <div class="create-dialog-actions">
                 <button type="button" class="quiet-button" disabled={createBusy} onclick={closeCreateForm}
                   >{$ui("Cancel")}</button
                 ><button
@@ -6762,8 +6737,9 @@ function panelId(group: ShellTabGroup) {
                     projectDiagnostics.length > 0 ||
                     !!chronologyRangeError(createFieldValues)}
                   >{createBusy ? $ui("Creating…") : $ui("Create {0}", createOption ? templateName(createOption) : $messages.workspace.entry)}</button>
-              </div>{/if}
-          </form>
+              </div>
+              </form>
+            {/if}
         </div>
       </div>{/if}
     {#if showDiscardPrompt}<div class="discard-backdrop">
@@ -7424,28 +7400,31 @@ function panelId(group: ShellTabGroup) {
   z-index: 20;
   display: grid;
   place-items: center;
-  padding: 20px;
-  background: rgba(37, 37, 31, 0.28);
-  backdrop-filter: blur(4px);
+  grid-template-columns: minmax(0, 1fr);
+  padding: 16px;
+  background: rgb(18 22 18 / 28%);
 }
 .dialog {
   width: min(440px, 100%);
   margin: 0;
   padding: 22px;
-  border: 1px solid var(--theme-warning-border, #e3d9ca);
+  border: 1px solid var(--line-strong);
   border-radius: 14px;
   background: var(--surface);
-  box-shadow: 0 22px 70px rgba(37, 37, 31, 0.2);
+  box-shadow: var(--shadow-lg);
 }
 .dialog .new-form-close {
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  background: var(--surface-muted);
-  color: var(--ink-soft);
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--control-min-height);
+  height: var(--control-min-height);
+  border-radius: var(--control-radius);
+  background: var(--canvas);
+  color: var(--secondary-ink);
 }
 .dialog .new-form-close:hover {
-  background: var(--theme-warning-bg, #ebe6dd);
+  background: var(--selection-bg);
   color: var(--ink);
 }
 :global(html) {
@@ -7543,109 +7522,24 @@ function panelId(group: ShellTabGroup) {
   content: "←";
   margin-right: 6px;
 }
-.create-template-gallery {
-  min-height: 360px;
-  padding: 24px 26px 30px;
-  overflow-y: auto;
-  background: var(--canvas);
+.create-dialog.picker {
+  /* Filtering changes the result height. Keep the search field under the pointer. */
+  --picker-inset: max(0px, (100vh - 620px) / 2);
+  align-self: start;
+  margin-top: var(--picker-inset);
+  width: min(692px, 100%);
+  max-height: min(780px, calc(100vh - 32px - var(--picker-inset)));
 }
-.create-template-group {
-  margin-top: 26px;
+.picker .create-dialog-heading {
+  flex-shrink: 0;
+  padding: 24px 32px 18px;
+  border: 0;
+  align-items: center;
 }
-.create-template-group:first-child {
-  margin-top: 0;
-}
-.create-template-group-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-.create-template-group-heading span {
-  color: var(--ink-soft);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-}
-.create-template-group-heading small {
-  color: var(--ink-faint);
-  font-size: 9px;
-}
-.create-template-tiles {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-.create-template-card {
-  display: grid;
-  min-height: 132px;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
-  grid-template-rows: auto auto;
-  align-content: center;
-  gap: 6px 10px;
-  width: 100%;
-  padding: 15px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: var(--surface);
-  color: var(--ink);
-  text-align: left;
-  cursor: pointer;
-  box-shadow: var(--shadow-sm);
-  transition:
-    border-color 0.16s ease,
-    box-shadow 0.16s ease,
-    transform 0.16s ease;
-}
-.create-template-card:hover,
-.create-template-card:focus-visible {
-  border-color: var(--accent-soft);
-  box-shadow: var(--shadow-md, 0 4px 12px rgba(38, 42, 33, 0.12));
-  transform: translateY(-1px);
-}
-.create-template-card :global(.entity-glyph) {
-  grid-row: 1;
-  grid-column: 1;
-  align-self: center;
-}
-.create-template-copy {
-  grid-row: 1;
-  grid-column: 2;
-  min-width: 0;
-  align-self: center;
-}
-.create-template-copy strong {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 13px;
-}
-.create-template-detail {
-  grid-row: 2;
-  grid-column: 1 / 3;
-  min-width: 0;
-}
-.create-template-detail small {
-  display: -webkit-box;
-  color: var(--ink-faint);
-  font-size: 10px;
-  line-height: 1.45;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-}
-.create-template-arrow {
-  grid-row: 1 / span 2;
-  grid-column: 3;
-  align-self: center;
-  justify-self: end;
-  color: var(--ink-faint);
-  font-size: 22px;
-  line-height: 1;
+.picker h2 {
+  margin: 0;
+  font: var(--type-subject);
+  overflow-wrap: anywhere;
 }
 .create-form-panel {
   width: min(620px, 100%);
@@ -7767,10 +7661,10 @@ function panelId(group: ShellTabGroup) {
 .discard-dialog {
   width: min(390px, 100%);
   padding: 24px;
-  border: 1px solid var(--theme-warning-border, #e3d9ca);
+  border: 1px solid var(--line-strong);
   border-radius: 14px;
   background: var(--surface);
-  box-shadow: 0 22px 70px rgba(37, 37, 31, 0.2);
+  box-shadow: var(--shadow-lg);
 }
 .discard-dialog h2 {
   margin: 8px 0 7px;
@@ -7825,19 +7719,8 @@ function panelId(group: ShellTabGroup) {
   .create-dialog-heading strong {
     font-size: 23px;
   }
-  .create-template-gallery {
-    min-height: 0;
+  .picker .create-dialog-heading {
     padding: 18px;
-  }
-  .create-template-group {
-    margin-top: 20px;
-  }
-  .create-template-tiles {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .create-template-card {
-    min-height: 116px;
-    padding: 12px;
   }
   .create-form-panel {
     padding: 4px 18px 22px;
@@ -7853,12 +7736,4 @@ function panelId(group: ShellTabGroup) {
   }
 }
 
-@media (max-width: 470px) {
-  .create-template-tiles {
-    grid-template-columns: 1fr;
-  }
-  .create-template-card {
-    min-height: 106px;
-  }
-}
 </style>

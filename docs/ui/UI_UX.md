@@ -116,8 +116,15 @@ updates its entry's timestamp, including in the portable checkpoint.
 A new project with enabled workspaces offers **New entry** there.
 Without a workspace, open Extensions to enable one.
 
-The global New action (rail / ⌘N) opens the full template gallery. A collection
-with no entries offers one contextual action in the empty state. Once populated,
+**New** on the rail or Cmd/Ctrl+N opens **New entry**. Search by template or
+workspace name, including custom templates. Read down the first column and
+then the second. Narrow windows use one column. Up and Down move through the
+list, Left and Right move between columns, and Enter chooses a template.
+Focus a choice to read its description. **All templates** returns to the
+choice with the search intact. Escape clears a search before closing the
+dialog.
+
+A collection with no entries offers one contextual action in the empty state. Once populated,
 the action moves to the header. Lore and Timeline also offer **All templates**.
 The guide button remains available on first use without a competing automatic
 tour in an empty collection.

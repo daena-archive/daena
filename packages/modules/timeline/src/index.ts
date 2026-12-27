@@ -957,7 +957,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           tooltip: { followMouse: true },
           format: {
             minorLabels: (value, scale) => formatMinorTick(value, selectedCalendar, scale),
-            majorLabels: (value, scale) => formatAxisDate(value, selectedCalendar, scale),
+            majorLabels: (value, scale) => formatAxisDate(value, selectedCalendar, scale === "month" ? "year" : scale),
           },
         };
         if (visible.length >= 40) {
@@ -977,7 +977,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
             return item;
           }),
           ...visible.map((event) => toDataItem(event, selectedCalendar)),
-
         ];
         // vis initializes its cluster generator at construction. Crossing
         // the threshold changes that mode but must not reset the viewport.
@@ -986,9 +985,35 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           chart.destroy();
           chart = null;
         }
+        // vis runs an automatic Fit on its first changed event. Supply the
+        // desired range at construction too, including after a cluster switch.
+        const fittedWindow = () => {
+          const single = yearFilteredEras.length ? null : singlePointWindow(visible);
+          if (single) return single;
+          let min = Infinity;
+          let max = -Infinity;
+          for (const item of items) {
+            min = Math.min(min, +item.start);
+            max = Math.max(max, +(item.end ?? item.start));
+          }
+          if (!(max > min)) return null;
+          // A point's caption is drawn to the right of its date.
+          const margin = Math.min(0.45, 152 / Math.max(1, canvas.clientWidth));
+          return { start: new Date(min - (max - min) * .04), end: new Date(max + (max - min) * margin) };
+        };
         if (!chart) {
+          Object.assign(options, previous ?? fittedWindow());
+          const cluster = options.cluster;
+          if (cluster) {
+            // Wait for a measured plot. Clustering against a zero-width
+            // initial range can hide the cluster until the first zoom.
+            delete options.cluster;
+            options.onInitialDrawComplete = () => {
+              if (!cancelled && request === generation) chart?.setOptions({ cluster });
+            };
+          }
           chart = new TimelineCtor(canvas, items, groups, options);
-          clustered = !!options.cluster;
+          clustered = !!cluster;
         } else {
           chart.off("select");
           chart.off("click");
@@ -997,21 +1022,19 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           chart.setItems(items);
         }
         detachRuler = attachRuler(canvas, chart, selectedCalendar);
-        // vis-timeline only pans when fitting a lone point. Reset its
-        // range explicitly so Fit also recovers from a manual zoom.
-        const pointWindow = yearFilteredEras.length === 0 ? singlePointWindow(visible) : null;
-        const fit = (animate: boolean) => {
-          const animation = animate && !matchMedia("(prefers-reduced-motion: reduce)").matches ? { duration: 320, easingFunction: "easeInOutQuad" as const } : false;
-          if (pointWindow) chart?.setWindow(pointWindow.start, pointWindow.end, { animation });
+        if (previous) chart.setWindow(previous.start, previous.end, { animation: false });
+        const fit = () => {
+          const animation = matchMedia("(prefers-reduced-motion: reduce)").matches
+            ? false : { duration: 320, easingFunction: "easeInOutQuad" as const };
+          const range = fittedWindow();
+          if (range) chart?.setWindow(range.start, range.end, { animation });
           else chart?.fit({ animation });
         };
-        if (previous) chart.setWindow(previous.start, previous.end, { animation: false });
-        else fit(false);
         chart.setSelection(selectedEventId ? [selectedEventId] : []);
 
         zoomInButton.onclick = () => chart?.zoomIn(0.4);
         zoomOutButton.onclick = () => chart?.zoomOut(0.4);
-        fitButton.onclick = () => fit(true);
+        fitButton.onclick = fit;
 
         chart.on("select", (properties) => {
           const selectedId = properties.items[0];

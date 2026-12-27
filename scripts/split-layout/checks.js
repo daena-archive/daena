@@ -587,6 +587,39 @@ async function compareCollections() {
   }
 }
 
+async function crowdedTimeline() {
+  const target = document.createElement("div");
+  pane.append(target);
+  const destroy = mountTimeline(target, {
+    module: { id: "daena.timeline", schemas: [{ entityTypes: [{ id: "daena.timeline:event", name: "Event" }], fields: [] }] },
+    mapsNavigationEnabled: async () => false,
+    listEntities: async () => Array.from({ length: 40 }, (_, i) => ({
+      id: String(i), type: "daena.timeline:event", name: i === 39 ? "Departure" : "Arrival " + i,
+    })),
+    listOwnFields: async (id) => ({ startsAt: id === "0" ? "2025-01-01" : id === "1" ? "2025-06-02" : "2025-02-06" }),
+    listEnabledManifests: async () => [],
+    listSharedFields: async () => [],
+    listRelationships: async () => [],
+  });
+  try {
+    const cluster = () => target.querySelector(".vis-cluster");
+    for (const query of [null, "Arrival", ""]) {
+      if (query !== null) {
+        const search = get(".timeline-search");
+        search.value = query;
+        search.dispatchEvent(new Event("input"));
+      }
+      await wait(450);
+      for (let i = 0; !query && !cluster() && i < 20; i++) await wait(50);
+      check(Boolean(cluster()) === !query, "cluster count at " + (query ? 39 : 40) + " events");
+      check(target.querySelectorAll(".timeline-event-card").length === (query ? 39 : 40), "lost events in outline");
+    }
+  } finally {
+    destroy();
+    target.remove();
+  }
+}
+
 async function calendarRuler() {
   const target = document.createElement("div");
   pane.append(target);
@@ -887,6 +920,7 @@ async function run() {
   await profileSetup();
   await profileOverview();
   await calendarRuler();
+  await crowdedTimeline();
   for (const startsAt of ["1850-12-31", "1850-12-31T12:30:00"]) {
     const target = document.createElement("div");
     pane.append(target);

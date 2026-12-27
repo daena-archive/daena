@@ -664,7 +664,10 @@ An explicit first month or first day of year one appears in both Details
 and Chronology. Legacy unpadded Gregorian defaults (`1-1` and `1-1-1`)
 remain blank. New edits use `0001-01` and `0001-01-01` for these dates.
 
-**Configure calendar** keeps changes in a draft until saved. Closing an
+**Configure calendar** keeps changes in a draft until saved. Jump between
+Year, Months, Epoch, Display, Weekdays and Seasons without leaving the draft.
+Activate a month or weekday arrow with Enter or Space to move the row.
+Focus follows the row. The footer previews the date while you edit. Closing an
 unchanged editor is immediate. Leaving a changed configuration offers
 **Keep editing**, **Discard changes** and, for valid drafts, **Save**.
 A failed save keeps the draft open.

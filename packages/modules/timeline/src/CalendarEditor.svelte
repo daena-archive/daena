@@ -270,6 +270,42 @@ function setDraft(next: CalendarDefinition) {
   draft = next;
 }
 
+let body = $state<HTMLDivElement>();
+let announcement = $state("");
+
+function jump(section: string) {
+  const heading = body?.querySelector<HTMLElement>('[data-section="' + section + '"]');
+  heading?.focus({ preventScroll: true });
+  heading?.scrollIntoView({ block: "start" });
+}
+
+async function editUnit(list: "months" | "weekdays", index: number, delta: number, button: HTMLButtonElement) {
+  const units = draft[list];
+  const next = index + delta;
+  if (next < 0 || next >= units.length) return;
+  const name = units[index].name;
+  announcement = "";
+  if (list === "months") {
+    const months = delta ? move(draft.months, index, delta) : draft.months.filter((_, i) => i !== index);
+    setDraft({ ...draft, months });
+  } else {
+    const weekdays = delta ? move(draft.weekdays, index, delta) : draft.weekdays.filter((_, i) => i !== index);
+    setDraft({ ...draft, weekdays });
+  }
+  await tick();
+  if (!body) return;
+  if (delta) {
+    button.focus();
+    button.scrollIntoView({ block: "nearest" });
+    announcement = $pluginText("{0}, position {1} of {2}", { 0: name, 1: next + 1, 2: units.length });
+  } else {
+    const fields = body.querySelectorAll<HTMLInputElement>("." + list + " li > input:first-child");
+    const field = fields[index] ?? fields[index - 1];
+    if (field) field.focus();
+    else jump(list);
+  }
+}
+
 function addMonth() {
   const month: CalendarMonth = { id: newId("month"), name: `Month ${draft.months.length + 1}`, days: 30 };
   setDraft({ ...draft, months: [...draft.months, month] });
@@ -337,6 +373,20 @@ $effect(() => {
   };
 });
 </script>
+
+{#snippet unitActions(list: "months" | "weekdays", index: number)}
+  {@const name = draft[list][index].name || String(index + 1)}
+  <div class="unit-actions">
+    {#each [-1, 1, 0] as delta}
+      {@const label = $pluginText(delta === -1 ? "Move {0} up" : delta ? "Move {0} down" : "Remove {0}", { 0: name })}
+      <button type="button" title={label} aria-label={label}
+        aria-disabled={index + delta < 0 || index + delta >= draft[list].length}
+        onclick={(event) => void editUnit(list, index, delta, event.currentTarget)}>
+        <span aria-hidden="true">{delta === -1 ? "↑" : delta ? "↓" : "×"}</span>
+      </button>
+    {/each}
+  </div>
+{/snippet}
 
 <section class="calendar-summary" aria-label={$pluginText("Calendar structure")}>
   <div class="calendar-summary-head">
@@ -413,12 +463,17 @@ $effect(() => {
         <div>
           <span>{$pluginText("TIMELINE")}</span>
           <strong id="calendar-modal-title">{$pluginText("Configure calendar")}</strong>
-          <p>{$pluginText("Pick a year shape, then edit months, epoch, and how dates should read.")}</p>
         </div>
         <button type="button" class="calendar-close" aria-label={$pluginText("Close calendar configuration")} onclick={() => void requestClose()}
           >×</button>
       </div>
-      <div class="calendar-modal-body">
+      <nav aria-label={$pluginText("Calendar structure")}>
+        {#each ["Year", "Months", "Epoch", "Display", "Weekdays", "Seasons"] as part}
+          <button type="button" onclick={() => jump(part.toLowerCase())}>{$pluginText(part)}</button>
+        {/each}
+      </nav>
+      <span class="announcement" role="status">{announcement}</span>
+      <div class="calendar-modal-body" bind:this={body}>
         {#if error}<p class="calendar-error" role="alert">{error}</p>{/if}
         {#each issues as issue}
           <p class={issue.level === "error" ? "calendar-error" : "calendar-note"}>{issue.message}</p>
@@ -426,7 +481,7 @@ $effect(() => {
 
         <section>
           <div class="calendar-group-head">
-            <h4>{$pluginText("Year")}</h4>
+            <h4 tabindex="-1" data-section="year">{$pluginText("Year")}</h4>
             <small>{yearLength ? $pluginText(yearLength === 1 ? "{count} day" : "{count} days", { count: yearLength }) : $pluginText("Add months to compute the year length")}</small>
           </div>
           <div class="calendar-presets">
@@ -440,14 +495,16 @@ $effect(() => {
               </button>
             {/each}
           </div>
+        </section>
+        <section>
           <div class="calendar-group-head">
-            <h4>{$pluginText("Months")}</h4>
+            <h4 tabindex="-1" data-section="months">{$pluginText("Months")}</h4>
             <button type="button" onclick={addMonth}>{$pluginText("Add month")}</button>
           </div>
           {#if draft.months.length === 0}
             <p class="calendar-note">{$pluginText("No months yet. Choose a preset or add months to define the year.")}</p>
           {:else}
-            <ol>
+            <ol class="months">
               {#each draft.months as month, index (month.id)}
                 <li>
                   <input
@@ -471,20 +528,8 @@ $effect(() => {
                       );
                       setDraft({ ...draft, months });
                     }} />
-                  <span>{$pluginText("days")}</span>
-                  <button
-                    type="button"
-                    disabled={index === 0}
-                    onclick={() => setDraft({ ...draft, months: move(draft.months, index, -1) })}>{$pluginText("Up")}</button>
-                  <button
-                    type="button"
-                    disabled={index === draft.months.length - 1}
-                    onclick={() => setDraft({ ...draft, months: move(draft.months, index, 1) })}>{$pluginText("Down")}</button>
-                  <button
-                    type="button"
-                    onclick={() =>
-                      setDraft({ ...draft, months: draft.months.filter((_, itemIndex) => itemIndex !== index) })}
-                    >{$pluginText("Remove")}</button>
+                  <span class="unit">{$pluginText("days")}</span>
+                  {@render unitActions("months", index)}
                 </li>
               {/each}
             </ol>
@@ -492,7 +537,7 @@ $effect(() => {
         </section>
 
         <section>
-          <h4>{$pluginText("Epoch")}</h4>
+          <h4 tabindex="-1" data-section="epoch">{$pluginText("Epoch")}</h4>
           <p class="calendar-note">
             {$pluginText("Year numbering and the Gregorian timeline day that counts as the first day of that year.")}
           </p>
@@ -537,7 +582,7 @@ $effect(() => {
         </section>
 
         <section>
-          <h4>{$pluginText("Year labels")}</h4>
+          <h4 tabindex="-1" data-section="display">{$pluginText("Year labels")}</h4>
           <p class="calendar-note">
             {$pluginText("Control whether dates can be before the first year and how year suffixes are labeled.")}
           </p>
@@ -628,18 +673,17 @@ $effect(() => {
               placeholder={$pluginText("D MMMM YYYY")}
               oninput={(event) => setDraft({ ...draft, dateFormat: event.currentTarget.value })} />
           </label>
-          <p class="calendar-preview"><span>{$pluginText("Preview")}</span> {preview}</p>
         </section>
 
         <section>
           <div class="calendar-group-head">
-            <h4>{$pluginText("Weekdays")}</h4>
+            <h4 tabindex="-1" data-section="weekdays">{$pluginText("Weekdays")}</h4>
             <button type="button" onclick={addWeekday}>{$pluginText("Add weekday")}</button>
           </div>
           {#if draft.weekdays.length === 0}
             <p class="calendar-note">{$pluginText("No week. Dates omit weekday names.")}</p>
           {:else}
-            <ol>
+            <ol class="weekdays">
               {#each draft.weekdays as weekday, index (weekday.id)}
                 <li>
                   <input
@@ -651,19 +695,7 @@ $effect(() => {
                       );
                       setDraft({ ...draft, weekdays });
                     }} />
-                  <button
-                    type="button"
-                    disabled={index === 0}
-                    onclick={() => setDraft({ ...draft, weekdays: move(draft.weekdays, index, -1) })}>{$pluginText("Up")}</button>
-                  <button
-                    type="button"
-                    disabled={index === draft.weekdays.length - 1}
-                    onclick={() => setDraft({ ...draft, weekdays: move(draft.weekdays, index, 1) })}>{$pluginText("Down")}</button>
-                  <button
-                    type="button"
-                    onclick={() =>
-                      setDraft({ ...draft, weekdays: draft.weekdays.filter((_, itemIndex) => itemIndex !== index) })}
-                    >{$pluginText("Remove")}</button>
+                  {@render unitActions("weekdays", index)}
                 </li>
               {/each}
             </ol>
@@ -672,7 +704,7 @@ $effect(() => {
 
         <section>
           <div class="calendar-group-head">
-            <h4>{$pluginText("Seasons")}</h4>
+            <h4 tabindex="-1" data-section="seasons">{$pluginText("Seasons")}</h4>
             <button type="button" onclick={addSeason}>{$pluginText("Add season")}</button>
           </div>
           {#if draft.seasons.length === 0}
@@ -758,6 +790,7 @@ $effect(() => {
         </section>
       </div>
       <div class="calendar-modal-actions">
+        <p class="calendar-preview"><span>{$pluginText("Preview")}</span> {preview}</p>
         <button type="button" onclick={() => void requestClose()}>{$pluginText("Cancel")}</button>
         <button type="button" class="primary" disabled={saving || errors.length > 0} onclick={() => void persist()}>
           {saving ? $pluginText("Saving…") : $pluginText("Save")}
@@ -861,8 +894,7 @@ $effect(() => {
     sans-serif;
 }
 .calendar-summary p,
-.calendar-note,
-.calendar-modal-heading p {
+.calendar-note {
   margin: 0;
   color: var(--ink-muted);
   font:
@@ -902,8 +934,9 @@ $effect(() => {
 .calendar-modal {
   display: flex;
   flex-direction: column;
+  container: calendar-editor / inline-size;
   width: min(860px, 100%);
-  max-height: min(760px, calc(100vh - 32px));
+  max-height: min(760px, calc(100vh - 40px));
   overflow: hidden;
   border: 1px solid var(--theme-warning-border, #e3d9ca);
   border-radius: 14px;
@@ -1061,28 +1094,28 @@ $effect(() => {
   color: var(--theme-neutral-text, #302c26);
 }
 .calendar-preview {
+  flex: 1;
+  min-width: 0;
+  max-height: 3em;
+  overflow: auto;
+  overflow-wrap: anywhere;
   margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--theme-warning-border, #efe7db);
-  border-radius: 8px;
-  background: var(--theme-warning-bg, #fcf8f1);
-  color: var(--theme-neutral-text, #302c26);
-  font:
-    500 13px Georgia,
-    serif;
+  font: var(--type-control);
 }
-.calendar-preview span {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--ink-muted);
-  font:
-    700 10px Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+.calendar-preview span, .unit {
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
 }
+.calendar-preview span { margin-inline-end: 6px; }
+.announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.calendar-modal nav {
+  display: flex;
+  flex-shrink: 0;
+  overflow-x: auto;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.calendar-modal-body h4 { scroll-margin-top: 16px; font: var(--type-row); font-weight: 650; }
 .calendar-modal-body ol {
   display: grid;
   gap: 6px;
@@ -1092,11 +1125,13 @@ $effect(() => {
 }
 .calendar-modal-body li {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) 72px auto auto auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px;
   align-items: center;
 }
-.calendar-season {
+.calendar-modal-body .months li { grid-template-columns: minmax(0, 1fr) 72px max-content auto; }
+.unit-actions { display: flex; }
+.calendar-modal-body .calendar-season {
   grid-template-columns: minmax(0, 1fr);
 }
 .era-form input,
@@ -1104,14 +1139,11 @@ $effect(() => {
 .calendar-modal button,
 .calendar-summary button {
   border: 1px solid var(--line-strong);
-  border-radius: 7px;
+  border-radius: var(--control-radius);
+  min-height: var(--control-min-height);
   background: var(--surface);
   color: var(--ink);
-  font:
-    600 11px Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
+  font: var(--type-control);
 }
 .era-form input,
 .calendar-modal input {
@@ -1151,14 +1183,35 @@ $effect(() => {
   border-top: 1px solid var(--theme-warning-border, #efe7db);
 }
 .calendar-modal-actions .primary {
-  border-color: var(--accent-dark);
-  background: var(--accent-dark);
-  color: #fff;
+  border-color: var(--action-bg);
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
-@media (max-width: 720px) {
-  .calendar-grid,
-  .calendar-modal-body li {
-    grid-template-columns: 1fr;
-  }
+.calendar-modal nav button, .calendar-modal .unit-actions button {
+  color: var(--secondary-ink);
+  border-color: transparent;
+  background: transparent;
+  white-space: nowrap;
+}
+.calendar-modal .unit-actions button {
+  width: var(--control-min-height);
+  padding: 0;
+  font-size: 18px;
+}
+.calendar-modal nav button:hover, .calendar-modal .unit-actions button[aria-disabled="false"]:hover {
+  background: var(--selection-bg);
+  color: var(--link-ink);
+}
+.calendar-modal .unit-actions button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+@container calendar-editor (max-width: 640px) {
+  .calendar-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .calendar-modal-heading, .calendar-modal-actions, .calendar-modal-body { padding: 12px; }
+  .calendar-modal nav { padding-inline: 4px; }
+}
+@container calendar-editor (max-width: 440px) {
+  .calendar-modal-body .months li { grid-template-columns: minmax(0, 1fr) 62px auto; }
+  .unit { display: none; }
+  .calendar-preview { flex-basis: 100%; }
+  .calendar-modal-actions { flex-wrap: wrap; }
 }
 </style>

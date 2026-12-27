@@ -553,6 +553,34 @@ await scenario("Return adds a namesake once and cannot toggle it off", async () 
   );
 });
 
+await scenario("Calendar section jumps and reordering keep one draft and follow focus", async () => {
+  await renderDialog(
+    harness.CalendarEditor,
+    { entityId: "coast", context: { records: { list: async () => [] }, relationships: { list: async () => [] } } },
+    async (target, click) => {
+      click("Configure calendar");
+      target.querySelectorAll(".calendar-presets button")[1].click();
+      await wait(0);
+      const first = () => target.querySelector(".months input");
+      const down = target.querySelector('[aria-label="Move January down"]');
+      down.click();
+      await wait(0);
+      assert.equal(first().value, "February");
+      assert.equal(document.activeElement, down);
+      inputValue(first(), "Frost");
+      for (const section of ["Epoch", "Display", "Months"]) {
+        click(section);
+        assert.equal(document.activeElement.dataset.section, section.toLowerCase());
+      }
+      assert.equal(first().value, "Frost");
+      target.querySelector('[aria-label="Remove Frost"]').click();
+      await wait(0);
+      assert.equal(first().value, "January");
+      assert.equal(document.activeElement, first());
+    },
+  );
+});
+
 await scenario("Add era waits for a name and creates one link to the source calendar", async () => {
   const writes = [];
   let opened;

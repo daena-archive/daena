@@ -1,4 +1,7 @@
 {
+  "Choose a point or feature on the map.": "地図上の地点または地物を選択してください。",
+  "Apply to draft": "下書きに適用",
+  "Choose Apply to draft or Cancel before switching sections or saving the schema.": "セクションの切り替えやスキーマの保存の前に、「下書きに適用」または「キャンセル」を選択してください。",
   "parent of": "親である",
   "member of": "所属先",
   "born in": "出生地",

@@ -399,7 +399,6 @@ let status = $derived.by(() => {
       <div class="language-overview-identity-header">
         <div>
           <h3>{$pluginText("Language identity")}</h3>
-          <p>{$pluginText("Keep the name and short identity details close while you build the language.")}</p>
         </div>
         <button
           type="button"
@@ -421,7 +420,6 @@ let status = $derived.by(() => {
       <div class="language-overview-section-header">
         <div>
           <h3>{$pluginText("Properties")}</h3>
-          <p>{$pluginText("A few useful anchors for how this language belongs in the world.")}</p>
         </div>
       </div>
       <div class="language-overview-fields">
@@ -450,8 +448,7 @@ let status = $derived.by(() => {
     <section class="language-overview-section">
       <div class="language-overview-section-header">
         <div>
-          <h3>{$pluginText("Canonical notes")}</h3>
-          <p>{$pluginText("Describe what makes this language itself. These notes stay with the language as the projection grows.")}</p>
+          <h3>{$pluginText("Notes")}</h3>
         </div>
       </div>
       <div class="language-overview-editor">
@@ -523,10 +520,6 @@ let status = $derived.by(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface-muted);
 }
 .language-overview-identity-header {
   display: flex;
@@ -538,12 +531,6 @@ let status = $derived.by(() => {
   font-size: 20px;
   margin: 0;
 }
-.language-overview-identity-header p {
-  margin: 6px 0 0;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.55;
-}
 .language-overview-archive-btn {
   flex-shrink: 0;
 }
@@ -551,10 +538,8 @@ let status = $derived.by(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
 }
 .language-overview-section-header {
   display: flex;
@@ -563,14 +548,8 @@ let status = $derived.by(() => {
   gap: 12px;
 }
 .language-overview-section-header h3 {
-  font-size: 17px;
+  font-size: 15px;
   margin: 0;
-}
-.language-overview-section-header p {
-  margin: 6px 0 0;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.55;
 }
 .language-overview-fields {
   display: grid;

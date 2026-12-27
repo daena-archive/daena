@@ -740,8 +740,8 @@ function selectBuiltinField(field: FieldDefinition) {
                 )?.metadataFields?.length ?? 0, effectiveBuiltinMetadata(field).length)}</span>
             </div>
             <div class="edit-actions">
-              <button type="button" class="action" onclick={commitBuiltinMetadataEdit}
-                ><Check size={14} strokeWidth={2} aria-hidden="true" /> {$ui("Save attributes")}</button>
+              <button type="button" class="quiet-button apply-draft" onclick={commitBuiltinMetadataEdit}
+                ><Check size={14} strokeWidth={2} aria-hidden="true" /> {$ui("Apply to draft")}</button>
               <button type="button" class="quiet" onclick={cancelBuiltinMetadataEdit}>{$ui("Cancel")}</button>
             </div>
           </div>
@@ -779,8 +779,8 @@ function selectBuiltinField(field: FieldDefinition) {
                 >{$ui("Group required for start/end; layer controls Timeline swarm. Shared required — builtin date fields are already shared.")}</span>
             </div>
             <div class="edit-actions">
-              <button type="button" class="action" onclick={commitTimelineEdit}
-                ><Check size={14} strokeWidth={2} aria-hidden="true" /> {$ui("Save")}</button>
+              <button type="button" class="quiet-button apply-draft" onclick={commitTimelineEdit}
+                ><Check size={14} strokeWidth={2} aria-hidden="true" /> {$ui("Apply to draft")}</button>
               <button type="button" class="quiet" onclick={cancelTimelineEdit}>{$ui("Cancel")}</button>
             </div>
           </div>
@@ -1079,9 +1079,9 @@ function selectBuiltinField(field: FieldDefinition) {
           <div class="edit-actions">
             <button
               type="button"
-              class="action"
+              class="quiet-button apply-draft"
               disabled={fieldFormHasErrors(editFieldErrors) || !canSaveFieldEdit()}
-              onclick={commitFieldEdit}><Check size={14} strokeWidth={2} aria-hidden="true" /> {$ui("Save")}</button>
+              onclick={commitFieldEdit}><Check size={14} strokeWidth={2} aria-hidden="true" /> {$ui("Apply to draft")}</button>
             <button type="button" class="quiet" onclick={cancelFieldEdit}>{$ui("Cancel")}</button>
           </div>
         </div>
@@ -1094,3 +1094,10 @@ function selectBuiltinField(field: FieldDefinition) {
     {/if}
   </div>
 </div>
+
+<style>
+button.apply-draft {
+  border-color: var(--link-ink);
+  color: var(--link-ink);
+}
+</style>

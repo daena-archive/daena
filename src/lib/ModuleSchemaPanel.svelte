@@ -2305,7 +2305,7 @@ const templateCount = $derived((draft.customTemplates ?? []).length + packageTem
           <span class="save-message error" role="alert">{$nativeErrorText(message)}</span>
         {:else if fieldFormDirty}
           <strong>{$ui("Unsaved field edits")}</strong>
-          <span>{$ui("Choose Save or Cancel in the field editor before switching sections or saving the schema.")}</span>
+          <span>{$ui("Choose Apply to draft or Cancel before switching sections or saving the schema.")}</span>
         {:else if dirty}
           <span class="dirty-dot" aria-hidden="true"></span>
           <strong>{$ui("Unsaved changes")}</strong>

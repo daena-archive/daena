@@ -5,6 +5,7 @@ import { applyThemePreference, resolveAppliedTokens } from "$lib/theme.ts";
 import { mountTimeline } from "../../packages/modules/timeline/src/index.ts";
 import "vis-timeline/styles/vis-timeline-graph2d.min.css";
 import Fixture from "./Fixture.svelte";
+import CollectionFixture from "./CollectionFixture.svelte";
 import SandboxView from "$lib/plugins/SandboxView.svelte";
 import { reserveMenuSpace } from "$lib/plugins/popover-overlap.ts";
 import Settings from "$lib/SettingsView.svelte";
@@ -535,8 +536,59 @@ async function projectHome() {
   }
 }
 
+async function compareCollections() {
+  const cases = [
+    ["Lore library", ["Library", "Wiki", "Graph"], "entry", true],
+    ["Houses", ["Houses", "Tree"], "house"],
+    ["Timeline", ["Events", "Calendars", "Timeline"], "event", true],
+    ["Timeline", ["Events", "Calendars", "Timeline"], "calendar", true],
+    ["Writing Studio", ["Manuscripts", "Reference"], "manuscript"],
+    ["Writing Studio", ["Manuscripts", "Reference"], "reference page"],
+    ["Languages", [], "language"],
+    ["Maps", [], "map"],
+  ];
+  for (const mode of ["dark", "light"]) {
+    applyThemePreference(mode, document.documentElement, false);
+    for (const [title, tabs, entry, guide] of cases) {
+      const near = (value, target, label) =>
+        check(Math.abs(value - target) <= 1, `${mode} ${entry} ${label} at ${value}, expected ${target}`);
+      for (const populated of [false, true]) {
+        pane.style.width = "932px";
+        const app = mount(CollectionFixture, { target: pane, props: { title, tabs, entry, guide, populated } });
+        try {
+          flushSync();
+          const header = box(".workspace-heading");
+          near(header.height, 58, "header");
+          if (populated) {
+            const search = get("input");
+            near(box("input").top - header.top, 121, "search in a 245px list");
+            flushSync(() => get(".toggle").click());
+            check(!search.getClientRects().length && !box(".collection-panel").width, "hidden list takes no space");
+            flushSync(() => get(".toggle").click());
+            check(search === get("input") && search.offsetWidth, "restoring a hidden list keeps its controls");
+          } else {
+            const start = ".workspace-start h2";
+            near(box(start).left - header.left, 176, "heading left");
+            near(box(start).top - header.top, 143, "heading top");
+            if (title !== "Maps") near(box(".workspace-start .primary-button").height, 36, "action height");
+            for (const width of [1181, 1180, 761, 760, 480]) {
+              pane.style.width = width + "px";
+              fits(start);
+              fits(".workspace-start button");
+              near(box(start).left - header.left, Math.max((width - 580) / 2, width <= 760 ? 20 : 40), "inset");
+            }
+          }
+        } finally {
+          await unmount(app);
+        }
+      }
+    }
+  }
+}
+
 async function run() {
   checkAppearance();
+  await compareCollections();
   await readArticle();
   await quickOpen();
   await templateGallery();

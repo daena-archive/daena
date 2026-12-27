@@ -76,9 +76,10 @@ Image generation has separate settings.
 theme pack and the release channel on this computer. Removing a recent
 project clears its shortcut and leaves the project folder intact.
 
-The launcher uses the application theme. An open project can follow that
-choice or override it. The shell and bundled views update together when the
-mode or pack changes. A pack can supply a usable button color that is too
+The launcher map follows the application’s light or dark appearance,
+including live changes in System mode. An open project can follow the
+application theme or override it. The shell and bundled views update
+together when the mode or pack changes. A pack can supply a usable button color that is too
 faint for a link on paper. Links and button labels use readable fallback
 colors independently, leaving the rest of the pack in place. See the
 [theme pack contract](../plugins/PLUGIN_PLATFORM.md#13-theme-packs).
@@ -192,10 +193,17 @@ edited afterwards in **Details**. Returning to the gallery keeps the draft
 for that template. Switching to a different template or closing the dialog
 asks before discarding changes.
 
-A collection with no entries offers one contextual action in the empty state. Once populated,
-the action moves to the header. Lore and Timeline also offer **All templates**.
-The guide button remains available on first use without a competing automatic
-tour in an empty collection.
+When an unfiltered collection finishes loading with no entries and no
+selection, its first actions fill the workspace. This applies independently
+to each collection tab. For example, a project with events can still start
+its first calendar. The view switcher, global New and manual Guide remain
+available where supported. The start screen hides the list and pane controls
+and skips the automatic tour. Saved pane preferences stay intact.
+
+Cancel returns focus to the action. After creation the same action moves
+to the header. Lore and Timeline also offer **All templates**. If the
+template or Maps provider is unavailable, open **Project → Extensions**.
+If portable files need attention, review them before creating a map.
 
 The contextual action names the type it creates.
 
@@ -229,6 +237,9 @@ is absent.
 
 After Archive, focus follows the refreshed list to the row at the same
 position, the preceding row at the end, or search when no rows remain.
+When the last entry gives way to the start screen, focus goes to its first
+available action.
+
 Closing the last document tab keeps its workspace collection and search.
 When another tab takes over, its own location takes precedence.
 
@@ -382,14 +393,18 @@ beside the title in their own bars.
 
 ### Workspace layout
 
-Before a selection in Lore, Writing, Timeline or Houses collections, the list
-fills the group and Details waits for a selection. A search with no results
-offers **Clear search**, which keeps type filters and returns focus to search.
+In populated Lore, Writing, Timeline and Houses collections, the list fills
+the group until an entry is selected. A search with no results offers
+**Clear search**, which keeps type filters and returns focus to search.
+Type exclusions that hide all entries leave **Clear filters** available.
+A failed request keeps **Retry** available. These states keep the list
+accessible even when the saved layout would hide it and no entry is open.
 Previous and Next appear only when results span multiple pages. A manuscript
 outline pages by roots and counts all manuscripts in the heading.
 
-In the Lore library, each group shows the type icon, label and count. Rows
-show the names and any text needed to tell namesakes apart. Flat lists and
+The count and view controls sit above search in every collection. Type
+groups share an icon, label and count. Rows keep namesake context, house
+summaries and manuscript hierarchy where applicable. Flat lists and
 search results keep each entry’s type label and icon. A leading rule marks
 the selected entry. A separate outline follows keyboard focus or the search
 match. Long names wrap. The row’s actions menu stays separate from Open.
@@ -595,7 +610,10 @@ and show the parent path.
 
 ### Language
 
-New Language uses the shared template dialog. Collection row actions and the
+**New language** uses the shared template dialog. The editor mounts for a
+selected language. Entering Languages without a selection can open the
+first language in the loaded results. An empty collection leaves the
+whole workspace available for the first action. Collection row actions and the
 specialized Overview use the same labels, confirmation text, and mutation
 status. Identity edits refresh the collection, tab title and location tooltip.
 Archive clears specialized state and focuses the remaining collection. Lexicon

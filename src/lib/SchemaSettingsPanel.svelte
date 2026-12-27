@@ -456,7 +456,7 @@ function handleDirtyChange(next: boolean) {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin: -6px -4px 0;
+  margin: -6px 0 0;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;

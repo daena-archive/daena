@@ -24,7 +24,10 @@ const context = {
     onSelect={() => {}} />
 {/snippet}
 {#if surface === "wiki" || surface === "home"}
-  <WikiView {manifest} {nav} projectId="p" initialEntityId={surface === "wiki" ? person.id : null} />
+  <WikiView {manifest} {nav} projectId="p" projectName="Eldermere"
+    projectEntries={[{ ...person, entity_type: "person" }]}
+    iconForType={() => ({ icon: "user" })}
+    initialEntityId={surface === "wiki" ? person.id : null} />
 {:else if surface === "tree"}
   <TreeSurface {nav} {context} projectId="p" initialRootId={person.id} />
 {:else}

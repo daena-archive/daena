@@ -192,7 +192,7 @@ async function handleClose() {
         </div>
       </div>
       <div class="row">
-        Daena Archive · {$ui("v{0}", version)}
+        {$ui("Daena Archive")} · {$ui("v{0}", version)}
         <div class="update-actions">
           <button type="button" class="download" onclick={openUpdatesPage} disabled={Boolean(update.pending)}>
             {update.releaseUrl ? $ui("View release") : $messages.settings.downloadPage}
@@ -250,8 +250,9 @@ select {
   padding-inline: 10px;
 }
 .theme-options {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(100%, 13.5rem);
   border: 1px solid var(--control-border);
   border-radius: var(--control-radius);
   background: var(--surface);
@@ -265,9 +266,10 @@ button { cursor: pointer; }
   border: none;
   font: var(--type-control);
 }
-.theme-options button { min-width: min(66px, 100%); flex: 1 1 auto; }
+.update-channel-options { grid-template-columns: repeat(4, minmax(0, 1fr)); width: min(100%, 17rem); }
+.theme-options button { min-width: 0; padding-inline: 5px; overflow-wrap: anywhere; }
 .theme-options button:first-child { border-radius: 5px 0 0 5px; }
-.theme-options button:last-child { border-radius: 0 5px 5px 0; }
+.theme-options button:last-of-type { border-radius: 0 5px 5px 0; }
 .theme-options button:hover, li button:hover { background: var(--selection-bg); }
 .theme-options button.active { color: var(--action-ink); background: var(--action-bg); font-weight: 650; }
 .download { color: var(--link-ink); font-weight: 600; padding-inline: 0; }

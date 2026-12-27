@@ -638,6 +638,10 @@ async function run() {
     { themePreference: "system", updateChannelPreference: "alpha", recentProjects: [] },
     () => {
       [".settings-layout", ".theme-options button.active", ".update-channel-options button.active"].forEach(fits);
+      for (const group of pane.querySelectorAll(".theme-options")) {
+        const rows = new Set([...group.querySelectorAll("button")].map(option => option.getBoundingClientRect().top));
+        check(rows.size === 1, "Settings choices split across rows");
+      }
     },
   );
   await test(Fixture, { surface: "fields", person }, () => {
@@ -671,8 +675,11 @@ async function run() {
       "Wiki cards cover article",
     );
   });
-  await test(Fixture, { surface: "home", person }, () => {
-    [".kb-content", ".kb-home", ".home-hero"].forEach(fits);
+  await test(Fixture, { surface: "home", person }, async (width) => {
+    if (width === 480) await wait(240);
+    [".kb-content", ".kb-home", ".kb-home .index"].forEach(fits);
+    check(!pane.querySelector(".last-read"), "Wiki featured an unread page");
+    check(get(".index button").textContent === person.name, "Wiki index lost the page");
   });
   await test(Fixture, { surface: "tree", person }, async () => {
     fits(".family-topbar-nav");

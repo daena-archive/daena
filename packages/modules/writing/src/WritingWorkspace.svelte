@@ -1,6 +1,8 @@
 <script lang="ts">
 import { pluginText } from "../../plugin-i18n.ts";
-import { onMount } from "svelte";
+import "../../../../src/lib/editor/entry-heading.css";
+import EmptyArticle from "../../../../src/lib/editor/EmptyArticle.svelte";
+import { onMount, tick } from "svelte";
 import DocumentMode from "../../../../src/lib/editor/DocumentMode.svelte";
 import DetailsToggle from "../../../../src/lib/entity-lifecycle/DetailsToggle.svelte";
 import EntryActions from "../../../../src/lib/editor/EntryActions.svelte";
@@ -585,8 +587,8 @@ onMount(() => {
   <div class="writing-panel" class:is-fullscreen={fullscreen}>
     {#if view}
       {@const source = view}
-      <header class="writing-header">
-        <h2 title={source.title} ondblclick={requestRename}>{source.title}</h2>
+      <header class="writing-header entry-heading">
+        <h2 class="entry-title" title={source.title} ondblclick={requestRename}>{source.title}</h2>
         <div class="writing-controls">
           <DocumentMode {mode} onChange={setMode} />
           {#if !fullscreen}
@@ -629,6 +631,13 @@ onMount(() => {
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="writing-scroll" onclick={handleArticleClick}>
           {#key source}
+            {#if !source.markdown.trim() && !loading && !saveError && !conflict}
+              <EmptyArticle {editable} onEdit={async () => {
+                setMode("edit");
+                await tick();
+                editorRef?.focusEditor();
+              }} />
+            {:else}
             <MarkdownArticle
               markdown={source.markdown}
               entities={displayedReferences}
@@ -638,12 +647,14 @@ onMount(() => {
                     ? { kind: "open-entity", entityId, newTab: true }
                     : { kind: "open-entity", entityId },
                 )} />
+          {/if}
           {/key}
         </div>
       {:else}
         <div class="writing-editor">
           {#key source}
             <RichTextEditor
+              embedded
               bind:this={editorRef}
               referenceLabels={displayedReferences}
               value={source.markdown}
@@ -713,29 +724,12 @@ onMount(() => {
   box-shadow: var(--shadow-sm, 0 2px 8px rgba(38, 42, 33, 0.05));
   box-sizing: border-box;
 }
-.writing-header {
-  display: flex;
-  flex-wrap: wrap;
-  flex: 0 0 auto;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 14px;
-}
 .writing-header h2 {
-  min-width: 0;
-  flex: 1 1 10rem;
-  margin: 0;
-  color: var(--ink);
-  font-family: var(--font-display, Georgia, serif);
-  font-size: 28px;
-  line-height: 1.2;
   display: -webkit-box;
   line-clamp: 2;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  overflow-wrap: anywhere;
 }
 .writing-controls {
   display: flex;
@@ -860,9 +854,6 @@ onMount(() => {
   color: var(--danger);
 }
 @media (max-width: 760px) {
-  .writing-header h2 {
-    font-size: 22px;
-  }
   .writing-header {
     gap: 8px;
     padding-bottom: 8px;

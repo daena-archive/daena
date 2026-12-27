@@ -409,6 +409,7 @@ export class LocationStore {
   }
 
   editorRef = $state<{
+    focusEditor: () => void;
     insertAiTextAtRequest: (value: string) => string | null;
     replaceAiTextWithMarkdown: (value: string) => string | null;
     flushPendingChanges: () => void;

@@ -1,0 +1,20 @@
+.entry-heading {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.entry-heading .entry-title {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+.entry-heading h2 {
+  margin: 0;
+  color: var(--ink);
+  font: var(--type-subject);
+  overflow-wrap: anywhere;
+}

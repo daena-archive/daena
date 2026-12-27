@@ -2833,6 +2833,33 @@ function mountWritingTab(manuscript, aiRpc) {
   };
 }
 
+await scenario("Writing distinguishes empty articles from prose and focuses Start writing", async () => {
+  const tab = mountWritingTab({ body: "", revision: "r1" });
+  const press = async (name) => {
+    const button = [...tab.target.querySelectorAll("button")].find((item) => item.textContent.trim() === name);
+    assert.ok(button, name);
+    button.click();
+    await wait(0);
+    harness.flushSync();
+  };
+  try {
+    await tab.load("empty");
+    await press("Article");
+    await press("Start writing");
+    assert.equal(document.activeElement, tab.editor().view.dom);
+    tab.editor().commands.insertContent("The river froze.");
+    await press("Article");
+    assert.equal(tab.target.querySelector(".empty-article"), null);
+    assert.match(tab.target.textContent, /The river froze/);
+    await press("Edit");
+    tab.editor().commands.clearContent(true);
+    await press("Article");
+    assert.ok(tab.target.querySelector(".empty-article"));
+  } finally {
+    await tab.destroy();
+  }
+});
+
 await scenario("A pooled Writing tab returns to one pending request and keeps the edited review", async () => {
   const poll = Promise.withResolvers();
   const requests = [];

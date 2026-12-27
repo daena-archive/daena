@@ -139,6 +139,8 @@ import {
   Network,
 } from "@lucide/svelte";
 import RichTextEditor from "$lib/editor/RichTextEditor.svelte";
+import "$lib/editor/entry-heading.css";
+import EmptyArticle from "$lib/editor/EmptyArticle.svelte";
 import MarkdownArticle from "$lib/markdown/MarkdownArticle.svelte";
 import { hasRemoteConsent } from "$lib/ai/remote";
 import AiEvidenceInspector from "$lib/ai/AiEvidenceInspector.svelte";
@@ -1872,8 +1874,8 @@ function observePanel(panel: HTMLElement) {
               </div>
             </div>
           {:else}
-            <div class="editor-header">
-              <div class="editor-title">
+            <div class="editor-header entry-heading">
+              <div class="editor-title entry-title">
                 {#if loc.selected}<span class="panel-kicker">{workspace.entityTypeLabel(loc.selected.entity_type)}</span>{/if}
                 <div class="editor-title-row">
                   <h2
@@ -2091,7 +2093,15 @@ function observePanel(panel: HTMLElement) {
                     </div>
                   </div>
                 {/if}
-                {#if loc.documentMode === "read"}
+                {#if loc.documentMode === "read" && !activeConflict && !loc.documentBody.trim()}
+                  <EmptyArticle
+                    editable={!loc.archivingEntityId && !projectDiagnostics.length && !loc.aiBusy && !loc.aiRewriteOpen}
+                    onEdit={async () => {
+                      await loc.setDocumentMode("edit");
+                      await tick();
+                      loc.editorRef?.focusEditor();
+                    }} />
+                {:else if loc.documentMode === "read"}
                   <MarkdownArticle
                     markdown={loc.documentBody}
                     entities={loc.referenceEntities}
@@ -2104,7 +2114,7 @@ function observePanel(panel: HTMLElement) {
                 {:else}
                   {#key loc.selected?.id}
                     <RichTextEditor
-                      embedded={loc.section === "lore"}
+                      embedded
                       bind:this={loc.editorRef}
                       value={loc.documentBody}
                       {entities}
@@ -2910,26 +2920,7 @@ function observePanel(panel: HTMLElement) {
   overflow-wrap: anywhere;
   text-transform: uppercase;
 }
-.editor-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  min-height: 58px;
-  gap: 8px 16px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
-}
-.editor-header h2 {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font: var(--type-subject);
-}
-.editor-title {
-  min-width: 0;
-  flex: 1 1 9rem;
-}
+.editor-header { min-height: 58px; }
 .editor-title-row {
   display: flex;
   align-items: center;
@@ -3621,9 +3612,6 @@ function observePanel(panel: HTMLElement) {
       var(--launcher-art) 62% center / cover no-repeat;
   }
   .welcome h1 { font-size: clamp(2rem, 8vw, 3rem); }
-  .editor-header h2 {
-    font-size: 24px;
-  }
   .editor-footer {
     align-items: flex-end;
     gap: 10px;

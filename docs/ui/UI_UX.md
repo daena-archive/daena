@@ -501,6 +501,10 @@ with 32 px of space above it at desktop scale. Wide tables scroll within the
 column. Tab to a wide table to scroll it with the arrow keys. Switching back
 to **Edit** keeps the separate editing font and wrapping.
 
+When a loaded entry has no prose, Article explains the empty page.
+**Start writing** opens Edit and focuses the document when editing is available.
+This prompt stays outside the document and its exports.
+
 In an article, a solid underline marks a link, a dotted underline marks an
 archived entry and a dashed underline marks a missing entry. Focus or hover
 over an unavailable reference to check its status.

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   applyYearPreset,
   calendarDateToParts,
+  calendarDivisions,
   calendarHasStructure,
   calendarSummary,
   computedYearLength,
@@ -26,6 +27,21 @@ assert.equal(isDefaultCalendarId(DEFAULT_CALENDAR_ID), true);
 assert.equal(isDefaultCalendarId("abc"), false);
 
 const empty = emptyCalendarDefinition();
+const jan = Date.UTC(2025, 0, 1);
+const day = 86_400_000;
+for (const [preset, length] of [["ten-36", 36], ["twelve-30", 30], ["gregorian", 31]]) {
+  const calendar = applyYearPreset(preset, { ...empty, startingYear: 1, epoch: { year: 2025 } });
+  const { ticks } = calendarDivisions(calendar, jan, jan + 180 * day, 660);
+  assert.equal(ticks[1].time, jan + length * day);
+  assert.equal(ticks[2].time, jan + (preset === "gregorian" ? 59 : length * 2) * day);
+  for (const { time } of ticks) {
+    const date = new Date(time);
+    const parts = calendarDateToParts({ year: 2025, month: date.getUTCMonth() + 1, day: date.getUTCDate(), precision: "day" }, calendar);
+    assert.equal(parts.day, 1);
+  }
+  assert.equal(calendarDivisions(calendar, jan - 2 * day, jan + 120 * day, 500).firstYear, 0);
+  assert.equal(calendarDivisions(calendar, jan, jan + day, 660), null);
+}
 assert.equal(calendarHasStructure(empty), false);
 assert.equal(computedYearLength(empty), null);
 assert.equal(formatWithCalendar("842-3-17", empty), "842-3-17");

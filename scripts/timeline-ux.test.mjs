@@ -11,7 +11,7 @@ assert.match(source, /group:\s*groupForEvent\(event\)/, "timeline items are assi
 assert.match(source, /const groups = timelineGroups\(visible\)/, "visible lane definitions are built at render time");
 assert.match(
   source,
-  /new TimelineCtor\([\s\S]*?groups,\s*options,\s*\)/,
+  /new TimelineCtor\(canvas, items, groups, options\)/,
   "vis-timeline receives semantic groups before its options",
 );
 assert.match(

@@ -2,6 +2,7 @@ import { mount, unmount, flushSync, tick } from "svelte";
 import { initializePluginTheme } from "../../packages/modules/plugin-theme.ts";
 import { applyPluginAppearance } from "../../packages/plugin-sdk/src/theme.ts";
 import { applyThemePreference, resolveAppliedTokens } from "$lib/theme.ts";
+import { applyYearPreset, emptyCalendarDefinition } from "../../packages/modules/timeline/src/calendar.ts";
 import { mountTimeline } from "../../packages/modules/timeline/src/index.ts";
 import "vis-timeline/styles/vis-timeline-graph2d.min.css";
 import Fixture from "./Fixture.svelte";
@@ -586,6 +587,56 @@ async function compareCollections() {
   }
 }
 
+async function calendarRuler() {
+  const target = document.createElement("div");
+  pane.append(target);
+  const events = ["2025-01-01", "2025-02-06", "2025-05-18"];
+  const destroy = mountTimeline(target, {
+    module: { id: "daena.timeline", schemas: [{ entityTypes: [{ id: "daena.timeline:event", name: "Event" }], fields: [] }] },
+    mapsNavigationEnabled: async () => false,
+    listEntities: async () => [
+      ...events.map((_, i) => ({ id: String(i), type: "daena.timeline:event", name: "Tide " + i })),
+      { id: "tides", type: "daena.timeline:calendar", name: "Tides" },
+    ],
+    listCalendarDefinition: async () =>
+      applyYearPreset("ten-36", { ...emptyCalendarDefinition(), startingYear: 1, epoch: { year: 2025 } }),
+    listOwnFields: async (id) => ({ startsAt: events[id] }),
+    listEnabledManifests: async () => [],
+    listSharedFields: async () => [],
+    listRelationships: async () => [],
+  });
+  try {
+    await wait(500);
+    const chart = get(".vis-timeline");
+    const calendar = get(".timeline-calendar");
+    calendar.value = "tides";
+    calendar.dispatchEvent(new Event("change"));
+    const boundary = '.calendar-ruler [data-time="' + Date.UTC(2025, 1, 6) + '"]';
+    const compare = () => {
+      const point = [...target.querySelectorAll(".vis-point")].find((el) => el.textContent.includes("Tide 1"));
+      const dot = point.querySelector(".vis-dot").getBoundingClientRect();
+      const drift = Math.abs(dot.left + dot.width / 2 - box(boundary).left);
+      check(drift <= 2, "custom month boundary drifted " + drift);
+      check(chart === get(".vis-timeline"), "filter rebuilt the chart");
+    };
+    await wait(400);
+    compare();
+    const prior = box(boundary).left;
+    const search = get(".timeline-search");
+    search.value = "Tide 1";
+    search.dispatchEvent(new Event("input"));
+    await wait(450);
+    compare();
+    check(Math.abs(box(boundary).left - prior) <= 2, "search moved the visible interval");
+    get('[aria-label="Zoom in"]').click();
+    await wait(650);
+    compare();
+  } finally {
+    destroy();
+    target.remove();
+  }
+}
+
 async function run() {
   checkAppearance();
   await compareCollections();
@@ -835,6 +886,7 @@ async function run() {
   check(innerWidth === 480, "Timeline viewport did not resize");
   await profileSetup();
   await profileOverview();
+  await calendarRuler();
   for (const startsAt of ["1850-12-31", "1850-12-31T12:30:00"]) {
     const target = document.createElement("div");
     pane.append(target);

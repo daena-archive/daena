@@ -9,8 +9,6 @@ import {
 } from "./calendar.ts";
 import { type TimelineContribution, type TimelineFieldRole, type TimelineLayer } from "./projection.ts";
 
-export type EventColors = { fill: string; border: string; text: string };
-
 export type TimelineEvent = {
   id: string;
   entity: { id: string; name: string; type?: string | null };
@@ -25,7 +23,6 @@ export type TimelineEvent = {
   eraIds: string[];
   start: Date;
   end: Date | null;
-  colors: EventColors;
 };
 
 export type TimelineGroupId = "events" | "lifelines" | "dates";
@@ -93,46 +90,6 @@ export function relativeOffsetLabel(year: number): string {
   return t(Math.abs(year) === 1 ? "{offset} year from accepted source" : "{offset} years from accepted source", { offset: `${year >= 0 ? "+" : ""}${year}` });
 }
 
-export function hslToHex(hue: number, saturation: number, lightness: number) {
-  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
-  const segment = hue / 60;
-  const second = chroma * (1 - Math.abs((segment % 2) - 1));
-  const [red, green, blue] =
-    segment < 1
-      ? [chroma, second, 0]
-      : segment < 2
-        ? [second, chroma, 0]
-        : segment < 3
-          ? [0, chroma, second]
-          : segment < 4
-            ? [0, second, chroma]
-            : segment < 5
-              ? [second, 0, chroma]
-              : [chroma, 0, second];
-  const match = lightness - chroma / 2;
-  return `#${[red, green, blue]
-    .map((channel) =>
-      Math.round((channel + match) * 255)
-        .toString(16)
-        .padStart(2, "0"),
-    )
-    .join("")}`;
-}
-
-export function colorsForHue(hue: number): EventColors {
-  return {
-    fill: hslToHex(hue, 0.42, 0.82),
-    border: hslToHex(hue, 0.44, 0.42),
-    text: hslToHex(hue, 0.38, 0.22),
-  };
-}
-
-export function colorsForLayer(layer: TimelineEvent["layer"], entityId: string): EventColors {
-  if (layer === "lifelines") return { fill: "#dfeae2", border: "#4f705a", text: "#284234" };
-  if (layer === "dates") return { fill: "#f3e4cf", border: "#a56d32", text: "#5f3d20" };
-  return colorsForHue(hueForId(entityId));
-}
-
 export function groupForEvent(event: TimelineEvent): TimelineGroupId {
   if (event.layer === "lifelines") return "lifelines";
   if (event.layer === "dates") return "dates";
@@ -173,15 +130,6 @@ export function eraAtTime(eras: TimelineEvent[], time: Date): TimelineEvent | un
   return containing.sort(
     (left, right) => eraEnd(left).getTime() - left.start.getTime() - (eraEnd(right).getTime() - right.start.getTime()),
   )[0];
-}
-
-export function hueForId(id: string) {
-  let hash = 2166136261;
-  for (let index = 0; index < id.length; index += 1) {
-    hash ^= id.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0) % 360;
 }
 
 export function asJsDate(value: unknown): Date | null {

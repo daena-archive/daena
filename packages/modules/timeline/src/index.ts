@@ -5,6 +5,7 @@ import type { Timeline, DataGroup, DataItem, TimelineOptions } from "vis-timelin
 import { buildTypeLabelMap, resolveEntityTypeLabel, type FieldRecord } from "../../../module-api/src/index";
 import { type TimelineProjectionSource } from "./projection-source";
 import { parseCalendarDate } from "./calendar-date";
+import { attachRuler } from "./ruler";
 import { type CalendarDefinition } from "./calendar";
 import { buildFieldContributions, discoverTimelineFieldSpecs, timelineDateAnchor } from "./projection";
 import { belongsToEraScope, resolveChronologyCalendarDefinition } from "./era-scope";
@@ -15,7 +16,6 @@ import {
   type TimelineGroupId,
   type TimelineSourceSnapshot,
   type UndatedEvent,
-  colorsForLayer,
   contextLabel,
   eraAtTime,
   eraEnd,
@@ -36,88 +36,98 @@ import {
 function createTimelineStyles(): HTMLStyleElement {
   const style = document.createElement("style");
   style.textContent = `
-    .timeline-shell { display: grid; gap: 0; background: var(--surface); }
-    .timeline-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); background: var(--surface); }
+    .timeline-shell button:focus-visible { outline: 2px solid var(--link-ink); outline-offset: 1px; }
+    .timeline-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; background: var(--surface); }
+    .timeline-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
     .timeline-toolbar-controls { display: flex; align-items: flex-end; flex: 1; flex-wrap: wrap; gap: 8px; }
     .timeline-toolbar-actions { display: flex; align-items: center; gap: 5px; }
-    .timeline-toolbar button { border: 1px solid var(--line-strong); border-radius: 7px; padding: 7px 9px; background: var(--surface); color: var(--ink-muted); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
-    .timeline-toolbar button:hover, .timeline-toolbar button:focus-visible { border-color: var(--accent); color: var(--theme-warning-text, #55351f); outline: none; }
-    .timeline-filter-field { display: grid; gap: 3px; color: var(--ink-muted); font: 600 8px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: .045em; text-transform: uppercase; }
-    .timeline-filter-field input, .timeline-filter-field select { height: 30px; border: 1px solid var(--line-strong); border-radius: 7px; padding: 0 9px; background: var(--surface); color: var(--theme-neutral-text-soft, #51483e); font: 500 10px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
-    .timeline-filter-field input:focus-visible, .timeline-filter-field select:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(180, 119, 63, .12); outline: none; }
+    .timeline-toolbar button { border: 1px solid var(--control-border); border-radius: 6px; padding: 7px 9px; background: var(--surface); color: var(--secondary-ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+    .timeline-toolbar button:hover, .timeline-toolbar button:focus-visible { border-color: var(--accent); color: var(--link-ink); }
+    .timeline-filter-field { display: grid; min-width: 0; max-width: 100%; gap: 3px; color: var(--secondary-ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: .045em; }
+    .timeline-filter-field input, .timeline-filter-field select { height: var(--control-min-height); max-width: 100%; border: 1px solid var(--control-border); border-radius: 6px; padding: 0 9px; background: var(--surface); color: var(--ink); font: 500 12px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
+    .timeline-filter-field input:focus-visible, .timeline-filter-field select:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(180, 119, 63, .12); }
     .timeline-search { width: min(230px, 28vw); }
     .timeline-scope, .timeline-calendar, .timeline-type-filter { min-width: 120px; }
-    .timeline-layerbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line-soft); background: var(--theme-warning-bg, #fbf8f0); }
+    .timeline-layerbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--canvas); }
     .timeline-layer-chips, .timeline-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-    .timeline-layer-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line-strong); border-radius: 999px; padding: 5px 9px; background: var(--surface); color: var(--theme-neutral-text-soft, #766c60); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
-    .timeline-layer-chip[aria-pressed="true"] { border-color: var(--theme-warning-border, #9c6c3d); background: var(--theme-warning-bg, #f1e4d3); color: var(--theme-warning-text, #51351f); }
-    .timeline-layer-count { min-width: 17px; border-radius: 999px; padding: 1px 5px; background: rgba(48, 44, 38, .08); text-align: center; font-size: 9px; }
-    .timeline-legend { color: var(--ink-muted); font: 9px Inter, ui-sans-serif, system-ui, sans-serif; }
+    .timeline-layer-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--control-border); border-radius: 999px; padding: 5px 9px; background: var(--surface); color: var(--ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+    .timeline-layer-chip[aria-pressed="true"] { border-color: var(--link-ink); background: var(--canvas); color: var(--link-ink); }
+    .timeline-layer-count { min-width: 17px; border-radius: 999px; padding: 1px 5px; background: rgba(48, 44, 38, .08); text-align: center; font-size: 12px; }
+    .timeline-legend { color: var(--secondary-ink); gap: 14px; font: 13px Inter, ui-sans-serif, system-ui, sans-serif; }
     .timeline-legend-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-    .timeline-legend-dot { width: 7px; height: 7px; border: 2px solid var(--theme-warning-border, #a56d32); border-radius: 50%; background: var(--surface); }
-    .timeline-legend-range { width: 18px; height: 6px; border: 1px solid var(--theme-success-border, #4f705a); border-radius: 999px; background: var(--theme-success-bg, #dfeae2); }
-    .timeline-legend-approx { width: 18px; height: 6px; border: 1px dashed var(--ink-muted); border-radius: 2px; }
+    .timeline-legend-dot { width: 7px; height: 7px; border: 2px solid var(--link-ink); border-radius: 50%; background: var(--surface); }
+    .timeline-legend-range { width: 18px; height: 6px; border: 1px solid var(--link-ink); border-radius: 999px; background: var(--selection-bg); }
+    .timeline-legend-approx { width: 18px; height: 6px; border: 1px dashed var(--secondary-ink); border-radius: 2px; }
     .timeline-workspace { display: grid; grid-template-columns: var(--timeline-outline-width, 300px) 8px minmax(360px, 1fr) minmax(220px, 270px); min-height: 420px; }
-    .timeline-outline { overflow: auto; max-height: min(62vh, 620px); padding: 10px; border-right: 1px solid var(--line-soft); background: var(--surface); }
-    .timeline-outline-resize { cursor: col-resize; background: var(--surface-warm); touch-action: none; }
-    .timeline-outline-resize: hover, .timeline-outline-resize:focus-visible { background: var(--theme-warning-border, #dfcfb8); outline: none; }
-    .timeline-outline-heading { display: block; margin: 4px 5px 8px; color: var(--ink-muted); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: .04em; text-transform: uppercase; }
-    .timeline-outline-year { margin: 12px 5px 5px; color: var(--ink-muted); font: 600 12px var(--font-display, Georgia, serif); }
+    .timeline-outline { overflow: auto; max-height: min(62vh, 620px); padding: 10px; border-right: 1px solid var(--line); background: var(--surface); }
+    .timeline-outline-resize { cursor: col-resize; background: var(--canvas); touch-action: none; }
+    .timeline-outline-resize:hover, .timeline-outline-resize:focus-visible { background: var(--link-ink); }
+    .timeline-outline-heading { display: block; margin: 4px 5px 8px; color: var(--secondary-ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: .04em; }
+    .timeline-outline-year { margin: 12px 5px 5px; color: var(--secondary-ink); font: 600 12px var(--font-display, Georgia, serif); }
     .timeline-event-card { display: grid; width: 100%; gap: 4px; margin: 2px 0; padding: 8px 9px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-    .timeline-event-card:hover, .timeline-event-card:focus-visible, .timeline-event-card.is-selected { border-color: var(--line-strong); background: var(--theme-warning-bg, #f7f1e7); outline: none; }
-    .timeline-event-card strong { color: var(--theme-neutral-text, #302c26); font: 600 11px Inter, ui-sans-serif, system-ui, sans-serif; }
-    .timeline-event-card small { color: var(--ink-muted); font: 10px/1.35 Inter, ui-sans-serif, system-ui, sans-serif; }
+    .timeline-event-card:hover, .timeline-event-card:focus-visible, .timeline-event-card.is-selected { border-color: var(--control-border); background: var(--canvas); }
+    .timeline-event-card strong { color: var(--ink); font: 600 14px Inter, ui-sans-serif, system-ui, sans-serif; }
+    .timeline-event-card small { color: var(--secondary-ink); font: 12px/1.35 Inter, ui-sans-serif, system-ui, sans-serif; }
     .timeline-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .timeline-card-kind { border-radius: 999px; padding: 2px 5px; background: var(--theme-warning-bg, #eee6da); color: var(--theme-neutral-text-soft, #786b5d); font: 600 8px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: .025em; text-transform: uppercase; }
-    .timeline-canvas { position: relative; height: min(62vh, 620px); min-height: 420px; background: radial-gradient(circle at 50% 42%, var(--theme-warning-bg, #fffdf7) 0, var(--theme-warning-bg, #fbf8f0) 52%, var(--surface-warm) 100%); }
+    .timeline-card-kind { border-radius: 999px; padding: 2px 5px; background: var(--canvas); color: var(--ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: .025em; }
+    .timeline-canvas { position: relative; isolation: isolate; overflow: hidden; min-width: 0; height: min(62vh, 620px); min-height: 420px; background: var(--surface); }
     .timeline-canvas .vis-timeline { border: 0; background: transparent; }
-    .timeline-canvas .vis-panel.vis-background, .timeline-canvas .vis-panel.vis-center, .timeline-canvas .vis-panel.vis-left, .timeline-canvas .vis-panel.vis-right, .timeline-canvas .vis-panel.vis-top, .timeline-canvas .vis-panel.vis-bottom { border-color: var(--line-soft); }
-    .timeline-canvas .vis-time-axis .vis-text { color: var(--ink-muted); font: 10px Inter, ui-sans-serif, system-ui, sans-serif; }
-    .timeline-canvas .vis-time-axis .vis-grid.vis-minor { border-color: var(--theme-warning-border, #efe7db); }
-    .timeline-canvas .vis-time-axis .vis-grid.vis-major { border-color: var(--theme-warning-border, #e0d5c4); }
-    .timeline-canvas .vis-item { border-width: 1px; border-radius: 7px; font: 600 11px Inter, ui-sans-serif, system-ui, sans-serif; box-shadow: 0 0 0 1px rgba(48, 44, 38, 0.06); }
-    .timeline-canvas .vis-item.vis-selected { box-shadow: 0 0 0 2px rgba(139, 92, 46, 0.28); }
-    .timeline-canvas .vis-item.vis-background { background: rgba(180, 119, 63, 0.12); color: var(--ink-muted); border: 0; box-shadow: none; font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; }
-    .timeline-canvas .vis-item.timeline-lifeline { border-radius: 999px; }
-    .timeline-canvas .vis-item.timeline-imprecise { border-style: dashed; }
-    .timeline-canvas .vis-item.vis-point .vis-dot { border-width: 2px; }
-    .timeline-canvas .vis-item .vis-item-content { padding: 3px 8px; }
-    .timeline-canvas .vis-labelset .vis-label, .timeline-canvas .vis-foreground .vis-group { border-color: var(--line-soft); }
-    .timeline-canvas .vis-labelset .vis-label { background: color-mix(in srgb, var(--surface) 88%, transparent); color: var(--ink-soft); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; }
+    .timeline-canvas .vis-panel, .timeline-canvas .vis-time-axis .vis-grid { border-color: var(--line); }
+    .timeline-canvas .vis-time-axis .vis-text { color: var(--secondary-ink); font: 12px/1.5 system-ui, sans-serif; }
+    .timeline-canvas.custom-ruler .vis-time-axis { visibility: hidden; }
+    .calendar-ruler { position: absolute; inset: 0 0 auto; pointer-events: none; color: var(--link-ink); font: 500 14px var(--font-display, Georgia, serif); }
+    .calendar-ruler :is(strong,span) { position: absolute; top: 0; display: flex; align-items: center; height: 100%; box-sizing: border-box; padding-inline: 7px; white-space: nowrap; }
+    .calendar-ruler strong { font: var(--type-control); overflow: hidden; }
+    .calendar-ruler b { overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }
+    .calendar-ruler span { border-left: 1px solid var(--line); }
+    .calendar-ruler span::after { content: ""; position: absolute; top: 100%; left: -1px; height: var(--grid-height); border-left: 1px solid var(--line); z-index: -1; }
+    .timeline-canvas .vis-item { color: var(--ink); border: 0; border-radius: 3px; background: var(--selection-bg); font: 600 13px/1.4 system-ui, sans-serif; }
+    .timeline-canvas .vis-item.vis-range { border-inline-start: 2px solid var(--link-ink); }
+    .timeline-canvas .vis-item.vis-point { color: var(--link-ink); background: var(--surface); }
+    .timeline-canvas .vis-item.vis-point .vis-dot { border: 4px solid var(--accent); }
+    .timeline-canvas .vis-item.timeline-dates .vis-dot { transform: rotate(45deg); border-radius: 0; }
+    .timeline-canvas .vis-item.vis-background { background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--secondary-ink); font-size: 12px; }
+    .timeline-canvas .vis-item.timeline-lifeline { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+    .timeline-canvas .vis-item.timeline-imprecise { border: 1px dashed currentColor; }
+    .timeline-canvas .vis-item.timeline-imprecise .vis-dot { border-width: 1px; width: 6px; height: 6px; background: var(--surface); }
+    .timeline-canvas .vis-item.vis-selected { outline: 2px solid var(--link-ink); outline-offset: 1px; }
+    .timeline-canvas .vis-item .vis-item-content { padding: 5px 9px; }
+    .timeline-canvas .vis-labelset .vis-label, .timeline-canvas .vis-foreground .vis-group { border-color: var(--line); }
+    .timeline-canvas .vis-labelset .vis-label { background: var(--canvas); color: var(--secondary-ink); font: 600 12px/1.4 system-ui, sans-serif; }
     .timeline-canvas .vis-labelset .vis-label .vis-inner { padding: 8px 10px; }
     .timeline-canvas .vis-item.timeline-lifeline .vis-item-content { display: inline-flex; align-items: center; gap: 6px; }
     .timeline-canvas .vis-item.timeline-lifeline .vis-item-content::before, .timeline-canvas .vis-item.timeline-lifeline .vis-item-content::after { content: ""; width: 6px; height: 6px; flex: 0 0 auto; border: 1px solid currentColor; border-radius: 50%; background: var(--surface); }
-    .timeline-details { display: grid; align-content: start; gap: 9px; min-height: 55px; padding: 16px; background: var(--surface); color: var(--ink-muted); font: 11px/1.45 Inter, ui-sans-serif, system-ui, sans-serif; }
-    .timeline-inspector { overflow: auto; max-height: min(62vh, 620px); border-left: 1px solid var(--line-soft); }
-    .timeline-details strong { color: var(--theme-neutral-text, #302c26); font: 500 18px/1.15 var(--font-display, Georgia, serif); }
-    .timeline-details small { color: var(--ink-muted); }
-    .timeline-inspector-kicker { color: var(--theme-warning-text, #9a6a3b) !important; font: 700 8px Inter, ui-sans-serif, system-ui, sans-serif !important; letter-spacing: .08em; text-transform: uppercase; }
-    .timeline-inspector-chip { width: fit-content; border-radius: 999px; padding: 3px 7px; background: var(--theme-warning-bg, #f1ebe1); color: var(--theme-neutral-text-soft, #6f6559) !important; font-size: 9px !important; }
-    .timeline-inspector-divider { width: 32px; height: 1px; margin: 2px 0; border: 0; background: var(--line-strong); }
-    .timeline-map-button { width: fit-content; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); color: var(--ink-muted); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
-    .timeline-map-button:hover, .timeline-map-button:focus-visible { border-color: var(--accent); color: var(--theme-warning-text, #55351f); outline: none; }
-    .timeline-empty, .timeline-undated, .timeline-error { margin: 0; padding: 28px 18px; color: var(--ink-muted); font: 12px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
-    .timeline-undated { padding: 12px 15px; border-top: 1px solid var(--line-soft); background: var(--surface); }
+    .timeline-details { display: grid; align-content: start; gap: 9px; min-height: 55px; padding: 16px; background: var(--surface); color: var(--secondary-ink); font: 14px/1.45 Inter, ui-sans-serif, system-ui, sans-serif; }
+    .timeline-inspector { overflow: auto; max-height: min(62vh, 620px); border-left: 1px solid var(--line); }
+    .timeline-details strong { color: var(--ink); font: 500 18px/1.15 var(--font-display, Georgia, serif); }
+    .timeline-details small { color: var(--secondary-ink); }
+    .timeline-inspector-kicker { color: var(--link-ink) !important; font: 700 12px Inter, ui-sans-serif, system-ui, sans-serif !important; letter-spacing: .08em; }
+    .timeline-inspector-chip { width: fit-content; border-radius: 999px; padding: 3px 7px; background: var(--canvas); color: var(--ink) !important; font-size: 12px !important; }
+    .timeline-inspector-divider { width: 32px; height: 1px; margin: 2px 0; border: 0; background: var(--control-border); }
+    .timeline-map-button { width: fit-content; padding: 5px 9px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--secondary-ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+    .timeline-map-button:hover, .timeline-map-button:focus-visible { border-color: var(--accent); color: var(--link-ink); }
+    .timeline-empty, .timeline-undated, .timeline-error { margin: 0; padding: 28px 18px; color: var(--secondary-ink); font: 12px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
+    .timeline-undated { padding: 12px 15px; border-top: 1px solid var(--line); background: var(--surface); }
     .timeline-undated-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
-    .timeline-undated-list button { border: 1px solid var(--line-strong); border-radius: 999px; padding: 5px 8px; background: var(--surface); color: var(--ink-muted); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
-    .timeline-undated-list button:hover, .timeline-undated-list button:focus-visible { border-color: var(--accent); color: var(--theme-warning-text, #55351f); outline: none; }
+    .timeline-undated-list button { border: 1px solid var(--control-border); border-radius: 999px; padding: 5px 8px; background: var(--surface); color: var(--secondary-ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+    .timeline-undated-list button:hover, .timeline-undated-list button:focus-visible { border-color: var(--accent); color: var(--link-ink); }
     .timeline-error { color: var(--theme-danger-text, #9a4d3f); }
     @media (max-width: 1100px) {
       .timeline-workspace { grid-template-columns: var(--timeline-outline-width, 270px) 8px minmax(340px, 1fr); }
-      .timeline-inspector { grid-column: 1 / -1; max-height: none; border-top: 1px solid var(--line-soft); border-left: 0; }
+      .timeline-inspector { grid-column: 1 / -1; max-height: none; border-top: 1px solid var(--line); border-left: 0; }
       .timeline-details { grid-template-columns: minmax(160px, .7fr) minmax(220px, 1.3fr); }
-    }
+   }
     @media (max-width: 760px) {
       .timeline-toolbar { align-items: stretch; flex-direction: column; }
       .timeline-search { width: min(100%, 320px); }
       .timeline-layerbar { align-items: flex-start; flex-direction: column; }
       .timeline-workspace { grid-template-columns: 1fr !important; }
-      .timeline-outline { max-height: 260px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+      .timeline-outline { max-height: 260px; border-right: 0; border-bottom: 1px solid var(--line); }
       .timeline-outline-resize { display: none; }
       .timeline-canvas { height: 420px; min-height: 320px; }
       .timeline-inspector { grid-column: auto; }
       .timeline-details { grid-template-columns: 1fr; }
-    }
+   }
   `;
   return style;
 }
@@ -342,15 +352,12 @@ function toDataItem(event: TimelineEvent, definition: CalendarDefinition | null)
     ]
       .filter(Boolean)
       .join(" "),
-    style: `background-color:${event.colors.fill};border-color:${event.colors.border};color:${event.colors.text};`,
   };
   if (event.end && event.end.getTime() !== event.start.getTime()) {
     item.end = event.end;
     item.type = "range";
-  } else if (event.pointRole) {
-    item.type = "point";
   } else {
-    item.type = "box";
+    item.type = "point";
   }
   return item;
 }
@@ -384,6 +391,11 @@ function showError(shell: HTMLElement, cause: unknown) {
 export function mountTimeline(element: HTMLElement, source: TimelineProjectionSource) {
   let cancelled = false;
   let chart: Timeline | null = null;
+  const canvas = document.createElement("div");
+  canvas.className = "timeline-canvas";
+  let detachRuler: (() => void) | undefined;
+  let clustered = false;
+  let generation = 0;
   let resizeObserver: ResizeObserver | null = null;
   let activeYear: number | null = null;
   let outlineWidth = 300;
@@ -401,13 +413,14 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
   let removeOutlineResize: (() => void) | null = null;
   const style = createTimelineStyles();
   const render = async () => {
+    const request = ++generation;
     try {
       resizeObserver?.disconnect();
       resizeObserver = null;
       removeOutlineResize?.();
       removeOutlineResize = null;
-      chart?.destroy();
-      chart = null;
+      detachRuler?.();
+      detachRuler = undefined;
       let snapshot = sourceSnapshot;
       if (!snapshot) {
         const [entities, enabledManifests] = await Promise.all([source.listEntities(), source.listEnabledManifests()]);
@@ -522,7 +535,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
               eraIds: entry.eraIds,
               start: startAnchor.date,
               end: endAnchor && endAnchor.date.getTime() >= startAnchor.date.getTime() ? endAnchor.date : null,
-              colors: colorsForLayer("timeline", entry.entity.id),
             };
             if (entry.entity.type === "daena.timeline:era") eras.push(item);
             else dated.push(item);
@@ -545,7 +557,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
             eraIds: entry.eraIds,
             start: startAnchor.date,
             end: endAnchor && endAnchor.date.getTime() >= startAnchor.date.getTime() ? endAnchor.date : null,
-            colors: colorsForLayer(contribution.layer, contribution.entity.id),
           });
         }
       }
@@ -629,7 +640,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         !yearFilteredEras.some((era) => era.id === selectedEventId)
       )
         selectedEventId = null;
-      if (cancelled) return;
+      if (cancelled || request !== generation) return;
 
       element.replaceChildren();
       element.className = "timeline-projection";
@@ -708,7 +719,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         }
         scope.onchange = () => {
           activeYear = scope.value ? Number(scope.value) : null;
-          selectedEventId = null;
           void render();
         };
         const calendar = document.createElement("select");
@@ -724,7 +734,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         calendar.onchange = () => {
           selectedCalendarId = calendar.value;
           activeYear = null;
-          selectedEventId = null;
           void render();
         };
         const typeFilter = document.createElement("select");
@@ -743,7 +752,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         typeFilter.onchange = () => {
           selectedEntityType = typeFilter.value;
           activeYear = null;
-          selectedEventId = null;
           void render();
         };
         const eraFilter = document.createElement("select");
@@ -768,7 +776,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
             selectedCalendarId = calendarId;
           }
           activeYear = null;
-          selectedEventId = null;
           void render();
         };
         controls.append(
@@ -799,19 +806,16 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           createLayerChip(t("Events"), layerCounts.events, showTimelineEvents, () => {
             showTimelineEvents = !showTimelineEvents;
             activeYear = null;
-            selectedEventId = null;
             void render();
           }),
           createLayerChip(t("Lifelines"), layerCounts.lifelines, showLifelines, () => {
             showLifelines = !showLifelines;
             activeYear = null;
-            selectedEventId = null;
             void render();
           }),
           createLayerChip(t("Project dates"), layerCounts.dates, showProjectDates, () => {
             showProjectDates = !showProjectDates;
             activeYear = null;
-            selectedEventId = null;
             void render();
           }),
         );
@@ -823,8 +827,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         else workspace.style.setProperty("--timeline-outline-width", `${outlineWidth}px`);
         const outline = document.createElement("aside");
         outline.className = "timeline-outline";
-        const canvas = document.createElement("div");
-        canvas.className = "timeline-canvas";
         const detailPanel = document.createElement("div");
         details = detailPanel;
         detailPanel.className = "timeline-details timeline-inspector";
@@ -847,12 +849,12 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
               return;
             }
             chart?.setSelection([]);
-            chart?.moveTo(event.start, { animation: { duration: 220, easingFunction: "easeInOutQuad" } });
+            chart?.moveTo(event.start, { animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 220, easingFunction: "easeInOutQuad" } });
           } else {
             chart?.setSelection([event.id]);
             chart?.focus(event.id, {
               zoom: false,
-              animation: { duration: 220, easingFunction: "easeInOutQuad" },
+              animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 220, easingFunction: "easeInOutQuad" },
             });
           }
           renderSelection(
@@ -937,11 +939,12 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         shell.append(toolbar, layerbar, workspace);
         element.append(shell);
 
-        const { Timeline: TimelineCtor } = await import("vis-timeline/standalone");
-        if (cancelled) return;
+        const { Timeline: TimelineCtor, moment } = await import("vis-timeline/standalone");
+        if (cancelled || request !== generation) return;
 
         const eventsById = new Map([...visible, ...yearFilteredEras].map((event) => [event.id, event] as const));
         const options: TimelineOptions = {
+          moment: moment.utc,
           stack: true,
           stackSubgroups: true,
           selectable: true,
@@ -961,35 +964,50 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           options.cluster = { titleTemplate: t("{count} events"), showStipes: true, maxItems: 8 };
         }
         const groups = timelineGroups(visible);
-        chart = new TimelineCtor(
-          canvas,
-          [
-            ...yearFilteredEras.map((era) => {
-              const item: DataItem = {
-                id: era.id,
-                content: era.entity.name,
-                start: era.start,
-                end: eraEnd(era),
-                type: "background",
-                title: era.entity.name,
-              };
-              return item;
-            }),
-            ...visible.map((event) => toDataItem(event, selectedCalendar)),
-          ],
-          groups,
-          options,
-        );
+        const items: DataItem[] = [
+          ...yearFilteredEras.map((era) => {
+            const item: DataItem = {
+              id: era.id,
+              content: era.entity.name,
+              start: era.start,
+              end: eraEnd(era),
+              type: "background",
+              title: era.entity.name,
+            };
+            return item;
+          }),
+          ...visible.map((event) => toDataItem(event, selectedCalendar)),
+
+        ];
+        // vis initializes its cluster generator at construction. Crossing
+        // the threshold changes that mode but must not reset the viewport.
+        const previous = chart?.getWindow();
+        if (chart && clustered !== !!options.cluster) {
+          chart.destroy();
+          chart = null;
+        }
+        if (!chart) {
+          chart = new TimelineCtor(canvas, items, groups, options);
+          clustered = !!options.cluster;
+        } else {
+          chart.off("select");
+          chart.off("click");
+          chart.setOptions(options);
+          chart.setGroups(groups);
+          chart.setItems(items);
+        }
+        detachRuler = attachRuler(canvas, chart, selectedCalendar);
         // vis-timeline only pans when fitting a lone point. Reset its
         // range explicitly so Fit also recovers from a manual zoom.
         const pointWindow = yearFilteredEras.length === 0 ? singlePointWindow(visible) : null;
         const fit = (animate: boolean) => {
-          const animation = animate ? { duration: 320, easingFunction: "easeInOutQuad" as const } : false;
+          const animation = animate && !matchMedia("(prefers-reduced-motion: reduce)").matches ? { duration: 320, easingFunction: "easeInOutQuad" as const } : false;
           if (pointWindow) chart?.setWindow(pointWindow.start, pointWindow.end, { animation });
           else chart?.fit({ animation });
         };
-        fit(false);
-        if (selectedEventId) chart.setSelection([selectedEventId]);
+        if (previous) chart.setWindow(previous.start, previous.end, { animation: false });
+        else fit(false);
+        chart.setSelection(selectedEventId ? [selectedEventId] : []);
 
         zoomInButton.onclick = () => chart?.zoomIn(0.4);
         zoomOutButton.onclick = () => chart?.zoomOut(0.4);
@@ -1060,7 +1078,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
       }
       if (!element.contains(shell)) element.append(shell);
     } catch (cause) {
-      if (cancelled) return;
+      if (cancelled || request !== generation) return;
       console.error("timeline projection failed", cause);
       element.replaceChildren();
       element.className = "timeline-projection";
@@ -1080,6 +1098,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
   return () => {
     window.removeEventListener("daena:language", refreshLanguage);
     cancelled = true;
+    detachRuler?.();
     if (searchTimer !== null) window.clearTimeout(searchTimer);
     searchTimer = null;
     resizeObserver?.disconnect();

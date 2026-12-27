@@ -397,6 +397,38 @@ function epochDayNumber(definition: CalendarDefinition): number {
   return utcDayNumber(epoch.year, epoch.month ?? 1, epoch.day ?? 1);
 }
 
+/** Actual month/year boundaries, independent of the host time zone and Gregorian tick spacing. */
+export function calendarDivisions(definition: CalendarDefinition, start: number, end: number, width: number) {
+  const days = computedYearLength(definition);
+  if (!days || days < 1 || width <= 0 || end <= start || definition.months.some((month) => month.days < 1)) return null;
+  const day = 86_400_000;
+  const pixelsPerDay = width * day / (end - start);
+  // At day and clock scales vis can use the same uniform UTC divisions.
+  if (pixelsPerDay >= 14) return null;
+  const epoch = epochDayNumber(definition) * day;
+  const yearMs = days * day;
+  const first = Math.floor((start - epoch) / yearMs);
+  const last = Math.floor((end - epoch) / yearMs);
+  const year = startingYear(definition);
+  const ticks: { time: number; year: number; month?: CalendarMonth }[] = [];
+  const yearWidth = pixelsPerDay * days;
+  if (yearWidth / definition.months.length < 28) {
+    const stride = Math.max(1, Math.ceil(80 / yearWidth));
+    for (let offset = Math.ceil(first / stride) * stride; offset <= last; offset += stride) {
+      ticks.push({ time: epoch + offset * yearMs, year: year + offset });
+    }
+  } else {
+    for (let offset = first; offset <= last; offset++) {
+      let time = epoch + offset * yearMs;
+      for (const month of definition.months) {
+        if (time >= start && time <= end) ticks.push({ time, year: year + offset, month });
+        time += month.days * day;
+      }
+    }
+  }
+  return { firstYear: year + first, ticks };
+}
+
 function dayOfYear(definition: CalendarDefinition, month?: number, day?: number): number {
   if (definition.months.length === 0) return day ?? 1;
   const monthIndex = Math.max(1, Math.min(definition.months.length, month ?? 1)) - 1;

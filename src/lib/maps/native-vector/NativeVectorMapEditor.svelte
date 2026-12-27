@@ -38,7 +38,6 @@ import {
   PanelsTopLeft,
   Scissors,
   Search,
-  Settings2,
   SlidersHorizontal,
   SquarePlus,
   Trash2,
@@ -407,6 +406,24 @@ let snapVertex = $state(true);
 let snapEdge = $state(true);
 let snapIntersection = $state(true);
 let snapConfigOpen = $state(false);
+let panelTrigger: HTMLButtonElement | undefined;
+let snapConfig = $state<HTMLDivElement>();
+
+function closeLayerSettings() {
+  snapConfigOpen = false;
+  openCustomizeLayerId = null;
+}
+
+async function toggleSnapConfig(trigger: HTMLButtonElement) {
+  if (snapConfigOpen) return closeLayerSettings();
+  openCustomizeLayerId = null;
+  if (!panelOpen) showPanel = true;
+  layersCollapsed = false;
+  panelTrigger = trigger;
+  snapConfigOpen = true;
+  await tick();
+  snapConfig?.querySelector("input")?.focus();
+}
 let snapTargetLayerIds = $state(new Set<string>());
 let bufferDistance = $state("10");
 let simplifyTolerance = $state("0.5");
@@ -479,6 +496,7 @@ const baseShapes = $derived(shapesByLayer.get(BASE_LAYER_ID) ?? []);
 const implicitBase = $derived(
   !physicalMap && baseShapes.length > 0 && !layers.some((layer) => layer.id === BASE_LAYER_ID),
 );
+const canAddLayer = $derived(!busy && !sketch && layers.filter(isVectorLayer).length < VECTOR_MAX_LAYERS);
 const layerCount = $derived(listedLayers.length + Number(implicitBase));
 const shapeCount = $derived(uiFeatureCollection().features.length);
 const overlayFeatures = $derived(
@@ -2761,7 +2779,7 @@ function deleteOverlayFeatures(ids: string[]) {
 }
 
 function addLayer() {
-  if (!commandStack || layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS) return;
+  if (!commandStack || !canAddLayer) return;
   const built = buildCreateLayer(commandStack.document, $ui("Layer {0}", layers.filter(isVectorLayer).length + 1));
   dispatchCommand(built.command);
   switchLayer(built.layer.id);
@@ -3150,6 +3168,12 @@ $effect(() => {
 
 function onKey(event: KeyboardEvent) {
   if (!focused || event.defaultPrevented || dialogState.open || atlasOpen || busy) return;
+  if (event.key === "Escape" && !event.isComposing && !sketch && (snapConfigOpen || openCustomizeLayerId)) {
+    event.preventDefault();
+    closeLayerSettings();
+    panelTrigger?.focus();
+    return;
+  }
   const target = event.target instanceof HTMLElement ? event.target : null;
   if (event.isComposing || target?.closest("input, textarea, select, [contenteditable=true]")) return;
   if (sketch) {
@@ -3416,7 +3440,7 @@ onMount(() => {
             aria-label={$ui("Layers and properties")}
             aria-expanded={panelOpen}
             title={$ui("Layers and properties")}
-            onclick={() => (showPanel = !panelOpen)}><Layers {...iconProps} /><span class="tool-label">{$ui("Layers")}</span></button>
+            onclick={() => { closeLayerSettings(); showPanel = !panelOpen; }}><Layers {...iconProps} /><span class="tool-label">{$ui("Layers")}</span></button>
         {/if}
         {#if physicalMap && studioSupported}
           <div class="map-mode-switch" role="group" aria-label={$ui("Map view")}>
@@ -3452,20 +3476,19 @@ onMount(() => {
             onclick={() => requestLinkFromToolbar()}><Link2 {...iconProps} /><span class="link-label">{$ui("Link location")}</span></button>
         {/if}
         {#if !studioOpen}
+          {#if !panelOpen || layersCollapsed}
+            <button type="button" class="icon-button" aria-label={$ui("Add drawing layer")}
+              title={$ui("Add drawing layer")} disabled={!canAddLayer} onclick={addLayer}>
+              <SquarePlus {...iconProps} /><span class="tool-label">{$ui("Add drawing layer")}</span>
+            </button>
+          {/if}
           <button
             type="button"
-            class="icon-button"
-            aria-label={$ui("Add layer")}
-            title={$ui("Add layer")}
-            disabled={busy || !!sketch || layers.length >= VECTOR_MAX_LAYERS}
-            onclick={() => addLayer()}><SquarePlus {...iconProps} /><span class="tool-label">{$ui("Add layer")}</span></button>
-          <button
-            type="button"
-            class="icon-button save"
+            class="icon-button primary-button save"
             aria-label={busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}
             title={busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}
             disabled={busy || !!sketch || (!frame?.draft && !dirty)}
-            onclick={() => void save()}><Save {...iconProps} /><span class="tool-label">{$ui(busy ? "Saving…" : dirty || frame?.draft ? "Save" : "Saved")}</span></button>
+            onclick={() => void save()}><Save {...iconProps} /><span class="tool-label">{busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}</span></button>
         {/if}
         {#if studioOpen}
           <button
@@ -3650,33 +3673,13 @@ onMount(() => {
           editorReady={Boolean(editor)}
           onset={setTool}
           ontogglesnap={toggleSnapEnabled}
-          ontogglesnapconfig={() => (snapConfigOpen = !snapConfigOpen)}
+          ontogglesnapconfig={toggleSnapConfig}
           onundo={undoEdit}
           onredo={redoEdit} />
         <aside class="map-layers-panel" aria-label={$ui("Map layers")} inert={!!sketch}>
           {#if frame && !frame.focusMode && !suspended}
             {@render frame.frameList()}
           {/if}
-          <div class="map-panel-head">
-            <div class="map-panel-head-copy">
-              <span class="panel-kicker">{$ui("Map layers")}</span>
-              <strong>{$ui(layerCount === 1 ? "{0} layer" : "{0} layers", layerCount)} · {$ui(shapeCount === 1 ? "{0} shape" : "{0} shapes", shapeCount)}</strong>
-              <small class="map-panel-subtitle"
-                >{unitsLabel}{listedRasters.length
-                  ? $ui(listedRasters.length === 1 ? " · {0} raster" : " · {0} rasters", listedRasters.length)
-                  : ""}</small>
-            </div>
-            <button
-              type="button"
-              class="panel-icon-btn"
-              aria-label={$ui("Add vector layer")}
-              title={$ui("Add vector layer")}
-              disabled={busy || layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS}
-              onclick={() => addLayer()}>
-              <SquarePlus size={15} strokeWidth={1.8} aria-hidden="true" />
-            </button>
-          </div>
-
           <div class="map-search-wrap">
             <div class="map-search" class:open={searchOpen}>
               <label>
@@ -3729,6 +3732,7 @@ onMount(() => {
               <summary
                 onclick={(event) => {
                   event.preventDefault();
+                  closeLayerSettings();
                   layersCollapsed = !layersCollapsed;
                 }}>
                 <ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
@@ -3740,13 +3744,11 @@ onMount(() => {
                   <p class="section-note"> {$ui("Hazard layers show relative generated rates; they are not real-world predictions.")} </p>
                 {/if}
                 <div class="quick-add-row">
-                  <button
-                    type="button"
-                    class="quiet-button small"
-                    disabled={busy || layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS}
-                    onclick={() => addLayer()}>
-                    {physicalMap ? $ui("Add vector") : $ui("Drawing layer")}
-                  </button>
+                  {#if panelOpen && !layersCollapsed}
+                    <button type="button" class="quiet-button small" disabled={!canAddLayer} onclick={addLayer}>
+                      {$ui("Add drawing layer")}
+                    </button>
+                  {/if}
                   {#if !physicalMap}
                     <button
                       type="button"
@@ -3762,17 +3764,9 @@ onMount(() => {
                       onclick={() => void addRasterLayer()}>
                       {physicalMap ? $ui("Add raster layer") : $ui("PNG layer")}
                     </button>{/if}
-                  <button
-                    type="button"
-                    class="ghost-btn small"
-                    class:active={snapConfigOpen}
-                    aria-pressed={snapConfigOpen}
-                    onclick={() => (snapConfigOpen = !snapConfigOpen)}
-                    title={$ui("Snap settings")}>
-                    <Settings2 size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Snap")} </button>
                 </div>
                 {#if snapConfigOpen}
-                  <div class="snap-config" aria-label={$ui("Snap settings")}>
+                  <div bind:this={snapConfig} class="snap-config" aria-label={$ui("Snap settings")}>
                     <label
                       ><input type="checkbox" bind:checked={snapVertex} onchange={syncSnapToEditor} /> {$ui("Vertex")}</label>
                     <label><input type="checkbox" bind:checked={snapEdge} onchange={syncSnapToEditor} /> {$ui("Edge")}</label>
@@ -3906,6 +3900,8 @@ onMount(() => {
                           title={$ui("Customize")}
                           onclick={(event) => {
                             event.stopPropagation();
+                            snapConfigOpen = false;
+                            panelTrigger = event.currentTarget;
                             openCustomizeLayerId = openCustomizeLayerId === layer.id ? null : layer.id;
                           }}><SlidersHorizontal size={14} strokeWidth={1.8} /></button>
                       </div>
@@ -5050,13 +5046,7 @@ onMount(() => {
                     </select>
                   </label>
                 {/if}
-                {#if !canDraw}
-                  <button
-                    class="primary-button small"
-                    type="button"
-                    disabled={layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS}
-                    onclick={addLayer}>{$ui("New drawing layer")}</button>
-                {:else if tool === "static" || tool === "select"}
+                {#if canDraw && (tool === "static" || tool === "select")}
                   <button class="quiet-button small" type="button" onclick={() => setTool("polygon")}
                     >{$ui("Draw region")}</button>
                 {:else if tool === "polygon" || tool === "linestring"}
@@ -5299,69 +5289,6 @@ onMount(() => {
   font-family: var(--font-body, Inter, ui-sans-serif, system-ui, sans-serif);
 }
 
-/* panel header - like CollectionPane */
-.map-panel-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 14px 12px;
-  border-bottom: 1px solid var(--line, #e4e1d8);
-  background: var(--surface, #fffefa);
-}
-.map-panel-head-copy {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-.map-panel-head-copy .panel-kicker {
-  color: var(--accent, #b4773f);
-  font-weight: 800;
-  font-size: 10px;
-  line-height: 1;
-  font-family: var(--font-body, Inter, ui-sans-serif, system-ui, sans-serif);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-.map-panel-head-copy strong {
-  color: var(--ink);
-  font-weight: 650;
-  font-size: 12px;
-  line-height: 1.2;
-  font-family: var(--font-body, Inter, ui-sans-serif, system-ui, sans-serif);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.map-panel-subtitle {
-  color: var(--ink-faint, #8c897f);
-  font-size: 11px;
-  line-height: 1.3;
-}
-.panel-icon-btn {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  flex: 0 0 32px;
-  padding: 0;
-  border: 1px solid var(--line, #e4e1d8);
-  border-radius: 8px;
-  background: var(--surface, #fffefa);
-  color: var(--ink-soft, #6c6b62);
-  cursor: pointer;
-}
-.panel-icon-btn:hover:not(:disabled) {
-  border-color: var(--line-strong, #d9cdbd);
-  background: var(--surface-muted, #f4f2ec);
-  color: var(--ink);
-}
-.panel-icon-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-/* search */
 .map-search-wrap {
   padding: 10px 12px 8px;
   border-bottom: 1px solid var(--line, #e4e1d8);
@@ -5548,8 +5475,8 @@ onMount(() => {
   text-align: center;
 }
 .map-section-group[open] .section-count {
-  background: var(--accent-dark, #2f4e35);
-  color: var(--on-accent);
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 .section-body {
   padding: 10px 12px 14px;
@@ -5591,8 +5518,7 @@ onMount(() => {
 }
 .quick-add-row .quiet-button.small,
 .drawing-bar button.small,
-.layer-book-create button.small,
-.quick-add-row .ghost-btn.small {
+.layer-book-create button.small {
   padding: 6px 9px;
   border-radius: 7px;
   font-weight: 650;
@@ -5613,24 +5539,6 @@ onMount(() => {
 .quiet-button.small:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-.ghost-btn.small {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ink-soft);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.ghost-btn.small:hover {
-  background: var(--surface-muted);
-  color: var(--ink);
-}
-.ghost-btn.small.active {
-  border-color: var(--line-strong);
-  background: var(--accent-dark);
-  color: var(--on-accent);
 }
 .primary-button.small {
   border: 1px solid var(--accent, #b4773f);
@@ -5734,10 +5642,9 @@ onMount(() => {
   box-shadow: 0 1px 6px rgba(38, 42, 33, 0.06);
 }
 .layer-card.active {
-  border-color: var(--accent-soft, #c99965);
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--accent-soft) 22%, transparent),
-    0 2px 10px rgba(38, 42, 33, 0.07);
+  border-color: var(--accent);
+  background: var(--selection-bg);
+  box-shadow: inset 4px 0 var(--accent);
 }
 .layer-card.locked {
   opacity: 0.92;
@@ -5779,8 +5686,8 @@ onMount(() => {
   color: var(--ink-soft);
 }
 .layer-card.active .layer-kind-icon {
-  background: var(--accent-dark, #2f4e35);
-  color: var(--on-accent);
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 .layer-name {
   display: flex;
@@ -5881,8 +5788,8 @@ onMount(() => {
 }
 .mini-icon.customize-btn.active {
   border-color: var(--accent-soft, #c99965);
-  background: var(--accent-dark, #2f4e35);
-  color: var(--on-accent);
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 .layer-menu {
   display: grid;
@@ -6607,5 +6514,10 @@ button:focus-visible {
     transition: none !important;
     animation: none !important;
   }
+}
+.icon-button.save:enabled {
+  color: var(--action-ink);
+  background: var(--action-bg);
+  border-color: transparent;
 }
 </style>

@@ -431,7 +431,7 @@ header,
 }
 .toolbar {
   padding: 0.5rem 0.65rem;
-  border-bottom: 1px solid #ffffff20;
+  border-bottom: 1px solid var(--line);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 0.5rem;
@@ -458,7 +458,7 @@ select {
   cursor: pointer;
   white-space: nowrap;
   border: 1px solid transparent;
-  color: #ece4d9;
+  color: var(--ink);
   background: transparent;
   border-radius: 0.38rem;
   padding: 0 0.45rem;
@@ -467,35 +467,35 @@ button {
   justify-content: center;
 }
 select {
-  background: #182c40;
-  border-color: #ffffff33;
-  color: #f9f4ec;
+  background: var(--surface-muted);
+  border-color: var(--control-border);
+  color: var(--ink);
   padding-left: 0.55rem;
 }
 button:hover,
 button[aria-expanded="true"] {
-  color: #f4c990;
-  background: #e9b67215;
+  color: var(--link-ink);
+  background: var(--selection-bg);
 }
 button[aria-expanded="true"] {
-  border-color: #e9b67266;
+  border-color: var(--accent);
 }
 button:focus-visible,
 select:focus-visible,
 input:focus-visible,
 .viewport:focus-visible {
-  outline: 2px solid #efbf83;
+  outline: 2px solid var(--focus-ring-strong);
   outline-offset: 1px;
 }
 .viewport:focus-visible {
   outline-offset: -3px;
 }
 .zoom {
-  border-left: 1px solid #ffffff24;
+  border-left: 1px solid var(--line);
   padding-left: 0.35rem;
 }
 .zoom button {
-  background: #ffffff09;
+  background: var(--surface-muted);
 }
 .frame {
   position: relative;
@@ -520,7 +520,8 @@ input:focus-visible,
   display: grid;
   place-items: center;
   text-align: center;
-  color: #b8c4cf;
+  color: var(--secondary-ink);
+  background: var(--surface-muted);
   padding: 1rem;
   pointer-events: none;
 }
@@ -533,8 +534,8 @@ input:focus-visible,
   box-sizing: border-box;
   max-height: calc(100% - 1.3rem);
   overflow: auto;
-  border: 1px solid #ffffff2b;
-  background: #142638f7;
+  border: 1px solid var(--control-border);
+  background: var(--surface);
   box-shadow: 0 8px 22px #050b1477;
   border-radius: 0.6rem;
   padding: 0 0.9rem 0.85rem;
@@ -546,9 +547,9 @@ header,
 header {
   position: sticky;
   top: 0;
-  background: #142638;
+  background: var(--surface);
   padding: 0.4rem 0;
-  border-bottom: 1px solid #ffffff1a;
+  border-bottom: 1px solid var(--line);
   margin-bottom: 0.4rem;
 }
 h3 {
@@ -561,14 +562,14 @@ h3 {
   gap: 0.5rem;
 }
 .drawer input {
-  accent-color: #efbd7f;
+  accent-color: var(--accent);
   width: 1rem;
   height: 1rem;
 }
 .measurement {
-  border-top: 1px solid #ffffff1a;
+  border-top: 1px solid var(--line);
   padding-top: 0.35rem;
-  color: #d4dce4;
+  color: var(--ink);
 }
 .drawer p {
   margin: 0.55rem 0 0;
@@ -583,7 +584,7 @@ h3 {
 }
 .ends {
   font-size: 0.74rem;
-  color: #d4dce4;
+  color: var(--ink);
 }
 i {
   display: inline-block;
@@ -592,16 +593,16 @@ i {
   vertical-align: middle;
   border-radius: 2px;
   margin-right: 0.45rem;
-  border: 1px solid #ffffff33;
+  border: 1px solid var(--control-border);
 }
 .inspector {
   height: 4.5rem;
   box-sizing: border-box;
   flex: none;
   padding: 0.4rem 0.8rem;
-  border-top: 1px solid #ffffff20;
+  border-top: 1px solid var(--line);
   gap: 0.65rem;
-  color: #c6d0da;
+  color: var(--secondary-ink);
 }
 .inspector div[role="status"] {
   min-width: 0;
@@ -614,7 +615,7 @@ i {
 }
 .inspector strong,
 .inspector :global(svg) {
-  color: #edc58d;
+  color: var(--link-ink);
 }
 @container (min-width: 43rem) and (max-width: 54rem) {
   .tools button :global(svg) {

@@ -64,7 +64,12 @@ place existing maps. **Draw a map** opens a 640 × 420 map ready to draw a
 polygon on its first unlocked layer. **Draw frame** lets you drag a custom
 rectangle, name the new map on the board and choose **Edit map**.
 
-**Add existing map** searches saved authored maps by name. Each linked
+**Add existing map** searches saved authored maps by name. Clear a failed
+search to see the list again. If no more maps can be placed, draw or import
+directly from the picker. **Add drawing layer** appears beside the layers,
+or in the toolbar when the list is hidden. **Snap** switches snapping on or
+off. **Snap settings** opens options without changing that choice. Escape
+closes settings or layer customization and returns focus to its button. Each linked
 frame opens the original map. Saving edits updates that map wherever it
 appears. A map can appear once on each canvas and on several canvases.
 Opening the map directly in Maps still works. Its feature IDs, links,

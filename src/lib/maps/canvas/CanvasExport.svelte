@@ -221,7 +221,7 @@ async function save() {
   <footer>
     {#if error}<span role="alert">{$nativeErrorText(error)}</span>{:else}<span role="status">{status}</span>{/if}
     <button disabled={saving} onclick={close}>{$ui("Close")}</button>
-    <button class="primary" disabled={!ready || invalid || saving} onclick={save}
+    <button class="primary-button" disabled={!ready || invalid || saving} onclick={save}
       ><Download size={15} />{saving ? $ui("Saving…") : $ui("Export {0}", format.toUpperCase())}</button>
   </footer>
 </dialog>
@@ -337,7 +337,7 @@ input:not([type="checkbox"]) {
   min-width: 0;
 }
 input[type="checkbox"] {
-  accent-color: #265f54;
+  accent-color: var(--action-bg);
   margin: 0;
   flex-shrink: 0;
 }
@@ -394,11 +394,6 @@ footer span {
 [role="alert"] {
   color: var(--danger, #b64336);
 }
-.primary {
-  background: #24584e;
-  color: white;
-  border-color: #24584e;
-}
 @media (max-width: 760px) {
   .body {
     grid-template-columns: 1fr;
@@ -410,5 +405,11 @@ footer span {
   fieldset {
     padding: 12px;
   }
+}
+button.primary-button {
+  max-width: none;
+  border-color: transparent;
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 </style>

@@ -206,8 +206,8 @@ select,
   padding: 0.48rem 0.55rem;
   font: inherit;
   color: inherit;
-  background: #ffffff0d;
-  border: 1px solid #ffffff36;
+  background: var(--surface);
+  border: 1px solid var(--control-border);
   border-radius: 0.4rem;
 }
 input {
@@ -218,13 +218,13 @@ input:focus-visible,
 select:focus-visible,
 summary:focus-visible,
 button:focus-visible {
-  outline: 2px solid #e2c187;
+  outline: 2px solid var(--focus-ring-strong);
   outline-offset: 2px;
 }
 .confirm {
-  background: #c9a96e14;
+  background: var(--selection-bg);
   padding: 0.7rem;
-  border: 1px solid #c9a96e70;
+  border: 1px solid var(--control-border);
   border-radius: 0.45rem;
   font-size: 0.8rem;
   line-height: 1.45;
@@ -241,7 +241,7 @@ button:focus-visible {
   grid-template-columns: 1fr 1fr 1.25fr;
   padding: 0.65rem 0;
   margin: 0.15rem 0 0;
-  background: #081522;
+  background: var(--surface-muted);
   border-radius: 0.45rem;
   font-variant-numeric: tabular-nums;
 }
@@ -250,13 +250,13 @@ button:focus-visible {
   min-width: 0;
 }
 .readouts div + div {
-  border-left: 1px solid #ffffff25;
+  border-left: 1px solid var(--line);
 }
 dt,
 .hint,
 small {
   font-size: 0.72rem;
-  color: #c3cdd6;
+  color: var(--secondary-ink);
   font-weight: 400;
 }
 dd {
@@ -273,10 +273,10 @@ dd {
   margin-top: 0.2rem;
 }
 details {
-  border-top: 1px solid #ffffff24;
+  border-top: 1px solid var(--line);
 }
 details:last-child {
-  border-bottom: 1px solid #ffffff24;
+  border-bottom: 1px solid var(--line);
 }
 summary {
   display: flex;
@@ -297,17 +297,17 @@ summary small {
 }
 summary :global(svg) {
   flex: none;
-  color: #dbc08d;
+  color: var(--link-ink);
 }
 summary :global(svg:last-child) {
   margin-left: auto;
-  color: #c3cdd6;
+  color: var(--secondary-ink);
 }
 details[open] summary :global(svg:last-child) {
   transform: rotate(180deg);
 }
 summary:hover {
-  color: #edcf98;
+  color: var(--link-ink);
 }
 fieldset {
   border: 0;
@@ -325,13 +325,13 @@ fieldset label {
 }
 .error,
 summary.invalid small {
-  color: #ffb4a5;
+  color: var(--danger);
 }
 .error {
   font-size: 0.76rem;
   grid-column: 1/-1;
 }
 input[aria-invalid="true"] {
-  border-color: #ffad98;
+  border-color: var(--danger);
 }
 </style>

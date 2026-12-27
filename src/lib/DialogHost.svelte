@@ -228,6 +228,8 @@ function submitPrompt() {
 }
 .dialog-message {
   margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
   color: var(--ink-soft);
   font-size: 13px;
   line-height: 1.55;

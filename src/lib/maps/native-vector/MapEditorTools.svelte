@@ -2,7 +2,7 @@
 import { ui } from "$lib/i18n/ui";
 import {
   Circle,
-  CircleHelp,
+  Settings2,
   Hand,
   Hexagon,
   Magnet,
@@ -48,7 +48,7 @@ let {
   sketching?: boolean;
   onset: (tool: VectorDrawMode) => void;
   ontogglesnap: () => void;
-  ontogglesnapconfig: () => void;
+  ontogglesnapconfig: (trigger: HTMLButtonElement) => void;
   onundo: () => void;
   onredo: () => void;
 } = $props();
@@ -156,11 +156,11 @@ const iconProps = { size: 16, strokeWidth: 1.8, "aria-hidden": true } as const;
       type="button"
       class="icon-button"
       class:active={snapConfigOpen}
-      aria-pressed={snapConfigOpen}
+      aria-expanded={snapConfigOpen}
       aria-label={$ui("Snap settings")}
       title={$ui("Snap settings")}
       disabled={!editorReady}
-      onclick={() => ontogglesnapconfig()}><CircleHelp {...iconProps} /></button>
+      onclick={(event) => ontogglesnapconfig(event.currentTarget)}><Settings2 {...iconProps} /></button>
   </div>
   <div class="tool-group" role="group" aria-label={$ui("Measure")}>
     <button

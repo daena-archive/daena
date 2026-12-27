@@ -6,16 +6,23 @@ import { Link2, Plus } from "@lucide/svelte";
 import { project } from "$lib/project/client";
 import type { CanvasMap, Frame } from "./model";
 
-let { frames, place, cancel }: { frames: Frame[]; place: (map: CanvasMap) => void; cancel: () => void } = $props();
+let { frames, place, cancel, draw, importFile }: {
+  frames: Frame[];
+  place: (map: CanvasMap) => void;
+  cancel: () => void;
+  draw: () => void;
+  importFile: () => void;
+} = $props();
 let dialog: HTMLDialogElement;
-let search: HTMLInputElement;
+let search = $state<HTMLInputElement>();
 let query = $state("");
 let maps = $state.raw<CanvasMap[]>();
 let failure = $state("");
+const available = $derived(maps?.some((map) => !frames.some((frame) => frame.mapId === map.id)));
 const matches = $derived(maps?.filter((m) => m.name.toLowerCase().includes(query.trim().toLowerCase())));
 onMount(() => {
   dialog.showModal();
-  search.focus();
+  search?.focus();
   void project
     .canvasMaps()
     .then((rows) => (maps = rows.filter((m) => !m.archiveRevision)))
@@ -29,12 +36,21 @@ onMount(() => {
   <p>
     {$ui("Each frame links to the original map. Saving edits updates that map everywhere. Removing the frame keeps the map.")}
   </p>
+  {#if !maps || available}
   <input
     type="search"
     bind:this={search}
     aria-label={$ui("Search saved maps")}
     placeholder={$ui("Search saved maps")}
     bind:value={query} />
+  {/if}
+  {#if maps && !available}
+    <p role="status">{maps.length ? $ui("All saved maps are already on this canvas.") : $ui("No saved authored maps yet.")}</p>
+    <div class="alternatives">
+      <button class="primary-button" onclick={draw}>{$ui("Draw a map")}</button>
+      <button class="quiet-button" onclick={importFile}>{$ui("Import file")}</button>
+    </div>
+  {:else}
   <div class="results">
     {#if failure}<p role="alert">{$nativeErrorText(failure)}</p>
     {:else if !matches}<p role="status">{$ui("Loading maps…")}</p>
@@ -53,14 +69,12 @@ onMount(() => {
           {#if placed}<small>{$ui("On canvas")}</small>{:else}<Plus size={16} />{/if}
         </button>
       {:else}
-        <p role="status">
-          {maps?.length
-            ? $ui("No maps match your search.")
-            : $ui("No saved authored maps yet. Draw a map or import a file to get started.")}
-        </p>
+        <p role="status">{$ui("No maps match your search.")}</p>
+        <button onclick={() => { query = ""; search?.focus(); }}>{$ui("Clear search")}</button>
       {/each}
     {/if}
   </div>
+  {/if}
   <button class="cancel" onclick={cancel}>{$ui("Cancel")}</button>
 </dialog>
 
@@ -93,7 +107,7 @@ p {
   line-height: 1.5;
 }
 input,
-button {
+button:not(.primary-button, .quiet-button) {
   border: 1px solid var(--theme-neutral-border, #ccd4d0);
   border-radius: 8px;
   color: inherit;
@@ -133,10 +147,11 @@ button:enabled {
 button:disabled {
   opacity: 0.6;
 }
-button:hover:enabled,
-button:focus-visible {
+button:not(.primary-button):hover:enabled,
+button:not(.primary-button):focus-visible {
   background: color-mix(in srgb, currentColor 8%, transparent);
 }
+.alternatives { display: flex; flex-wrap: wrap; gap: 8px; }
 .cancel {
   margin-left: auto;
 }

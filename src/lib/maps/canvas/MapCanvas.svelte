@@ -617,7 +617,7 @@ async function saveLayout(review = false) {
     !(await confirmDialog({
       title: $ui("Save canvas and new maps?"),
       message: newMaps.map((m) => m.name).join("\n"),
-      confirmLabel: $ui("Save"),
+      confirmLabel: saveLabel,
     }))
   )
     return false;
@@ -892,7 +892,9 @@ function onKey(event: KeyboardEvent) {
       close={() => (presenting = false)} />
   {/if}
   {#if choosing}
-    <ExistingMapPicker {frames} {place} cancel={() => (choosing = false)} />
+    <ExistingMapPicker {frames} {place} cancel={() => (choosing = false)}
+    draw={() => { choosing = false; add(); }}
+    importFile={async () => { choosing = false; await tick(); await beginImport(); }} />
   {/if}
   {#if hover}<div class="drop-hint">{hover}</div>{/if}
   {#if opening}<div role="status">{$ui("Reading map file…")}</div>{/if}
@@ -945,7 +947,7 @@ function onKey(event: KeyboardEvent) {
         ><Link2 size={15} />{$ui("Add existing map")}</button>
       <button disabled={loading || !items.some((item) => !item.map.unavailable)} onclick={() => (presenting = true)}
         ><Download size={15} />{$ui("Export")}</button>
-      <button class="primary" disabled={loading || (!!revision && !dirty)} onclick={() => void saveLayout()}
+      <button class="primary-button" disabled={loading || (!!revision && !dirty)} onclick={() => void saveLayout()}
         >{saving ? $ui("Saving…") : saveLabel}</button>
     </WorkspaceTopbar>
     {#if !loading}
@@ -1232,10 +1234,6 @@ button:hover,
 button[aria-pressed="true"] {
   background: color-mix(in srgb, var(--theme-neutral-text) 10%, var(--surface));
 }
-button.primary {
-  background: var(--theme-neutral-text, #273a37);
-  color: var(--surface);
-}
 button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -1255,9 +1253,6 @@ button:disabled {
 }
 .navigator button {
   padding: 6px;
-}
-button.primary {
-  max-width: none;
 }
 @container (max-width: 895px) {
   .focused-frame :global(.workspace-topbar) {
@@ -1279,5 +1274,11 @@ button.primary {
     flex-wrap: wrap;
     gap: 6px;
   }
+}
+button.primary-button {
+  max-width: none;
+  border-color: transparent;
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 </style>

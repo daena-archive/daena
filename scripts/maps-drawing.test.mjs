@@ -176,7 +176,7 @@ try {
     /overlap/,
   );
   await update();
-  await click("New drawing layer");
+  await click("Add drawing layer");
   // The DOM fixture has no layout. Use pixel coordinates for sketch hit testing.
   map.getPixelFromCoordinate = ([x, y]) => [x, -y];
   const draw = interaction(Draw);
@@ -313,8 +313,8 @@ try {
   await click("Lock Layer 1");
   assert(!button("Rename North Island"));
   assert(button("Region").disabled);
-  assert(button("New drawing layer"));
-  await click("Snap");
+  assert(button("Add drawing layer"));
+  await click("Snap settings");
   const snapReference = document.querySelector('input[aria-label="Snap to Layer 1"]');
   assert(snapReference && !snapReference.checked);
   snapReference.click();
@@ -322,7 +322,7 @@ try {
   assert(snapReference.checked);
   await click("Unlock Layer 1");
   assert(!document.querySelector('input[aria-label="Snap to Layer 1"]'));
-  await click("Snap");
+  await click("Snap settings");
   await click("Hide Layer 1");
   assert(button("Region").disabled);
   assert(button("North Island").disabled);
@@ -334,7 +334,15 @@ try {
   assert(document.querySelector(".map-search-results button").disabled);
   shapeSearch.blur();
   await click("Show Layer 1");
-  await click("Drawing layer");
+  const count = document.querySelectorAll(".layer-card").length;
+  await click("Add drawing layer");
+  assert.equal(document.querySelectorAll(".layer-card").length, count + 1);
+  assert.match(document.querySelector('.layer-card.active .layer-name[aria-pressed="true"]').textContent, /Layer 2/);
+  await click("Customize Layer 2");
+  await click("Snap settings");
+  assert.equal(button("Customize Layer 2").getAttribute("aria-expanded"), "false");
+  await key("Escape");
+  assert.equal(document.activeElement, button("Snap settings"));
   await click("Line");
   await click("Snap on");
   assert(!interaction(Snap));
@@ -821,7 +829,7 @@ try {
   assert.equal(session.current.isDirty(), false);
   await click("Select Map 2");
   await click("Edit map");
-  await click("Add layer");
+  await click("Add drawing layer");
   await click("Back to canvas");
   assert.equal(session.current.isDirty(), true);
   await drag(button("Select Map 2"), 20, 40, 120, 90);
@@ -1111,6 +1119,12 @@ try {
   assert.equal(session.current.isDirty(), false);
   await click("Add existing map");
   const search = document.querySelector('[aria-label="Search saved maps"]');
+  search.value = "missing";
+  search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await update();
+  await modalClick("Clear search");
+  assert.equal(search.value, "");
+  assert(button("Place Map 2"));
   search.value = "map 1";
   search.dispatchEvent(new window.Event("input", { bubbles: true }));
   await update();
@@ -1122,7 +1136,7 @@ try {
   assert(button("Place Map 1").disabled);
   await modalClick("Cancel");
   await click("Edit map");
-  await click("Add layer");
+  await click("Add drawing layer");
   await click("Back to canvas");
   await click("Undo layout");
   assert(session.current.hasFrame(first.id), "undo cannot hide a dirty original");

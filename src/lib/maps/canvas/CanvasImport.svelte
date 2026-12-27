@@ -317,7 +317,7 @@ onMount(() => {
   {#if error}<p role="alert">{$nativeErrorText(error)}</p>{/if}
   <footer>
     <button disabled={busy} onclick={cancel}>{$ui("Cancel")}</button>
-    <button class="primary" disabled={busy || !valid || !!placementError || outside} onclick={() => void submit()}
+    <button class="primary-button" disabled={busy || !valid || !!placementError || outside} onclick={() => void submit()}
       >{busy
         ? $ui("Checking…")
         : copy
@@ -477,12 +477,14 @@ footer {
 .copying .row label {
   margin: 0;
 }
-.primary {
-  color: var(--surface);
-  background: var(--theme-neutral-text, #263932);
-}
 [role="alert"] {
   color: var(--danger, #b64336);
   overflow-wrap: anywhere;
+}
+button.primary-button {
+  max-width: none;
+  border-color: transparent;
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 </style>

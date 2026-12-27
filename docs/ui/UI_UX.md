@@ -640,6 +640,11 @@ precision. Search and layer changes keep the visible interval and any
 eligible selection. Use **Fit** to frame the filtered items. Clustering
 is available from 40 visible events. The chronological outline still
 lists individual events and unplaced items stay available separately.
+Short spans keep their actual dates. Their clickable names extend into
+separate rows when space is tight. **Filters** shows the number of changes
+from the default filters and layers. A narrow group starts on the chart.
+**Show outline** and **Show chart** alternate views without changing the
+selection or the wide layout’s outline preference.
 Choosing an unplaced or relative item clears the plot highlight. Its details
 stay selected through resizing and outline changes. Searching or filtering
 by type also narrows these items and clears a selection that no longer matches.

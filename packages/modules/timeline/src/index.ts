@@ -38,16 +38,21 @@ function createTimelineStyles(): HTMLStyleElement {
   const style = document.createElement("style");
   style.textContent = `
     .timeline-shell button:focus-visible { outline: 2px solid var(--link-ink); outline-offset: 1px; }
-    .timeline-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; background: var(--surface); }
+    .timeline-shell { container: chronology / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; background: var(--surface); }
     .timeline-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
     .timeline-toolbar-controls { display: flex; align-items: flex-end; flex: 1; flex-wrap: wrap; gap: 8px; }
     .timeline-toolbar-actions { display: flex; align-items: center; gap: 5px; }
-    .timeline-toolbar button { border: 1px solid var(--control-border); border-radius: 6px; padding: 7px 9px; background: var(--surface); color: var(--secondary-ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+    .timeline-toolbar button { min-height: var(--control-min-height, 36px); border: 1px solid var(--control-border); border-radius: 6px; padding: 7px 9px; background: var(--surface); color: var(--secondary-ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
     .timeline-toolbar button:hover, .timeline-toolbar button:focus-visible { border-color: var(--accent); color: var(--link-ink); }
     .timeline-filter-field { display: grid; min-width: 0; max-width: 100%; gap: 3px; color: var(--secondary-ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: .045em; }
-    .timeline-filter-field input, .timeline-filter-field select { height: var(--control-min-height); max-width: 100%; border: 1px solid var(--control-border); border-radius: 6px; padding: 0 9px; background: var(--surface); color: var(--ink); font: 500 12px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
+    .timeline-filter-field input, .timeline-filter-field select { height: var(--control-min-height, 36px); max-width: 100%; border: 1px solid var(--control-border); border-radius: 6px; padding: 0 9px; background: var(--surface); color: var(--ink); font: 500 12px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
     .timeline-filter-field input:focus-visible, .timeline-filter-field select:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(180, 119, 63, .12); }
-    .timeline-search { width: min(230px, 28vw); }
+    .timeline-toolbar > label { flex: 1 1 130px; max-width: 300px; }
+    .timeline-search { width: 100%; min-width: 0; }
+    .timeline-toolbar-controls { padding: 8px 14px; }
+    .timeline-toolbar-actions { flex-wrap: wrap; }
+    .timeline-toolbar [aria-expanded=true] { background: var(--selection-bg); color: var(--ink); }
+    .timeline-toolbar [hidden], .timeline-shell [hidden] { display: none; }
     .timeline-scope, .timeline-calendar, .timeline-type-filter { min-width: 120px; }
     .timeline-layerbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--canvas); }
     .timeline-layer-chips, .timeline-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -92,7 +97,15 @@ function createTimelineStyles(): HTMLStyleElement {
     .timeline-canvas .vis-item.timeline-imprecise { border: 1px dashed currentColor; }
     .timeline-canvas .vis-item.timeline-imprecise .vis-dot { border-width: 1px; width: 6px; height: 6px; background: var(--surface); }
     .timeline-canvas .vis-item.vis-selected { outline: 2px solid var(--link-ink); outline-offset: 1px; }
-    .timeline-canvas .vis-item .vis-item-content { padding: 5px 9px; }
+    /* vis measures overflowing captions for stacking independently of the date span. */
+    .timeline-canvas .vis-range .vis-item-overflow { overflow: visible; }
+    .timeline-canvas .vis-item:is(.vis-range,.vis-point) .vis-item-content {
+      box-sizing: border-box; width: max-content; max-width: 180px !important; min-width: 36px;
+      padding: 9px; white-space: normal; overflow-wrap: anywhere; cursor: pointer;
+    }
+    .timeline-canvas .vis-selected .vis-item-content {
+      color: var(--link-ink); text-decoration: underline; text-underline-offset: 3px;
+    }
     .timeline-canvas .vis-labelset .vis-label, .timeline-canvas .vis-foreground .vis-group { border-color: var(--line); }
     .timeline-canvas .vis-labelset .vis-label { background: var(--canvas); color: var(--secondary-ink); font: 600 12px/1.4 system-ui, sans-serif; }
     .timeline-canvas .vis-labelset .vis-label .vis-inner { padding: 8px 10px; }
@@ -116,19 +129,23 @@ function createTimelineStyles(): HTMLStyleElement {
       background: var(--selection-bg); color: var(--ink); box-shadow: inset 3px 0 var(--link-ink);
     }
     .timeline-error { color: var(--theme-danger-text, #9a4d3f); }
-    @media (max-width: 1100px) {
-      .timeline-workspace { grid-template-columns: var(--timeline-outline-width, 270px) 8px minmax(340px, 1fr); }
+    .timeline-workspace.no-outline { grid-template-columns: minmax(0, 1fr) 270px; }
+    .timeline-workspace.no-outline :is(.timeline-outline,.timeline-outline-resize) { display: none; }
+    @container chronology (max-width: 1100px) {
+      .timeline-workspace { grid-template-columns: min(44%, var(--timeline-outline-width, 270px)) 8px minmax(340px, 1fr); }
+      .timeline-workspace.no-outline { grid-template-columns: minmax(0,1fr); }
       .timeline-inspector { grid-column: 1 / -1; max-height: none; border-top: 1px solid var(--line); border-left: 0; }
       .timeline-details { grid-template-columns: minmax(160px, .7fr) minmax(220px, 1.3fr); }
    }
-    @media (max-width: 760px) {
-      .timeline-toolbar { align-items: stretch; flex-direction: column; }
-      .timeline-search { width: min(100%, 320px); }
+    @container chronology (max-width: 760px) {
+      .timeline-toolbar { gap: 6px; padding: 8px 10px; }
+      .timeline-toolbar-actions { gap: 4px; }
       .timeline-layerbar { align-items: flex-start; flex-direction: column; }
-      .timeline-workspace { grid-template-columns: 1fr !important; }
-      .timeline-outline { max-height: 260px; border-right: 0; border-bottom: 1px solid var(--line); }
+      .timeline-workspace { grid-template-columns: minmax(0,1fr); min-height: 0; }
+      .timeline-outline, .timeline-canvas { grid-area: 1 / 1; height: clamp(280px, 43vh, 420px); min-height: 0; box-sizing: border-box; }
+      .timeline-outline { border-right: 0; border-bottom: 1px solid var(--line); }
       .timeline-outline-resize { display: none; }
-      .timeline-canvas { height: 420px; min-height: 320px; }
+      .timeline-workspace:not(.no-outline) .timeline-canvas { visibility: hidden; }
       .timeline-inspector { grid-column: auto; }
       .timeline-details { grid-template-columns: 1fr; }
    }
@@ -211,7 +228,9 @@ function renderSelection(
   range.textContent = rangeLabel(event, definition);
   const calendar = document.createElement("small");
   calendar.textContent = t("Displayed on the {calendar} calendar", { calendar: displayCalendarName });
-  details.append(kicker, name, type, divider, range, calendar);
+  details.append(kicker, name);
+  if (type.textContent !== kicker.textContent) details.append(type);
+  details.append(divider, range, calendar);
   const contextText = contextLabel(event);
   if (contextText) {
     const contextLine = document.createElement("small");
@@ -359,6 +378,8 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
   let activeYear: number | null = null;
   let outlineWidth = 300;
   let outlineCollapsed = false;
+  let compactOutline = false;
+  let filtersOpen = false;
   let showTimelineEvents = true;
   let showProjectDates = false;
   let showLifelines = true;
@@ -752,7 +773,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           void render();
         };
         controls.append(
-          createFilterField(t("Search"), search),
           createFilterField(t("Era"), eraFilter),
           createFilterField(t("Calendar"), calendar),
           createFilterField(t("Entity type"), typeFilter),
@@ -763,13 +783,15 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         const zoomInButton = createToolbarButton("+", t("Zoom in"));
         const zoomOutButton = createToolbarButton("−", t("Zoom out"));
         const fitButton = createToolbarButton(t("Fit"), t("Fit timeline to visible items"));
-        const outlineButton = createToolbarButton(outlineCollapsed ? t("Show outline") : t("Hide outline"));
-        outlineButton.onclick = () => {
-          outlineCollapsed = !outlineCollapsed;
-          void render();
-        };
-        actions.append(zoomOutButton, zoomInButton, fitButton, outlineButton);
-        toolbar.append(controls, actions);
+        const outlineButton = createToolbarButton("");
+        const filterCount = [
+          !!selectedEraId, selectedCalendarId !== "gregorian", !!selectedEntityType, activeYear !== null,
+          !showTimelineEvents, !showLifelines, showProjectDates,
+        ].filter(Boolean).length;
+        const filtersButton = createToolbarButton(t("Filters") + (filterCount ? ` (${filterCount})` : ""));
+        filtersButton.className = "timeline-filters-button";
+        actions.append(filtersButton, zoomOutButton, zoomInButton, fitButton, outlineButton);
+        toolbar.append(createFilterField(t("Search"), search), actions);
 
         const layerbar = document.createElement("div");
         layerbar.className = "timeline-layerbar";
@@ -796,8 +818,33 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
 
         const workspace = document.createElement("div");
         workspace.className = "timeline-workspace";
-        if (outlineCollapsed) workspace.style.gridTemplateColumns = "minmax(360px, 1fr) minmax(220px, 270px)";
-        else workspace.style.setProperty("--timeline-outline-width", `${outlineWidth}px`);
+        workspace.style.setProperty("--timeline-outline-width", `${outlineWidth}px`);
+        const showFilters = () => {
+          controls.hidden = layerbar.hidden = !filtersOpen;
+          filtersButton.setAttribute("aria-expanded", String(filtersOpen));
+        };
+        filtersButton.onclick = () => {
+          filtersOpen = !filtersOpen;
+          showFilters();
+        };
+        showFilters();
+        const compact = () => shell.clientWidth <= 760;
+        const layout = () => {
+          const narrow = compact();
+          const shown = narrow ? compactOutline : !outlineCollapsed;
+          workspace.classList.toggle("no-outline", !shown);
+          const label = shown ? (narrow ? t("Show chart") : t("Hide outline")) : t("Show outline");
+          if (outlineButton.title !== label) outlineButton.textContent = outlineButton.title = label;
+          outlineButton.setAttribute("aria-label", label);
+          zoomInButton.hidden = zoomOutButton.hidden = narrow && shown;
+        };
+        outlineButton.onclick = () => {
+          if (compact()) compactOutline = !compactOutline;
+          else outlineCollapsed = !outlineCollapsed;
+          layout();
+          chart?.redraw();
+          outline.querySelector(".is-selected")?.scrollIntoView({ block: "nearest" });
+        };
         const outline = document.createElement("aside");
         outline.className = "timeline-outline";
         const detailPanel = document.createElement("div");
@@ -823,7 +870,10 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
             chart?.moveTo(event.start, { animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 220, easingFunction: "easeInOutQuad" } });
           } else {
             chart?.setSelection([event.id]);
-            chart?.focus(event.id, {
+            // Selecting a visible caption should not pan its neighbours out of view.
+            const caption = canvas.querySelector(".vis-selected .vis-item-content")?.getBoundingClientRect();
+            const plot = canvas.querySelector(".vis-panel.vis-center")?.getBoundingClientRect();
+            if (!caption || !plot || caption.left < plot.left || caption.right > plot.right) chart?.focus(event.id, {
               zoom: false,
               animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 220, easingFunction: "easeInOutQuad" },
             });
@@ -864,7 +914,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           empty.textContent = t("No items match the current filters.");
           outline.append(empty);
         }
-        if (!outlineCollapsed) {
+        {
           const resizeHandle = document.createElement("div");
           resizeHandle.className = "timeline-outline-resize";
           resizeHandle.setAttribute("role", "separator");
@@ -889,8 +939,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
             window.addEventListener("pointerup", onUp, { once: true });
           };
           workspace.append(outline, resizeHandle, canvas, detailPanel);
-        } else {
-          workspace.append(canvas, detailPanel);
         }
         const selectedEvent = selectedEventId
           ? (visible.find((event) => event.id === selectedEventId) ??
@@ -907,8 +955,9 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
               : selectedCalendarOption.name,
             typeLabels,
           );
-        shell.append(toolbar, layerbar, workspace);
+        shell.append(toolbar, controls, layerbar, workspace);
         element.append(shell);
+        layout();
 
         const { Timeline: TimelineCtor, moment } = await import("vis-timeline/standalone");
         if (cancelled || request !== generation) return;
@@ -968,8 +1017,9 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
             max = Math.max(max, +(item.end ?? item.start));
           }
           if (!(max > min)) return null;
-          // A point's caption is drawn to the right of its date.
-          const margin = Math.min(0.45, 152 / Math.max(1, canvas.clientWidth));
+          // Leave a caption lane after the last date, excluding the group gutter.
+          const width = canvas.clientWidth - (canvas.querySelector(".vis-panel.vis-left")?.clientWidth || 100);
+          const margin = Math.min(1.25, 192 / Math.max(1, width - 188));
           return { start: new Date(min - (max - min) * .04), end: new Date(max + (max - min) * margin) };
         };
         if (!chart) {
@@ -1036,7 +1086,11 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           detailPanel.replaceChildren(hint);
         });
 
-        resizeObserver = new ResizeObserver(() => chart?.redraw());
+        resizeObserver = new ResizeObserver(() => {
+          layout();
+          chart?.redraw();
+        });
+        resizeObserver.observe(shell);
         resizeObserver.observe(canvas);
       }
 

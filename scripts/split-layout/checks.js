@@ -620,6 +620,45 @@ async function crowdedTimeline() {
   }
 }
 
+async function shortSpans() {
+  const target = document.createElement("div");
+  pane.append(target);
+  const dates = [["0001-01-01"], ["0021-11-19"], ["0038-09-04", "0042-03-14"], ["0042-03-15", "0042-06-02"],
+    ["0067-07-22", "0068-02-11"], ["0071-04-08", "0071-04-10"]];
+  const type = "daena.timeline:event";
+  const destroy = mountTimeline(target, {
+    module: { id: "daena.timeline", schemas: [{ entityTypes: [{ id: type, name: "Event" }], fields: [] }] },
+    listEntities: async () => dates.map((_, i) => ({ id: String(i), type, name: i === 5 ? "Opening of the Sunken Archive" : "Event " + i })),
+    listOwnFields: async (id) => ({ startsAt: dates[id][0], endsAt: dates[id][1] }),
+    listEnabledManifests: async () => [],
+    listSharedFields: async () => [],
+    listRelationships: async () => [],
+    mapsNavigationEnabled: async () => false,
+  });
+  try {
+    await wait(500);
+    for (let n = 0; n < 40 && target.querySelector(".vis-loading-screen")?.clientWidth; n++) await wait(50);
+    const captions = [...target.querySelectorAll(".vis-item .vis-item-content")];
+    check(captions.length === 6, "missing fitted captions");
+    const bounds = box(".timeline-canvas");
+    for (const caption of captions) {
+      const rect = caption.getBoundingClientRect();
+      check(rect.right <= bounds.right && rect.height >= 35, "clipped or small date caption");
+      const hit = document.elementFromPoint(rect.right - 6, rect.top + 12);
+      check(caption.contains(hit), "clipped date label " + JSON.stringify([rect, hit?.className]));
+    }
+    get('[aria-label="Show outline"]').click();
+    get('[data-event-id="3"]').click();
+    get('[aria-label="Show chart"]').click();
+    await wait(300);
+    check(get(".vis-selected").textContent.includes("Event 3"), "outline switch lost selection");
+    check(get(".timeline-filters-button").getAttribute("aria-expanded") === "false", "filters opened on resize");
+  } finally {
+    destroy();
+    target.remove();
+  }
+}
+
 async function calendarRuler() {
   const target = document.createElement("div");
   pane.append(target);
@@ -919,6 +958,7 @@ async function run() {
   check(innerWidth === 480, "Timeline viewport did not resize");
   await profileSetup();
   await profileOverview();
+  await shortSpans();
   await calendarRuler();
   await crowdedTimeline();
   for (const startsAt of ["1850-12-31", "1850-12-31T12:30:00"]) {

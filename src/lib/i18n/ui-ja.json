@@ -6125,5 +6125,7 @@
   "{months} month": "全{months}か月",
   "{months} months": "全{months}か月",
   "{days} day": "1年{days}日",
-  "{days} days": "1年{days}日"
+  "{days} days": "1年{days}日",
+  "Show chart": "チャートを表示",
+  "Filters": "絞り込み"
 }

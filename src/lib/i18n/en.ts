@@ -68,7 +68,7 @@ export const en = {
       `You're up to date (${version}${channel ? `, ${channel.toLowerCase()} channel` : ""})`,
     recentHint: "Stored in your application profile",
     noRecent: "No recent projects yet",
-    noRecentHint: "Open a project to begin. Recent projects appear here for quick access.",
+    noRecentHint: "Projects you open will appear here.",
     removeRecent: (name: string) => `Remove ${name}`,
   },
   workspace: {

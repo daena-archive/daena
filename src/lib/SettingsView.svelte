@@ -207,7 +207,7 @@ async function handleClose() {
     <section>
       <h2>{$messages.common.recentProjects}</h2>
       {#if !recentProjects.length}
-        <p>{$messages.settings.noRecent} · {$messages.settings.noRecentHint}</p>
+        <p>{$messages.settings.noRecentHint}</p>
       {:else}
         <ul aria-label={$messages.settings.recentHint}>
           {#each recentProjects as recent}
@@ -239,8 +239,13 @@ label, .row, li {
   min-height: 44px;
   padding: 4px 0;
 }
+label, .row, .update-status { max-inline-size: 34rem; }
+label, .row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 18rem);
+}
 select {
-  width: min(180px, 100%);
+  width: min(100%, 13.5rem);
   min-height: var(--control-min-height);
   background: var(--surface);
   color: var(--ink);
@@ -279,10 +284,10 @@ p, small { color: var(--secondary-ink); font: var(--type-control); }
 p:empty { margin: 0; }
 .error { color: var(--danger); }
 ul { margin: 0; padding: 0; }
-li small { margin-inline-start: auto; }
+li small { min-width: 0; flex: 1 1 16rem; text-align: end; }
 li button { display: grid; place-items: center; width: var(--control-min-height); padding: 0; }
 @container workbench (max-width: 540px) {
-  label, .row { align-items: stretch; flex-direction: column; gap: 8px; padding-block: 8px; }
+  label, .row { grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: 8px; padding-block: 8px; }
   select { width: 100%; }
 }
 </style>

@@ -6175,5 +6175,8 @@
   "Use template name": "テンプレート名を使う",
   "People and places": "人物と場所",
   "Time and travel": "時間と旅",
-  "Objects": "物"
+  "Objects": "物",
+  "Local image generation is on for this computer.": "このコンピューターでのローカル画像生成はオンです。",
+  "Local image generation is off for this computer.": "このコンピューターでのローカル画像生成はオフです。",
+  "This setting applies to all projects on this computer. Generating images also requires AI to be on for the project.": "この設定はこのコンピューター上のすべてのプロジェクトに適用されます。画像を生成するには、プロジェクトの AI もオンにしてください。"
 }

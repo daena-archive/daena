@@ -75,7 +75,10 @@ review the comparison and confirm which version to use for the whole project.
 Project provider, ComfyUI or Prompt templates leaves that setting and remote
 permissions unchanged. Enabling AI requires confirmation. Access for a remote
 text provider is a separate decision for this project and destination.
-Image generation has separate settings.
+Switching to another saved provider stops current AI work and turns off
+automatic indexing. The ComfyUI connection and image generation switch
+apply to all projects on this computer. Generating images also requires
+AI to be enabled in the current project.
 
 ## Appearance
 

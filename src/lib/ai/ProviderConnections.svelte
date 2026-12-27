@@ -34,6 +34,8 @@ function matches(a: AiConnection, b: AiConnection) {
   return a.id === b.id && a.endpoint === b.endpoint && a.adapter === b.adapter;
 }
 
+const canSwitch = $derived(active?.endpoint && aiSettings.connections.some((connection) => !matches(active, connection)));
+
 function sharedProjects(connection: AiConnection) {
   const roots = new Set<string>();
   for (const [root, current] of Object.entries(aiSettings.projectBindings)) {
@@ -79,26 +81,28 @@ async function select(connection: AiConnection) {
 </script>
 
 <div class="connections">
-  <div class="heading">
-    <strong>{active ? $ui("Project provider") : $ui("AI providers")}</strong>
-    {#if !adding}
-      <button
-        type="button"
-        disabled={busy}
-        onclick={() => {
-          adding = true;
-          message = "";
-          draft = { ...presets[0] };
-        }}>
-        <Plus size={14} /> {$ui("Add provider")}
-      </button>
-    {/if}
-  </div>
-  <p>
-    {active
-      ? $ui("Switching stops current AI work and turns off automatic indexing. Your model choices are saved for each provider.")
-      : $ui("Save connections on this computer. Each project chooses its own provider and controls remote access.")}
-  </p>
+  {#if !active || !adding}
+    <div class="heading">
+      {#if !active}<strong>{$ui("AI providers")}</strong>{/if}
+      {#if !adding}
+        <button
+          type="button"
+          disabled={busy}
+          onclick={() => {
+            adding = true;
+            message = "";
+            draft = { ...presets[0] };
+          }}>
+          <Plus size={14} /> {$ui("Add provider")}
+        </button>
+      {/if}
+    </div>
+  {/if}
+  {#if !active}
+    <p>{$ui("Save connections on this computer. Each project chooses its own provider and controls remote access.")}</p>
+  {:else if canSwitch}
+    <p>{$ui("Switching stops current AI work and turns off automatic indexing. Your model choices are saved for each provider.")}</p>
+  {/if}
   {#if adding}
     <form
       onsubmit={(event) => {

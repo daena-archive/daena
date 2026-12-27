@@ -79,99 +79,76 @@ async function check() {
 }
 </script>
 
-<section class="operation-card" aria-labelledby="image-provider-heading">
-  <div class="split-heading">
-    <div>
-      <strong id="image-provider-heading">{$ui("ComfyUI")}</strong>
-      <p>{$ui("Generated candidates stay temporary until you explicitly accept them as project assets.")}</p>
-    </div>
-    <span class="state-pill ok">{$ui("Local")}</span>
+<label class="enable-row">
+  <input
+    type="checkbox"
+    checked={settings.enabled}
+    onchange={(event) => onChange("enabled", (event.currentTarget as HTMLInputElement).checked)} />
+  <span>
+    <strong>{$ui("Enable AI image generation")}</strong>
+    <small>{$ui("This setting applies to all projects on this computer. Generating images also requires AI to be on for the project.")}</small>
+    <small>{$ui("No hosted fallback is used.")}</small>
+  </span>
+</label>
+
+{#if settings.enabled}
+  <p>{$ui("Generated candidates stay temporary until you explicitly accept them as project assets.")}</p>
+  <div class="fields">
+    <label class="wide"
+      >{$ui("Local ComfyUI address")}<input
+        value={settings.endpoint}
+        placeholder={$ui("http://127.0.0.1:8188")}
+        spellcheck="false"
+        oninput={(event) => {
+          discovery = null;
+          status = null;
+          onChange("endpoint", (event.currentTarget as HTMLInputElement).value);
+        }} />
+      <small>{$ui("Only loopback HTTP addresses are accepted in V1.")}</small></label>
+    <label
+      >{$ui("Checkpoint model")}<select
+        value={settings.model}
+        onchange={(event) => onChange("model", (event.currentTarget as HTMLSelectElement).value)}>
+        <option value="">{$ui("Choose a discovered model")}</option>
+        {#if settings.model && !discovery?.models.includes(settings.model)}
+          <option value={settings.model}>{$ui("{0} (not discovered)", settings.model)}</option>
+        {/if}
+        {#each discovery?.models ?? [] as model}<option value={model}>{model}</option>{/each}
+      </select></label>
   </div>
-
-  <label class="enable-row">
-    <input
-      type="checkbox"
-      checked={settings.enabled}
-      onchange={(event) => onChange("enabled", (event.currentTarget as HTMLInputElement).checked)} />
-    <span><strong>{$ui("Enable AI image generation")}</strong><small>{$ui("No hosted fallback is used.")}</small></span>
-  </label>
-
-  {#if settings.enabled}
-    <div class="fields">
-      <label class="wide"
-        >{$ui("Local ComfyUI address")}<input
-          value={settings.endpoint}
-          placeholder={$ui("http://127.0.0.1:8188")}
-          spellcheck="false"
-          oninput={(event) => {
-            discovery = null;
-            status = null;
-            onChange("endpoint", (event.currentTarget as HTMLInputElement).value);
-          }} />
-        <small>{$ui("Only loopback HTTP addresses are accepted in V1.")}</small></label>
-      <label
-        >{$ui("Checkpoint model")}<select
-          value={settings.model}
-          onchange={(event) => onChange("model", (event.currentTarget as HTMLSelectElement).value)}>
-          <option value="">{$ui("Choose a discovered model")}</option>
-          {#if settings.model && !discovery?.models.includes(settings.model)}
-            <option value={settings.model}>{$ui("{0} (not discovered)", settings.model)}</option>
-          {/if}
-          {#each discovery?.models ?? [] as model}<option value={model}>{model}</option>{/each}
-        </select></label>
+  <div class="actions">
+    <button type="button" class="primary-button" disabled={busy} onclick={() => void discover()}>
+      <RefreshCw size={13} strokeWidth={1.8} aria-hidden="true" />
+      {busy ? $ui("Checking…") : $ui("Discover models")}
+    </button>
+    <button type="button" class="quiet-button" disabled={busy} onclick={() => void check()}>
+      <ServerCog size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Test connection")} </button>
+    {#if message}<span class="status-badge" class:ok={status?.available && status?.modelAvailable} role="status"
+        >{$nativeErrorText(message)}</span
+      >{/if}
+  </div>
+  {#if discovery}
+    <div class="capabilities">
+      <strong>{$ui("Available controls")}</strong>
+      <p>{discovery.capabilities.join(" · ")}</p>
     </div>
-    <div class="actions">
-      <button type="button" class="primary-button" disabled={busy} onclick={() => void discover()}>
-        <RefreshCw size={13} strokeWidth={1.8} aria-hidden="true" />
-        {busy ? $ui("Checking…") : $ui("Discover models")}
-      </button>
-      <button type="button" class="quiet-button" disabled={busy} onclick={() => void check()}>
-        <ServerCog size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Test connection")} </button>
-      {#if message}<span class="status-badge" class:ok={status?.available && status?.modelAvailable} role="status"
-          >{$nativeErrorText(message)}</span
-        >{/if}
-    </div>
-    {#if discovery}
-      <div class="capabilities">
-        <strong>{$ui("Available controls")}</strong>
-        <p>{discovery.capabilities.join(" · ")}</p>
-      </div>
-    {/if}
   {/if}
-</section>
+{/if}
 
 <style>
-.operation-card {
-  display: grid;
-  gap: 14px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface-subtle);
-}
-.split-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
-}
-.split-heading strong,
 .capabilities strong {
   display: block;
   color: var(--ink);
   font-size: 14px;
 }
-.split-heading p,
-.capabilities p,
+p,
 .enable-row small,
 .fields small {
   margin: 4px 0 0;
   color: var(--ink-soft);
-  font-size: 12.5px;
+  font: var(--type-control);
   line-height: 1.5;
-  font-weight: 400;
 }
-.state-pill,
 .status-badge {
   display: inline-flex;
   align-items: center;
@@ -184,7 +161,6 @@ async function check() {
   font-size: 10px;
   font-weight: 700;
 }
-.state-pill.ok,
 .status-badge.ok {
   background: var(--theme-success-bg, var(--accent-bg));
   color: var(--success);
@@ -199,10 +175,6 @@ async function check() {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 11px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
   cursor: pointer;
 }
 .enable-row span {
@@ -211,10 +183,12 @@ async function check() {
 }
 .enable-row strong {
   color: var(--ink);
-  font-size: 13px;
+  font: var(--type-control);
+  font-weight: 650;
 }
 .fields {
   display: grid;
+  align-items: start;
   grid-template-columns: minmax(220px, 1.25fr) minmax(200px, 1fr);
   gap: 12px;
 }
@@ -228,7 +202,7 @@ async function check() {
 .fields input,
 .fields select {
   width: 100%;
-  min-height: 36px;
+  min-height: var(--control-min-height);
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -274,9 +248,9 @@ button:disabled {
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
-@media (max-width: 720px) {
+@container ai-settings (max-width: 480px) {
   .fields {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

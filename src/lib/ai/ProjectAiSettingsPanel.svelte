@@ -372,10 +372,12 @@ function statusCopy() {
 
   <details>
     <summary>
-      <span><strong>{$ui("ComfyUI")}</strong><small>{$ui("Set up image generation separately.")}</small></span>
+      <span><strong>{$ui("ComfyUI")}</strong><small>{$ui(imageProvider.enabled ? "Local image generation is on for this computer." : "Local image generation is off for this computer.")}</small></span>
       <ChevronRight size={16} />
     </summary>
-    <ImageProviderSettingsCard settings={imageProvider} onChange={(key, value) => onImageChange(key, value)} />
+    <div class="operation-card">
+      <ImageProviderSettingsCard settings={imageProvider} onChange={onImageChange} />
+    </div>
   </details>
 
   <details>
@@ -623,10 +625,6 @@ summary small {
   display: grid;
   gap: 4px;
   align-content: start;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: var(--surface);
 }
 .list-kicker {
   margin: 8px 8px 2px;
@@ -671,19 +669,13 @@ summary small {
   display: grid;
   gap: 10px;
 }
-.template-editor {
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: var(--surface);
-}
 .add-custom {
   padding-top: 14px;
   border-top: 1px solid var(--line);
 }
 @container ai-settings (max-width: 580px) {
   .template-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

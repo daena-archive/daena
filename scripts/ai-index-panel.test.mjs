@@ -299,6 +299,10 @@ await settle();
 assert.equal(target.querySelector(".ai-state h2").textContent, "AI is off for Harbour");
 const setup = [...target.querySelectorAll(".ai-panel > details")];
 assert.equal(setup.length, 3);
+assert.equal(setup[0].textContent.match(/Project provider/g)?.length, 1);
+assert.equal(setup[1].textContent.match(/ComfyUI/g)?.length, 1);
+assert.match(setup[1].textContent, /all projects on this computer/);
+assert.match(setup[0].textContent, /Switching stops/);
 for (const row of setup) {
   assert.equal(row.open, false);
   row.querySelector("summary").click();
@@ -327,6 +331,7 @@ for (const supported of [true, false]) {
     },
   });
   await settle();
+  assert.doesNotMatch(target.textContent, /Switching stops/);
   assert.match(target.textContent, /Keyword retrieval/);
   assert.match(target.textContent, /Authentication failed/);
   assert.doesNotMatch(

@@ -2671,13 +2671,19 @@ function observePanel(panel: HTMLElement) {
   overflow: hidden;
 }
 .welcome {
+  --launcher-art: url("/hero.png");
+  --launcher-fade: color-mix(in srgb, var(--canvas) 92%, transparent) 330px, transparent 560px;
   min-height: 100vh;
   display: flex;
   align-items: center;
   padding: 48px clamp(38px, 6.5vw, 96px);
   background:
     linear-gradient(90deg, var(--canvas), color-mix(in srgb, var(--canvas) 92%, transparent) max(31%, 390px), transparent max(58%, 610px)),
-    url("/hero.png") center / cover no-repeat;
+    var(--launcher-art) center / cover no-repeat;
+}
+:global(:root[data-theme="dark"]) .welcome {
+  --launcher-art: url("/hero-dark.png");
+  --launcher-fade: color-mix(in srgb, var(--canvas) 85%, transparent) 15rem, transparent 28.125rem;
 }
 .welcome-copy {
   width: min(100%, 320px);
@@ -3701,8 +3707,8 @@ function observePanel(panel: HTMLElement) {
     align-items: flex-start;
     padding: 48px 24px;
     background:
-      linear-gradient(var(--canvas), color-mix(in srgb, var(--canvas) 92%, transparent) 330px, transparent 560px),
-      url("/hero.png") 62% center / cover no-repeat;
+      linear-gradient(var(--canvas), var(--launcher-fade)),
+      var(--launcher-art) 62% center / cover no-repeat;
   }
   .welcome h1 { font-size: clamp(2rem, 8vw, 3rem); }
   .editor-header h2 {

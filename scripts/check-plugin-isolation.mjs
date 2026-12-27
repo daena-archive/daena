@@ -209,7 +209,7 @@ assert.match(fs.readFileSync("src/lib/date/dateField.ts", "utf8"), /calendar\.ts
 
 function sourceSlice(start, end, source = route) {
   const from = source.indexOf(start);
-  const to = source.indexOf(end);
+  const to = source.indexOf(end, from + start.length);
   assert.notEqual(from, -1, start);
   assert.notEqual(to, -1, end);
   return source.slice(from, to);
@@ -229,10 +229,11 @@ assert.match(
   /timeline: \{[^}]*pluginId: "daena\.timeline"[^}]*viewId: "chronology"[^}]*title: "Chronology"[^}]*subtitle: "Explore your world across time"[^}]*surfaceKey: "workspace:timeline:timeline"/,
   "Chronology must keep its daena.timeline sandbox",
 );
+const projectionShell = sourceSlice('class="projection-sandbox-shell"', "</section>", locationView);
 assert.match(
-  locationView,
-  /const PROJECTION_ICONS: Record<ProjectionSandboxKey, typeof Network> = \{ lore: Network, timeline: CalendarRange \};/,
-  "each projection keeps its topbar icon",
+  projectionShell,
+  /<WorkspaceHeader\s+title=\{workspace\.sectionLabel\(\)\}[\s\S]*nav=\{workspaceViewNavShown \? workspaceViewSwitcher : undefined\}/,
+  "each projection keeps the title and tabs of its workspace",
 );
 const openProjection = sourceSlice("async openProjection", "async openLoreLibrary", store);
 assert.match(openProjection, /section === "timeline" \? "timeline" : "lore"/);
@@ -270,7 +271,7 @@ const closeProjection = sourceSlice("async closeProjectionView", "async closePlu
 assert.match(closeProjection, /recordShellDeparture\(departure\)/);
 assert.match(closeProjection, /if \(this\.projectionSandboxOpen\(\)\) this\.sandboxView = null/);
 assert.doesNotMatch(closeProjection, /shellHistoryBack|navigateShellHistory/);
-assert.match(locationView, /<WorkspaceTopbar/);
+assert.match(projectionShell, /loc\.closeProjectionView\(\)/);
 assert.match(locationView, /\{:else if loc\.projectionSandboxKey\(\)\}/);
 assert.match(
   locationView,

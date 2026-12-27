@@ -103,7 +103,7 @@ try {
     assert.equal(target.querySelector(".article-type")?.textContent, "人物");
     assert.equal(target.querySelector(".sidebar-search input")?.getAttribute("placeholder"), "資料集を検索");
     for (const text of [
-      "世界設定の資料集",
+      "資料ライブラリ",
       "公開ページ 1件",
       "記事を書く",
       "関連ページ",

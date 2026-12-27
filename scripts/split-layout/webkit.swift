@@ -17,6 +17,10 @@ class ResultHandler: NSObject, WKScriptMessageHandler {
 let app = NSApplication.shared
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
+// macOS can throttle the offscreen fixture while another window is in front.
+if #available(macOS 14.0, *) {
+    config.preferences.inactiveSchedulingPolicy = .none
+}
 config.userContentController.add(ResultHandler(), name: "result")
 config.userContentController.add(ResultHandler(), name: "timeline")
 let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1440, height: 869), configuration: config)
@@ -27,7 +31,7 @@ host.setFrameOrigin(NSPoint(x: 0, y: 0))
 host.orderBack(nil)
 let file = URL(fileURLWithPath: CommandLine.arguments[1])
 view.loadHTMLString(try String(contentsOf: file, encoding: .utf8), baseURL: URL(string: "https://fixture.invalid/"))
-DispatchQueue.main.asyncAfter(deadline: .now() + 50) {
+DispatchQueue.main.asyncAfter(deadline: .now() + 210) {
     print("Split layout checks timed out")
     exit(1)
 }

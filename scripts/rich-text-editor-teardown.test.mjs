@@ -1806,7 +1806,8 @@ await scenario("a sound save keeps a separate pending phonology draft", async ()
     },
     async (target, click) => {
       inputValue(target.querySelector('[name="phonotactics"]'), "No final clusters");
-      click("Add sound");
+      assert.equal(target.querySelectorAll('[data-guide="language-add-sound"]').length, 1);
+      click("Add first sound");
       inputValue(target.querySelector('[name="symbol"]'), "sh");
       click("Save sound");
       await wait(5);

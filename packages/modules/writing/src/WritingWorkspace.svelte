@@ -630,25 +630,25 @@ onMount(() => {
       {#if mode === "read"}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="writing-scroll" onclick={handleArticleClick}>
-          {#key source}
-            {#if !source.markdown.trim() && !loading && !saveError && !conflict}
-              <EmptyArticle {editable} onEdit={async () => {
-                setMode("edit");
-                await tick();
-                editorRef?.focusEditor();
-              }} />
-            {:else}
-            <MarkdownArticle
-              markdown={source.markdown}
-              entities={displayedReferences}
-              onOpenEntity={(entityId, intent) =>
-                void bridge.publish(
-                  intent === "new-tab"
-                    ? { kind: "open-entity", entityId, newTab: true }
-                    : { kind: "open-entity", entityId },
-                )} />
+          {#if !source.markdown.trim() && !loading && !saveError && !conflict}
+            <EmptyArticle {editable} onEdit={async () => {
+              setMode("edit");
+              await tick();
+              editorRef?.focusEditor();
+            }} />
+          {:else}
+            {#key source}
+              <MarkdownArticle
+                markdown={source.markdown}
+                entities={displayedReferences}
+                onOpenEntity={(entityId, intent) =>
+                  void bridge.publish(
+                    intent === "new-tab"
+                      ? { kind: "open-entity", entityId, newTab: true }
+                      : { kind: "open-entity", entityId },
+                  )} />
+            {/key}
           {/if}
-          {/key}
         </div>
       {:else}
         <div class="writing-editor">

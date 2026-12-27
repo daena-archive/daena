@@ -598,7 +598,11 @@ assert.deepEqual(writingConflictMessage("e1", { diagnostics: ["Portable files ch
   assert.match(closeRequested, /await prepareProjectClose\(\)/);
   assert.match(between("async function prepareProjectClose(", "\n}\n"), /await locations\.guard\(\)/);
   const groups = fs.readFileSync("src/lib/location/location-groups.ts", "utf8");
-  assert.match(groups, /for \(const store of stores\) \{\s*if \(!\(await store\.flushAutoSave\(\)\)\) return "save"/);
+  assert.match(
+    groups,
+    /for \(const store of stores\) \{\s*if \(!\(await store\.closeDraftEditors\(\)\)\) return "draft";\s*if \(!\(await store\.flushAutoSave\(\)\)\) return "save"/,
+    "each group resolves open draft editors before flushing Writing on close",
+  );
 }
 
 console.log("writing bridge checks passed");

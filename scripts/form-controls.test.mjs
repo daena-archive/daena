@@ -155,8 +155,14 @@ styles.textContent = [
 await render(
   ui.Lexicon,
   {
-    context: {},
-    active: false,
+    context: {
+      records: {
+        list: async (kind) => kind === "lexemes"
+          ? [{ id: "word", value: { lemma: "sail", meanings: ["canvas"] } }]
+          : [],
+      },
+    },
+    active: true,
     selectedLanguage: { id: "language" },
     registerLeaveGuard: noop,
     setMutationActive: noop,

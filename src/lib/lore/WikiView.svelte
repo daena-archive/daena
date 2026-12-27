@@ -45,6 +45,7 @@ import { loadProfileTimeline, PROFILE_CHANGED_EVENT, PROFILE_TIMELINE_EVENT } fr
 import { loadAllProfilePresets, type LoadedProfilePreset } from "./profilePresets";
 import * as calendarCache from "$lib/chronology/calendarCache";
 import { profileAt, profileSequence } from "./profileHistory";
+import { messages } from "$lib/i18n";
 import WorkspaceHeader from "$lib/shell/WorkspaceHeader.svelte";
 import EntityEmptyState from "$lib/entity-lifecycle/EntityEmptyState.svelte";
 import WikiExportMenu from "./WikiExportMenu.svelte";
@@ -794,7 +795,7 @@ function handleEdit() {
 
 <section class="kb-shell" aria-label={$ui("Lore knowledge base")}>
   <WorkspaceHeader
-    title={workspaceTitle ?? $ui("Lore library")}
+    title={workspaceTitle ?? $messages.sections.lore}
     description={publishedTotal ? publishedLabel : ""}
     {nav}
     actions={entity && currentId ? topbarActions : undefined} />
@@ -830,7 +831,13 @@ function handleEdit() {
       {:else if !currentId}
         <section class="kb-home">
           <h1>{projectName}</h1>
-          <p class="index-meta">{$ui("Lore index")} · {$ui(publishedTotal === 1 ? "{0} page" : "{0} pages", publishedTotal)}</p>
+          <p class="index-meta">
+            {#if tocSearch.trim()}
+              {$ui(wikiTotal === 1 ? "{0} match" : "{0} matches", wikiTotal)} · {publishedLabel}
+            {:else}
+              {$ui("Lore index")} · {$ui(publishedTotal === 1 ? "{0} page" : "{0} pages", publishedTotal)}
+            {/if}
+          </p>
 
           {#if lastRead && !tocSearch.trim()}
             {@const page = lastRead}

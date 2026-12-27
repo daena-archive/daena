@@ -20,6 +20,7 @@ import {
 import MarkdownArticle from "$lib/markdown/MarkdownArticle.svelte";
 import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
+import type { EntityReference, Spoiler } from "$lib/markdown/types";
 import { nodeText } from "$lib/markdown/text";
 import { visit } from "unist-util-visit";
 import { headingOutline, parseMarkdown } from "$lib/markdown";
@@ -33,7 +34,7 @@ import {
 } from "$lib/project/client";
 import ImageGenerationDialog, { type ImageContextChoice } from "$lib/ai/ImageGenerationDialog.svelte";
 import type { PromptTemplate } from "$lib/ai/promptTemplates";
-import { formatCalendarDate, GREGORIAN_CALENDAR_ID, parseCalendarDate } from "$lib/date";
+import { compareRuntimeTimestamps, formatCalendarDate, GREGORIAN_CALENDAR_ID, parseCalendarDate } from "$lib/date";
 import InspectorDateField from "$lib/date/InspectorDateField.svelte";
 import { fieldDisplay, formatAttributeValue, formatSystemTimestamp, humanizeType, isEmptyValue } from "./wiki-format";
 import { buildModuleContext } from "$lib/modules/context";
@@ -220,6 +221,9 @@ const grouped = $derived(
       }))
       .sort((left, right) => left.label.localeCompare(right.label));
   })(),
+);
+const indexGroups = $derived(
+  [...grouped].sort((a, b) => allEntityTypes.indexOf(a.type) - allEntityTypes.indexOf(b.type)),
 );
 const namedRelationshipIds = $derived(
   currentId
@@ -501,7 +505,9 @@ const pages = $derived.by(() => {
 });
 const publishedTotal = $derived(pages.size);
 const publishedLabel = $derived($ui(publishedTotal === 1 ? "{0} published page" : "{0} published pages", publishedTotal));
-const updated = $derived([...pages.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 6));
+const updated = $derived([...pages.values()]
+  .sort((a, b) => compareRuntimeTimestamps(b.updated_at, a.updated_at))
+  .slice(0, 6));
 const recent = $derived(
   updated.map((candidate) => ({
     id: candidate.id,
@@ -537,11 +543,16 @@ $effect(() => {
 
 const opening = $derived.by(() => {
   if (!preview?.body) return "";
-  const paragraph = parseMarkdown(preview.body).children.find(node => node.type === "paragraph");
+  const paragraph = parseMarkdown(preview.body).children.find(node =>
+    ["paragraph", "alignedParagraph"].includes(node.type),
+  );
   if (!paragraph) return "";
   visit(paragraph, "entityReference", node => {
-    const ref = node as import("$lib/markdown/types").EntityReference;
+    const ref = node as EntityReference;
     if (!nodeText(ref)) ref.children = [{ type: "text", value: pages.get(ref.entityId)?.name ?? "" }];
+  });
+  visit(paragraph, "spoiler", node => {
+    (node as Spoiler).children = [{ type: "text", value: "…" }];
   });
   return nodeText(paragraph).trim();
 });
@@ -558,7 +569,12 @@ const connections = $derived.by(() => {
     const target = id && pages.get(id);
     if (!target || links.some(link => link.id === target.id)) continue;
     const owner = manifestOwningRelationshipType(field.relationshipType, wikiManifests)?.id ?? manifest.id;
-    const label = $manifestText(owner, "field", field.key, field.label);
+    // Each link names one relative. Preserve any author-defined field wording.
+    const label = owner === "daena.houses" && field.key === "parents" && field.label === "Parents"
+      ? $ui("Parent")
+      : owner === "daena.houses" && field.key === "children" && field.label === "Children"
+        ? $ui("Child")
+        : $manifestText(owner, "field", field.key, field.label);
     links.push({ id: target.id, name: target.name, label });
     if (links.length === 3) break;
   }
@@ -848,7 +864,7 @@ function handleEdit() {
             <p>{searching ? $ui("Searching…") : $ui("No matching pages.")}</p>
           {:else}
             <dl class="index">
-              {#each grouped as group}
+              {#each indexGroups as group}
                 <div>
                   <dt>{group.label}</dt>
                   <dd>
@@ -1197,6 +1213,17 @@ function handleEdit() {
 }
 .index dt { padding: 9px 8px 9px 0; }
 .index dd { display: flex; flex-wrap: wrap; column-gap: 12px; }
+.index button { position: relative; }
+.index button + button::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: -7px;
+  top: 50%;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--secondary-ink);
+}
 .kb-home nav { justify-content: space-between; margin-top: 12px; }
 .article-grid {
   display: grid;

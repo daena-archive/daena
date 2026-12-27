@@ -1,4 +1,5 @@
 <script lang="ts">
+import ProjectSectionHeading from "$lib/shell/ProjectSectionHeading.svelte";
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { displayLanguage } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
@@ -9,7 +10,6 @@ import {
   ChevronRight,
   GitBranch,
   DatabaseZap,
-  ShieldCheck,
   History,
   Cable,
   FileText,
@@ -1181,24 +1181,18 @@ onDestroy(() => {
 </script>
 
 <div class="git-settings">
-  <div class="panel-hero">
-    <div class="hero-icon">
-      <GitBranch size={18} strokeWidth={1.8} aria-hidden="true" />
-    </div>
-    <div class="hero-copy">
-      <span class="kicker">{$ui("VERSIONING")}</span>
-      <strong>{$ui("Snapshots")}</strong>
-      <p>{$ui("Save versions on this device. Explore an earlier snapshot without changing the live project.")}</p>
-    </div>
+  <ProjectSectionHeading title={$ui("Snapshots")}
+    description={$ui("Save versions on this device. Explore an earlier snapshot without changing the live project.")} />
+  {#if status?.repository}
     <div class="hero-stats" aria-label={$ui("Snapshot summary")}>
       <span class="stat-pill"
         ><GitBranch size={12} strokeWidth={1.8} aria-hidden="true" />
-        {status?.branch || (status?.repository ? $ui("Detached HEAD") : $ui("No repo"))}</span>
+        {status?.branch || $ui("Detached HEAD")}</span>
       <span class="stat-pill"
         ><History size={12} strokeWidth={1.8} aria-hidden="true" /> {hasOlder ? $ui("{0}+ snapshots", log.length) : $ui("{0} snapshots", log.length)}</span>
       <span class="stat-pill"><Cable size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui(remotes.length === 1 ? "{0} remote" : "{0} remotes", remotes.length)}</span>
     </div>
-  </div>
+  {/if}
 
   {#if !projectOpen || tool === null || !tool.available}
     <section class="git-block elevated">
@@ -1246,22 +1240,12 @@ onDestroy(() => {
       </div>
     </div>
   {:else if status && !status.repository}
-    <section class="git-block elevated">
-      <div class="block-heading">
-        <div class="heading-left">
-          <span class="heading-icon"><ShieldCheck size={14} strokeWidth={1.8} aria-hidden="true" /></span>
-          <h3>{$ui("Repository")}</h3>
-        </div>
-      </div>
-      <div class="empty-inline">
-        <ShieldCheck size={16} strokeWidth={1.7} aria-hidden="true" />
-        <div>
-          <strong>{$ui("Snapshots not enabled yet")}</strong><span>{$ui("Enable snapshots to start versioning this project.")}</span>
-        </div>
-      </div>
-      <button type="button" class="primary-button" disabled={busy} onclick={() => void initializeGit()}
-        >{$ui("Enable snapshots")}</button>
-    </section>
+    <div class="snapshot-setup">
+      <span>{$ui("Enable snapshots to start versioning this project.")}</span>
+      <button type="button" class="primary-button" disabled={busy} onclick={() => void initializeGit()}>
+        {$ui("Enable snapshots")}
+      </button>
+    </div>
   {:else if status}
     {#if loadError}
       <div class="inline-warning" role="alert">
@@ -3056,52 +3040,16 @@ onDestroy(() => {
   }
 }
 
-.panel-hero {
-  display: grid;
-  grid-template-columns: 40px 1fr;
-  gap: 14px;
-  padding: 16px 16px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-}
-.hero-icon {
-  width: 40px;
-  height: 40px;
-  display: grid;
-  place-items: center;
-  border-radius: 11px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-}
-.hero-copy .kicker {
-  color: var(--accent);
-  font:
-    700 10px/1 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.hero-copy strong {
-  display: block;
-  margin-top: 3px;
-  color: var(--ink);
-  font: 600 16px/1.15 var(--font-display, Georgia, serif);
-}
-.hero-copy p {
-  margin: 6px 0 0;
-  max-width: 640px;
-  color: var(--ink-soft);
-  font:
-    400 12.5px/1.5 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
+.snapshot-setup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  font: var(--type-row);
 }
 .hero-stats {
-  grid-column: 2;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;

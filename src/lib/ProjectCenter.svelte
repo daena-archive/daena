@@ -1,4 +1,5 @@
 <script lang="ts">
+import ProjectSectionHeading from "$lib/shell/ProjectSectionHeading.svelte";
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
 import { onMount, type Snippet } from "svelte";
@@ -304,7 +305,7 @@ async function seedExampleProject() {
   <div class="project-content">
     {#if section === "overview"}
       <section class="overview">
-        <h2>{$ui("Project status")}</h2>
+        <ProjectSectionHeading title={$ui("Project status")} />
         <div class="status-row">
           {#if checkpointCurrent}<Check size={18} />{:else}<AlertTriangle size={18} />{/if}
           <div>
@@ -367,14 +368,8 @@ async function seedExampleProject() {
         </div>
       {/if}
     {:else if section === "data"}
-      <div class="section-heading">
-        <span class="heading-icon"><DatabaseBackup size={17} /></span>
-        <div>
-          <span class="kicker">{$ui("PORTABILITY")}</span>
-          <h2>{$ui("Data & recovery")}</h2>
-          <p>{$ui("Bring material in, take readable work out, and create explicit recovery copies.")}</p>
-        </div>
-      </div>
+      <ProjectSectionHeading title={$ui("Data & recovery")}
+        description={$ui("Bring material in, take readable work out, and create explicit recovery copies.")} />
       <section class="operation-card">
         <div>
           <strong>{$ui("Import & export")}</strong>
@@ -447,14 +442,8 @@ async function seedExampleProject() {
     {:else if section === "archive"}
       <ArchivedDocumentsPanel {typeLabel} onChanged={onArchiveChanged} onToast={onArchiveToast} />
     {:else}
-      <div class="section-heading">
-        <span class="heading-icon"><Wrench size={17} /></span>
-        <div>
-          <span class="kicker">{$ui("ADVANCED")}</span>
-          <h2>{$ui("Diagnostics & maintenance")}</h2>
-          <p>{$ui("Technical controls are kept here so everyday project work stays focused.")}</p>
-        </div>
-      </div>
+      <ProjectSectionHeading title={$ui("Diagnostics & maintenance")}
+        description={$ui("Technical controls are kept here so everyday project work stays focused.")} />
       <section class="operation-card">
         <div>
           <strong>{$ui("Project diagnostics")}</strong>
@@ -513,13 +502,6 @@ async function seedExampleProject() {
   display: flex;
   align-items: center;
 }
-.kicker {
-  color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-}
-.section-heading p,
 .operation-card p,
 .raw-controls p {
   margin: 0;
@@ -539,29 +521,6 @@ async function seedExampleProject() {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 18px;
-}
-.section-heading {
-  display: flex;
-  gap: 14px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-}
-.section-heading .heading-icon {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  flex: 0 0 38px;
-  border-radius: 10px;
-  background: var(--surface-warm);
-  color: var(--accent-dark);
-}
-.section-heading h2 {
-  margin: 4px 0 6px;
-  color: var(--ink);
-  font: 600 19px var(--font-display);
 }
 .overview { font: var(--type-row); overflow-wrap: anywhere; }
 .overview h2 { margin: 0; font: var(--type-section); }
@@ -636,11 +595,9 @@ async function seedExampleProject() {
 }
 .operation-card {
   display: grid;
-  gap: 14px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface-subtle);
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
 }
 .operation-card > div > strong {
   display: block;

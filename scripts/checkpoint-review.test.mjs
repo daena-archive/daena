@@ -86,6 +86,18 @@ for (const [label, choice] of [
   assert.deepEqual(choices.splice(0), [choice]);
   await unmount(app);
 }
+const match = render({ ...review, differences: [] });
+assert.equal(document.querySelector("h2").textContent, "Files match");
+assert.doesNotMatch(document.body.textContent, /Keep local|Choose one version/);
+assert.match(document.body.textContent, /back up both copies/);
+click("Back up and refresh files");
+assert.deepEqual(choices.splice(0), ["local"]);
+await unmount(match);
+const unavailable = render({ ...review, differences: [], localError: "Invalid file" });
+assert.doesNotMatch(document.body.textContent, /Files match|Back up and refresh files/);
+assert.ok(button("Keep local").disabled);
+await unmount(unavailable);
+
 const blocked = render({ ...review, externalError: "Missing asset" });
 assert.equal(button("Use portable files").disabled, true);
 checkReviewActions(document, "Use portable files");

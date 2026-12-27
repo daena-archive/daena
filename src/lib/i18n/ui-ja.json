@@ -6155,7 +6155,6 @@
   "Add Lore entries to see their connections": "伝承項目を追加してつながりを表示しましょう",
   "Add an event to start your timeline": "出来事を追加して年表を始めましょう",
   "New event": "新しい出来事",
-  "Lore library": "伝承ライブラリ",
   "Create an event or add a date to an entry to see it here.": "出来事を作成するか項目に日付を追加すると、ここに表示されます。",
   "Add a Lore entry in Library to start the graph.": "ライブラリで伝承項目を追加するとグラフが表示されます。",
   "Add a relationship in Details to connect these entries.": "詳細で関係を追加すると項目がつながります。",
@@ -6167,5 +6166,9 @@
   "Only Save answer records this step. Skipping or leaving keeps earlier saves.": "このステップは「回答を保存」でのみ記録されます。スキップや終了後も保存済みの回答は残ります。",
   "No saved authored maps yet.": "保存された自作地図はまだありません。",
   "All saved maps are already on this canvas.": "すべての保存済み地図がこのキャンバスに配置されています。",
-  "Add drawing layer": "描画レイヤーを追加"
+  "Add drawing layer": "描画レイヤーを追加",
+  "Files match": "ファイルは一致しています",
+  "Back up and refresh files": "バックアップしてファイルを更新",
+  "The portable files match your saved work. Daena will back up both copies in {0}, write the local version to disk and update the file inventory.": "ポータブルファイルは保存済みの内容と一致しています。両方のコピーを {0} にバックアップし、ローカル版をディスクに書き込み、ファイル一覧を更新します。",
+  "Saved to this project": "このプロジェクトに保存済み"
 }

@@ -64,6 +64,12 @@ Snapshot history has its own status, including setup, changes and conflicts.
 A current checkpoint makes no claim about snapshots or external backups.
 If Daena cannot read history, open **Snapshots** to check again.
 
+In **Advanced**, reviewing portable files shows **Files match** only when
+both versions are available and no differences were found. **Back up and
+refresh files** archives both copies, writes the local version to disk and
+updates the inventory. Cancel leaves the files alone. If versions differ,
+review the comparison and confirm which version to use for the whole project.
+
 **Project → AI** shows whether AI is enabled for this project. Expanding
 Project provider, ComfyUI or Prompt templates leaves that setting and remote
 permissions unchanged. Enabling AI requires confirmation. Access for a remote

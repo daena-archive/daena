@@ -1,4 +1,5 @@
 <script lang="ts">
+import ProjectSectionHeading from "$lib/shell/ProjectSectionHeading.svelte";
 import { onMount, tick } from "svelte";
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
@@ -126,7 +127,7 @@ async function openLink(url: string) {
 
 <div class="extensions" bind:this={panel}>
   <header>
-    <h2>{$ui("Extensions")}</h2>
+    <ProjectSectionHeading title={$ui("Extensions")} />
     <button class="primary" onclick={actions.installFromPicker} disabled={busy}>
       <FileUp size={16} aria-hidden="true" /> {$ui("Install from file")}
     </button>
@@ -549,14 +550,10 @@ header,
 .row {
   justify-content: space-between;
 }
-h2,
 h3,
 h4,
 p {
   margin: 0;
-}
-h2 {
-  font: 600 26px/1.2 var(--font-display);
 }
 h3 {
   font-size: 16px;
@@ -625,21 +622,18 @@ button[aria-disabled="true"] {
 }
 .sections {
   margin: 14px 0 16px;
-  border-bottom: 1px solid var(--line-strong);
   gap: 6px;
 }
 .sections button {
-  border: none;
-  border-bottom: 2px solid transparent;
-  padding: 10px 12px;
-  color: var(--ink-soft);
+  color: var(--secondary-ink);
+  border-color: transparent;
   background: transparent;
-  border-radius: 0;
-  font-size: 14px;
 }
+.sections button:hover { background: var(--surface-muted); }
 .sections [aria-pressed="true"] {
-  color: var(--accent-text);
-  border-color: currentColor;
+  color: var(--action-ink);
+  background: var(--action-bg);
+  font-weight: 700;
 }
 .count {
   display: inline-grid;

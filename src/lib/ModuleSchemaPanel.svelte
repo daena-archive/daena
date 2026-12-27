@@ -75,7 +75,6 @@ import {
   Trash2,
   Check,
   X,
-  SlidersHorizontal,
   Save,
   AlertTriangle,
 } from "@lucide/svelte";
@@ -2015,31 +2014,9 @@ function removeCustomTemplate(id: string) {
   });
 }
 
-const typeCount = $derived(effectiveTypes().length);
-const fieldCount = $derived((draft.customFields ?? []).length + packageFields.length - (draft.disabledFields?.length ?? 0));
-const templateCount = $derived((draft.customTemplates ?? []).length + packageTemplates.length - (draft.disabledTemplates?.length ?? 0));
 </script>
 
 <section class="module-schema-panel" class:detail-selected={selectedItemId !== null}>
-  <header class="panel-hero">
-    <div class="hero-icon">
-      <SlidersHorizontal size={18} strokeWidth={1.8} aria-hidden="true" />
-    </div>
-    <div class="hero-copy">
-      <span class="kicker">{$ui("PROJECT STRUCTURE")}</span>
-      <strong>{$ui("Fields & Types")}</strong>
-      <p> {$ui("Choose what authors see in this project. Extension defaults stay intact while project-specific types, fields, and templates travel with the project.")} </p>
-    </div>
-    <div class="hero-stats" aria-label={$ui("Overlay summary")}>
-      <span class="stat-pill"
-        ><Layers size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui(typeCount === 1 ? "{0} type" : "{0} types", typeCount)}</span>
-      <span class="stat-pill"
-        ><TextQuote size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui(fieldCount === 1 ? "{0} field" : "{0} fields", fieldCount)}</span>
-      <span class="stat-pill"
-        ><LayoutTemplate size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui(templateCount === 1 ? "{0} template" : "{0} templates", templateCount)}</span>
-    </div>
-  </header>
-
   {#if !projectOpen}
     <div class="empty-card">
       <div class="empty-icon"><Blocks size={20} strokeWidth={1.7} aria-hidden="true" /></div>
@@ -2317,7 +2294,7 @@ const templateCount = $derived((draft.customTemplates ?? []).length + packageTem
           </span>
         {:else}
           <Check size={13} strokeWidth={2} aria-hidden="true" />
-          <span>{$ui("All changes saved to the project overlay.")}</span>
+          <span>{$ui("Saved to this project")}</span>
         {/if}
       </div>
       <div class="save-actions">
@@ -2552,73 +2529,7 @@ const templateCount = $derived((draft.customTemplates ?? []).length + packageTem
   container: schema / inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 18px;
-}
-.panel-hero {
-  display: grid;
-  grid-template-columns: 40px 1fr;
-  gap: 14px;
-  padding: 16px 16px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-}
-.hero-icon {
-  width: 40px;
-  height: 40px;
-  display: grid;
-  place-items: center;
-  border-radius: 11px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-}
-.hero-copy .kicker {
-  color: var(--accent);
-  font:
-    700 10px/1 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.hero-copy strong {
-  display: block;
-  margin-top: 3px;
-  color: var(--ink);
-  font: 600 16px/1.15 var(--font-display, Georgia, serif);
-}
-.hero-copy p {
-  margin: 6px 0 0;
-  max-width: 640px;
-  color: var(--ink-soft);
-  font:
-    400 12.5px/1.5 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-}
-.hero-stats {
-  grid-column: 2;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 2px;
-}
-.stat-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  border-radius: 999px;
-  background: var(--surface-warm);
-  border: 1px solid var(--line-soft);
-  color: var(--ink-muted);
-  font:
-    600 11px Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
+  gap: 12px;
 }
 .empty-card {
   display: grid;
@@ -2688,9 +2599,9 @@ const templateCount = $derived((draft.customTemplates ?? []).length + packageTem
   color: var(--ink-muted);
 }
 .tab.active {
-  background: var(--accent-dark);
-  border-color: var(--accent-dark);
-  color: var(--on-accent);
+  background: var(--action-bg);
+  border-color: var(--action-bg);
+  color: var(--action-ink);
   box-shadow: 0 1px 0 rgba(48, 44, 38, 0.12);
 }
 .tab-count {
@@ -2714,10 +2625,6 @@ const templateCount = $derived((draft.customTemplates ?? []).length + packageTem
   grid-template-columns: minmax(180px, 1fr) minmax(130px, 180px) auto;
   gap: 10px;
   align-items: end;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface);
 }
 .workbench-search,
 .workbench-status {
@@ -2871,8 +2778,8 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  margin-top: 6px;
-  padding: 12px 14px;
+  margin-top: 0;
+  padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: color-mix(in srgb, var(--surface) 96%, transparent);
@@ -3136,12 +3043,6 @@ code {
   margin-top: 4px;
 }
 @container schema (width < 900px) {
-  .panel-hero {
-    grid-template-columns: 1fr;
-  }
-  .hero-stats {
-    grid-column: 1;
-  }
   .tab-bar {
     flex-wrap: wrap;
   }
@@ -3152,18 +3053,21 @@ code {
     font-size: 12.5px;
   }
   .workbench-toolbar {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .detail-selected .workbench-search,
+  .detail-selected .workbench-status {
+    display: none;
+  }
+  .advanced-toggle { justify-self: start; }
+  .detail-selected .advanced-toggle { justify-self: end; }
   .quiet.narrow-back {
     display: inline-flex;
     justify-self: start;
     width: auto;
     max-width: max-content;
   }
-  .save-bar {
-    flex-direction: column;
-    align-items: stretch;
-  }
+  .save-bar { flex-wrap: wrap; }
   .save-actions {
     flex-wrap: wrap;
   }

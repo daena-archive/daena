@@ -10,6 +10,7 @@ let {
   review: CheckpointReview;
   choose: (choice: CheckpointChoice | null) => void;
 } = $props();
+const matching = $derived(!review.differences.length && !review.localError && !review.externalError);
 let dialog: HTMLDialogElement;
 let selection = $state<CheckpointChoice | null>(null);
 onMount(() => {
@@ -25,7 +26,10 @@ onMount(() => {
     event.preventDefault();
     choose(null);
   }}>
-  <h2 id="review-heading">{$ui("Review portable files")}</h2>
+  <h2 id="review-heading">{matching ? $ui("Files match") : $ui("Review portable files")}</h2>
+  {#if matching}
+    <p>{$ui("The portable files match your saved work. Daena will back up both copies in {0}, write the local version to disk and update the file inventory.", ".daena/conflicts/")}</p>
+  {:else}
   <p>
     {$ui("Local includes your saved drafts. Portable shows the files on disk. Choose one version for the whole project. Daena will save both copies under {0} before replacing anything.", ".daena/conflicts/")}
   </p>
@@ -47,8 +51,7 @@ onMount(() => {
         </details>
       {/each}
     </section>
-  {:else}
-    <p>{$ui("The file contents match. Keep local to refresh the checkpoint inventory.")}</p>
+  {/if}
   {/if}
   {#if review.localError}<p role="alert">{$ui("Local version unavailable. {0}", review.localError)}</p>{/if}
   {#if review.externalError}<p role="alert">{$ui("Portable version unavailable. {0}", review.externalError)}</p>{/if}
@@ -61,7 +64,9 @@ onMount(() => {
   {/if}
   <footer>
     <button type="button" class="quiet-button" onclick={() => choose(null)}>{$ui("Cancel")}</button>
-    {#if selection}
+    {#if matching}
+      <button type="button" class="primary-button" onclick={() => choose("local")}>{$ui("Back up and refresh files")}</button>
+    {:else if selection}
       <button type="button" class="quiet-button" onclick={() => (selection = null)}>{$ui("Back")}</button>
       <button type="button" class="primary-button" onclick={() => choose(selection)}>{$ui("Save both and apply")}</button>
     {:else}

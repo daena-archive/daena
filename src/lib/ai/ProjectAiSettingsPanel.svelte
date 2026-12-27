@@ -472,7 +472,7 @@ function statusCopy() {
   overflow-wrap: anywhere;
 }
 .ai-state { padding-bottom: 30px; }
-.ai-state h2 { margin: 0; font: var(--type-section); font-size: 1.4375rem; }
+.ai-state h2 { margin: 0; font: var(--type-section); }
 .ai-state .split-heading { align-items: center; flex-wrap: wrap; }
 .ai-state > p {
   margin: 12px 0 0;

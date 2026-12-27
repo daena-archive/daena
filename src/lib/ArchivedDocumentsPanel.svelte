@@ -1,6 +1,7 @@
 <script lang="ts">
+import ProjectSectionHeading from "$lib/shell/ProjectSectionHeading.svelte";
 import { ui } from "$lib/i18n/ui";
-import { Archive, RotateCcw, Trash2 } from "@lucide/svelte";
+import { RotateCcw, Trash2 } from "@lucide/svelte";
 import { onMount, tick } from "svelte";
 import { confirmDialog } from "$lib/dialogs.svelte";
 import { formatRuntimeTimestampLabel } from "$lib/date";
@@ -46,7 +47,7 @@ async function loadArchived() {
   }
 }
 
-let heading: HTMLElement;
+let heading = $state<HTMLElement>();
 let list = $state<HTMLElement>();
 
 async function focusAfterRemoval(index: number) {
@@ -109,26 +110,18 @@ async function purgeEntry(entry: Entity) {
 }
 
 onMount(() => {
-  heading.focus();
+  heading?.focus();
   void loadArchived();
 });
 </script>
 
-<div class="section-heading">
-  <span class="heading-icon"><Archive size={17} /></span>
-  <div>
-    <span class="kicker">{$ui("ARCHIVE")}</span>
-    <h2 bind:this={heading} tabindex="-1">{$ui("Archived entries")}</h2>
-    <p>{$ui("Entries archived from the workspace are kept here until you restore or permanently delete them.")}</p>
-  </div>
-</div>
+<ProjectSectionHeading bind:element={heading} title={$ui("Archived entries")}
+  description={$ui("Entries archived from the workspace are kept here until you restore or permanently delete them.")} />
 
 {#if loading}
   <p class="archive-status">{$ui("Loading archived entries…")}</p>
 {:else if items.length === 0}
-  <section class="operation-card">
-    <p class="archive-empty">{$ui("No archived entries.")}</p>
-  </section>
+  <p class="archive-empty">{$ui("No archived entries.")}</p>
 {:else}
   <section bind:this={list} class="archive-list" aria-label={$ui("Archived entries")}>
     {#each items as entry (entry.id)}
@@ -157,50 +150,12 @@ onMount(() => {
 {/if}
 
 <style>
-.section-heading {
-  display: flex;
-  gap: 14px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-}
-.heading-icon {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  flex: 0 0 38px;
-  border-radius: 10px;
-  background: var(--surface-warm);
-  color: var(--accent-dark);
-}
-.kicker {
-  color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-}
-.section-heading h2 {
-  margin: 4px 0 6px;
-  color: var(--ink);
-  font: 600 19px var(--font-display);
-}
-.section-heading p,
 .archive-status,
 .archive-empty {
   margin: 0;
   color: var(--ink-soft);
   font-size: 12.5px;
   line-height: 1.5;
-}
-.operation-card {
-  display: grid;
-  gap: 14px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface-subtle);
 }
 .archive-list {
   display: grid;

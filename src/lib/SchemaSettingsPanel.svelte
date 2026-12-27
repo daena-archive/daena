@@ -1,11 +1,12 @@
 <script lang="ts">
+import ProjectSectionHeading from "$lib/shell/ProjectSectionHeading.svelte";
 import { manifestText } from "$lib/i18n/manifest-copy";
 import { ui } from "$lib/i18n/ui";
 import ModuleSchemaPanel from "$lib/ModuleSchemaPanel.svelte";
 import type { EntityTemplate, EntityTypeDefinition, FieldDefinition, ModuleSchemaOverlay } from "$lib/project/client";
 import { allowLeaveSchemaEditor } from "$lib/schemaEditorGuard";
 import { projectionLabelsForModuleType } from "$lib/schema-workbench";
-import { AlertTriangle, Puzzle, ChevronLeft, ChevronRight, SlidersHorizontal, Layers } from "@lucide/svelte";
+import { AlertTriangle, Puzzle, ChevronLeft, ChevronRight, Layers } from "@lucide/svelte";
 
 export type SchemaPluginCandidate = {
   id: string;
@@ -90,8 +91,6 @@ let {
   onReassignEntities?: (fromTypeId: string, toTypeId: string) => Promise<void>;
 } = $props();
 
-let editorDirty = $state(false);
-
 const selectedInList = $derived(candidates.some((plugin) => plugin.id === selectedPluginId));
 const showEditor = $derived(Boolean(selectedPluginId && selectedInList && packageManifest));
 const projectionLabelsForType = $derived((typeId: string) => projectionLabelsForModuleType(selectedPluginId, typeId));
@@ -104,28 +103,16 @@ async function selectPlugin(id: string) {
 
 async function clearSelection() {
   if (!(await allowLeaveSchemaEditor())) return;
-  editorDirty = false;
   onDirtyChange?.(false);
   onSelectPlugin(null);
 }
 
-function handleDirtyChange(next: boolean) {
-  editorDirty = next;
-  onDirtyChange?.(next);
-}
 </script>
 
 <section class="schema-settings">
   {#if !showEditor}
-    <div class="settings-section-heading">
-      <div class="heading-icon">
-        <SlidersHorizontal size={16} strokeWidth={1.8} aria-hidden="true" />
-      </div>
-      <div class="heading-copy">
-        <span class="kicker">{$ui("PROJECT STRUCTURE")}</span>
-        <strong>{$ui("Fields & Types")}</strong>
-      </div>
-    </div>
+    <ProjectSectionHeading title={$ui("Fields & Types")}
+      description={$ui("Choose what authors see in this project. Extension defaults stay intact while project-specific types, fields, and templates travel with the project.")} />
 
     {#if !projectOpen}
       <div class="empty-state">
@@ -153,8 +140,11 @@ function handleDirtyChange(next: boolean) {
                 <span class="card-copy">
                   <strong>{$manifestText(plugin.id, "module", plugin.id, plugin.name)}</strong>
                   <span class="card-meta">
-                    <span
-                      >{$ui("{0} Types · {1} Fields · {2} Templates", plugin.typeCount ?? 0, plugin.fieldCount ?? 0, plugin.templateCount ?? 0)}</span>
+                    <span>
+                      {$ui(plugin.typeCount === 1 ? "{0} type" : "{0} types", plugin.typeCount ?? 0)} ·
+                      {$ui(plugin.fieldCount === 1 ? "{0} field" : "{0} fields", plugin.fieldCount ?? 0)} ·
+                      {$ui(plugin.templateCount === 1 ? "{0} template" : "{0} templates", plugin.templateCount ?? 0)}
+                    </span>
                     <span class="card-state" class:is-custom={plugin.customization === "customized"}>
                       {plugin.customization === "customized" ? $ui("Customized") : $ui("Default")}
                     </span>
@@ -209,11 +199,6 @@ function handleDirtyChange(next: boolean) {
         </span>
         {$manifestText(selectedPluginId, "module", selectedPluginId ?? "", selectedPluginName || selectedPluginId || "")}
       </span>
-      {#if editorDirty}
-        <span class="schema-dirty-hint"><span class="dirty-dot" aria-hidden="true"></span> {$ui("Unsaved changes")}</span>
-      {:else}
-        <span class="schema-clean-hint">{$ui("No unsaved changes")}</span>
-      {/if}
     </div>
 
     {#key `${selectedPluginId}:${editorRemountKey}`}
@@ -236,7 +221,7 @@ function handleDirtyChange(next: boolean) {
         {onReloadCurrent}
         {onFetchCurrent}
         {onAdoptCurrentRevision}
-        onDirtyChange={handleDirtyChange} />
+        {onDirtyChange} />
     {/key}
   {/if}
 </section>
@@ -244,48 +229,7 @@ function handleDirtyChange(next: boolean) {
 <style>
 .schema-settings {
   display: grid;
-  gap: 20px;
-}
-.settings-section-heading {
-  display: flex;
-  gap: 14px;
-  align-items: flex-start;
-  padding: 16px 16px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-}
-.heading-icon {
-  flex: 0 0 36px;
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-  box-shadow: 0 1px 0 rgba(48, 44, 38, 0.16);
-}
-.heading-copy {
-  min-width: 0;
-}
-.kicker {
-  display: inline-block;
-  color: var(--accent);
-  font:
-    700 10px/1 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.settings-section-heading strong {
-  display: block;
-  margin-top: 4px;
-  color: var(--ink);
-  font: 600 18px/1.1 var(--font-display, Georgia, serif);
-  letter-spacing: -0.01em;
+  gap: 12px;
 }
 .empty-state {
   display: grid;
@@ -456,14 +400,8 @@ function handleDirtyChange(next: boolean) {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin: -6px 0 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow: 0 4px 18px rgba(48, 44, 38, 0.06);
+  padding-block: 6px;
+  background: var(--surface);
 }
 .crumb-button {
   display: inline-flex;
@@ -508,49 +446,5 @@ function handleDirtyChange(next: boolean) {
   border-radius: 999px;
   background: var(--accent-dark);
   color: var(--on-accent);
-}
-.schema-dirty-hint,
-.schema-clean-hint {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 9px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  font:
-    600 11px Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-}
-.schema-dirty-hint {
-  background: var(--theme-danger-bg, #f8ece8);
-  border-color: var(--danger-line);
-  color: var(--danger);
-}
-.dirty-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: #c35a46;
-  box-shadow: 0 0 0 4px rgba(195, 90, 70, 0.14);
-}
-.schema-clean-hint {
-  background: var(--surface-warm);
-  border-color: var(--line-soft);
-  color: var(--ink-muted);
-}
-@container workbench (max-width: 640px) {
-  .settings-section-heading {
-    padding: 14px 14px 13px;
-  }
-  .schema-plugin-toolbar {
-    gap: 8px;
-  }
-  .schema-dirty-hint,
-  .schema-clean-hint {
-    margin-left: 0;
-  }
 }
 </style>

@@ -32,7 +32,7 @@ import { GRAMMAR_STARTER_STEPS, nextStarterSystem, remainingStarterSystems } fro
 import { emptyGrammarUiState } from "../grammar.ts";
 import { loadGrammarIndex } from "../grammar/repository";
 import { deleteGrammarRecord } from "../grammar/repository";
-import { starterPosition, starterStepLabel } from "../grammar/starter";
+import { starterPosition } from "../grammar/starter";
 import AgreementEditor from "../editor/AgreementEditor.svelte";
 import CustomRuleEditor from "../editor/CustomRuleEditor.svelte";
 import SystemEditor from "../editor/SystemEditor.svelte";
@@ -270,6 +270,7 @@ const editorTitle = $derived.by(() => {
 $effect(() => {
   if (!active) return;
   const crumbs: BreadcrumbItem[] = [];
+  if (grammarUi.starterCurrent) return setBreadcrumbExtra([]);
   if (session) {
     if (section) {
       crumbs.push({
@@ -382,6 +383,7 @@ async function handleExitStarter() {
   persistStarterDismissed(selectedLanguage?.id ?? null, true);
   grammarUi.starterCurrent = undefined;
   grammarUi.editing = null;
+  grammarUi.section = null;
 }
 
 async function handleStartStarter() {
@@ -581,7 +583,7 @@ function removeLink(index: number) {
 <div bind:this={root}>
   <div class="language-toolbar">
     <div class="language-toolbar-title">
-      {#if session}
+      {#if session && !grammarUi.starterCurrent}
         <button type="button" class="language-button secondary" onclick={leaveEditor}>{$pluginText("Back")}</button>
       {/if}
       <h2 id="grammar-editor-heading" tabindex="-1">
@@ -593,10 +595,7 @@ function removeLink(index: number) {
       {/if}
     </div>
     <div class="language-toolbar-actions">
-      {#if grammarUi.starterCurrent && session?.draft.recordKind === "system"}
-        <button type="button" class="language-button secondary" onclick={handleSkip}>{$pluginText("Skip")}</button>
-        <button type="button" class="language-button secondary" onclick={handleExitStarter}>{$pluginText("Exit starter")}</button>
-      {:else if grammarUi.section || grammarUi.editing}
+      {#if !grammarUi.starterCurrent && (grammarUi.section || grammarUi.editing)}
         <button type="button" class="language-button secondary" onclick={handleAllSections}>{$pluginText("All sections")}</button>
       {/if}
     </div>
@@ -618,6 +617,9 @@ function removeLink(index: number) {
     <form class="language-editor" onsubmit={handleSubmit}>
       {#if session.draft.recordKind === "system"}
         {@const systemDraft = session.draft}
+        {#if grammarUi.starterCurrent}
+          <p class="language-empty">{$pluginText("Only Save answer records this step. Skipping or leaving keeps earlier saves.")}</p>
+        {/if}
         <p class="language-empty" role="status">{$pluginText(grammarSystemDescriptor(systemDraft.systemId)?.hint ?? "")}</p>
         {#if systemDraft.status === "not-used"}
           <label class="language-field">
@@ -677,7 +679,7 @@ function removeLink(index: number) {
             {:else}
               <button
                 type="button"
-                class="language-button secondary language-danger"
+                class="language-button secondary"
                 disabled={session.locked}
                 onclick={() => handleStatusChange("not-used")}>{$pluginText("Mark as not used")}</button>
             {/if}
@@ -866,6 +868,17 @@ function removeLink(index: number) {
         </div>
       {/if}
       <div class="language-actions">
+        {#if grammarUi.starterCurrent}
+          <span>
+            <button type="button" class="language-button secondary" disabled={grammarSaving} onclick={leaveEditor}>{$pluginText("Back to section")}</button>
+            <button type="button" class="language-button secondary" disabled={grammarSaving} onclick={handleExitStarter}>{$pluginText("Exit starter")}</button>
+          </span>
+          <span>
+            <button type="button" class="language-button secondary" disabled={grammarSaving} onclick={handleSkip}>{$pluginText("Skip")}</button>
+            <button type="submit" class="language-button" disabled={session.locked || grammarSaving}
+              >{grammarSaving ? $pluginText("Saving…") : $pluginText("Save answer")}</button>
+          </span>
+        {:else}
         <span>
           {#if session.recordId && !session.locked}
             <button
@@ -882,8 +895,19 @@ function removeLink(index: number) {
           <button type="submit" class="language-button" disabled={session.locked || grammarSaving}
             >{grammarSaving ? $pluginText("Saving…") : $pluginText("Save")}</button>
         </span>
+        {/if}
       </div>
     </form>
+  {:else if !grammarUi.section && !grammarUi.query && !grammarUi.starterDismissed && starterRemaining.length && !grammarUi.index.diagnostics.length}
+    <section class="language-empty-card" data-grammar-id="starter" data-guide="language-grammar-starter">
+      <h3>{$pluginText("Start your grammar")}</h3>
+      <p class="language-empty">{$pluginText("Save one answer at a time. You can return to skipped questions later.")}</p>
+      <div class="language-inline">
+        <button type="button" class="language-button" data-grammar-id="starter-start" onclick={handleStartStarter}
+          >{starterRemaining.length === GRAMMAR_STARTER_STEPS.length ? $pluginText("Start") : $pluginText("Continue starter")}</button>
+        <button type="button" class="language-button secondary" onclick={handleDismissStarter}>{$pluginText("Browse all sections")}</button>
+      </div>
+    </section>
   {:else}
     <div class="language-search-row">
       <label class="language-field">
@@ -940,24 +964,8 @@ function removeLink(index: number) {
         <p class="language-empty" role="status">
           {$pluginText("Define how sentences and words behave in this language. You do not need to configure every system.")}
         </p>
-        {#if !grammarUi.starterDismissed && starterRemaining.length > 0}
-          <section class="language-empty-card" data-grammar-id="starter" data-guide="language-grammar-starter">
-            <p class="language-empty" role="status">{$pluginText("Start your grammar")}</p>
-            <p class="language-empty" role="status">
-              {$pluginText("Choose a few foundational systems now. Everything can be changed later.")}
-            </p>
-            <ol class="grammar-starter-list">
-              {#each starterRemaining as systemId (systemId)}
-                <li>{$pluginText(starterStepLabel(systemId))}</li>
-              {/each}
-            </ol>
-            <div class="language-inline">
-              <button type="button" class="language-button" data-grammar-id="starter-start" onclick={handleStartStarter}
-                >{starterRemaining.length === GRAMMAR_STARTER_STEPS.length ? $pluginText("Start") : $pluginText("Continue starter")}</button>
-              <button type="button" class="language-button secondary" onclick={handleDismissStarter}
-                >{$pluginText("I'll configure grammar manually")}</button>
-            </div>
-          </section>
+        {#if starterRemaining.length}
+          <button type="button" class="language-button secondary" data-guide="language-grammar-starter" onclick={handleStartStarter}>{$pluginText("Continue starter")}</button>
         {/if}
         <div class="grammar-cards">
           {#each GRAMMAR_SECTIONS as entry (entry.id)}
@@ -1169,23 +1177,6 @@ function removeLink(index: number) {
   margin-top: 16px;
   min-width: 0;
 }
-.language-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin: 0 -20px -24px;
-  padding: 12px 20px 24px;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 -8px 16px -16px rgba(38, 42, 33, 0.4);
-}
-.language-actions span {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .language-inline {
   display: flex;
   align-items: end;
@@ -1300,10 +1291,6 @@ function removeLink(index: number) {
 .grammar-systems {
   display: grid;
   gap: 8px;
-}
-.grammar-starter-list {
-  margin: 0;
-  padding-left: 1.2em;
 }
 .grammar-diagnostic {
   display: grid;

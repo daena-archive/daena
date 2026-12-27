@@ -882,15 +882,17 @@ async function handleSubmit(event: SubmitEvent) {
         class="language-button secondary"
         disabled={!selectedLanguage || lexiconImporting}
         onclick={() => fileInput?.click()}>{lexiconImporting ? $pluginText("Importing…") : $pluginText("Import JSON")}</button>
+      {#if records.length || filtered}
       <button
         type="button"
         class="language-button"
         data-guide="language-add-word"
         disabled={!selectedLanguage}
         onclick={addWord}>{$pluginText("Add word")}</button>
+      {/if}
     </div>
   </div>
-  {#if selectedLanguage}
+  {#if selectedLanguage && (records.length || filtered)}
     <div class="language-search-row">
       <label class="language-field language-search-field">
         <span>{$pluginText("Search lemma or meaning")}</span>
@@ -1014,23 +1016,6 @@ async function handleSubmit(event: SubmitEvent) {
 <style>
 .language-field-wide {
   grid-column: 1/-1;
-}
-.language-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin: 0 -20px -24px;
-  padding: 12px 20px 24px;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 -8px 16px -16px rgba(38, 42, 33, 0.4);
-}
-.language-actions span {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 .language-danger {
   border-color: var(--danger) !important;

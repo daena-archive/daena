@@ -6158,5 +6158,11 @@
   "Lore library": "伝承ライブラリ",
   "Create an event or add a date to an entry to see it here.": "出来事を作成するか項目に日付を追加すると、ここに表示されます。",
   "Add a Lore entry in Library to start the graph.": "ライブラリで伝承項目を追加するとグラフが表示されます。",
-  "Add a relationship in Details to connect these entries.": "詳細で関係を追加すると項目がつながります。"
+  "Add a relationship in Details to connect these entries.": "詳細で関係を追加すると項目がつながります。",
+  "Sound-pattern notes": "音のパターンに関する注記",
+  "Save answer": "回答を保存",
+  "Back to section": "セクションに戻る",
+  "Browse all sections": "全セクションを見る",
+  "Save one answer at a time. You can return to skipped questions later.": "回答ごとに保存します。スキップした質問には後で戻れます。",
+  "Only Save answer records this step. Skipping or leaving keeps earlier saves.": "このステップは「回答を保存」でのみ記録されます。スキップや終了後も保存済みの回答は残ります。"
 }

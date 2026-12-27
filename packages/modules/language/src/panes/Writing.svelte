@@ -319,7 +319,7 @@ function soundLabel(phoneme: PhonemeOption) {
     <h2>{$pluginText("Writing")}</h2>
   </div>
   <div class="language-toolbar-actions">
-    {#if !orthographyEditorOpen}
+    {#if !orthographyEditorOpen && orthographies.length && !paneLoading}
       <button type="button" class="language-button" disabled={!selectedLanguage} onclick={addOrthography}
         >{$pluginText("Add writing system")}</button>
     {/if}
@@ -806,23 +806,6 @@ function soundLabel(phoneme: PhonemeOption) {
 }
 .character-table textarea {
   resize: vertical;
-}
-.language-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin: 0 -20px -24px;
-  padding: 12px 20px 24px;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 -8px 16px -16px rgba(38, 42, 33, 0.4);
-}
-.language-actions span {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 .language-empty,
 .language-status {

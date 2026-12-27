@@ -369,8 +369,10 @@ async function handleSubmit(event: SubmitEvent) {
     <h2>{$pluginText("Morphology")}</h2>
   </div>
   <div class="language-toolbar-actions">
-    <button type="button" class="language-button" disabled={!selectedLanguage} onclick={addParadigm}
+    {#if paradigms.length && !paradigmEditorOpen && !paneLoading}
+      <button type="button" class="language-button" disabled={!selectedLanguage} onclick={addParadigm}
       >{$pluginText("Add paradigm")}</button>
+    {/if}
   </div>
 </div>
 {#if paneLoading}
@@ -916,23 +918,6 @@ async function handleSubmit(event: SubmitEvent) {
   gap: 16px;
   margin-top: 16px;
   min-width: 0;
-}
-.language-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin: 0 -20px -24px;
-  padding: 12px 20px 24px;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 -8px 16px -16px rgba(38, 42, 33, 0.4);
-}
-.language-actions span {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 .language-danger {
   border-color: var(--danger) !important;

@@ -728,6 +728,14 @@ specialized Overview use the same labels, confirmation text, and mutation
 status. Identity edits refresh the collection, tab title and location tooltip.
 Archive clears specialized state and focuses the remaining collection. Lexicon
 and Grammar record deletion is record management, not entity archive.
+Overview reports save status beside the entry menu, where **Archive** opens
+the confirmation. Each empty list offers its first action beside the explanation.
+Once records exist, the action moves to the toolbar.
+In the Grammar starter, **Save answer** saves the current system and advances.
+**Skip**, **Back to section** and **Exit starter** leave earlier saves intact.
+The leave prompt protects changed answers. **Continue starter** returns to the
+first unconfigured question, including any skipped earlier.
+
 In Lexicon, saving a word without a **Lemma** focuses the required field
 and shows the explanation directly below it. Typing a value clears the error.
 Overview keeps **Native name**, **Language family**, **Writing system**

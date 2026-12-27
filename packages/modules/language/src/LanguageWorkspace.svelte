@@ -296,15 +296,13 @@ $effect(() => {
               <button type="button" class="language-breadcrumb-link" onclick={() => switchPane("overview")}
                 >{selectedLanguage.name}</button>
             </li>
+            {#if breadcrumbExtra.length > 0}
             <li>
               <span class="language-breadcrumb-sep" aria-hidden="true">›</span>
-              {#if breadcrumbExtra.length > 0}
                 <button type="button" class="language-breadcrumb-link" onclick={() => switchPane(pane)}
                   >{$pluginText(PANES.find(([id]) => id === pane)?.[1] ?? "Overview")}</button>
-              {:else}
-                <span class="language-breadcrumb-current">{$pluginText(PANES.find(([id]) => id === pane)?.[1] ?? "Overview")}</span>
-              {/if}
             </li>
+            {/if}
             {#each breadcrumbExtra as item, i (item.label)}
               <li>
                 <span class="language-breadcrumb-sep" aria-hidden="true">›</span>
@@ -450,7 +448,8 @@ $effect(() => {
   border-bottom: 0;
   border-radius: 12px 12px 0 0;
   background: var(--surface);
-  padding: 22px 20px 24px;
+  padding: 0 20px;
+  scroll-padding-block: 64px 110px;
   box-shadow: var(--shadow-sm, 0 2px 8px rgba(38, 42, 33, 0.05));
   box-sizing: border-box;
 }
@@ -461,11 +460,8 @@ $effect(() => {
     flex-direction: column;
     overflow: auto;
   }
-  .language-main {
-    min-height: 34rem;
-  }
   .language-panel {
-    min-height: auto;
+    min-height: 0;
   }
   .language-empty-screen {
     min-height: 420px;
@@ -503,6 +499,7 @@ $effect(() => {
   outline: 0;
 }
 .language-main-header {
+  padding-top: 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -573,8 +570,7 @@ $effect(() => {
   margin: 0 -20px 16px;
   padding: 7px 20px;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  backdrop-filter: blur(14px);
+  background: var(--surface);
 }
 .language-tabs button {
   min-height: var(--control-min-height, 34px);
@@ -674,10 +670,10 @@ $effect(() => {
   justify-content: center;
   min-height: 34px;
   padding: 0 12px;
-  border: 1px solid var(--accent-dark);
-  border-radius: 8px;
-  background: var(--accent-dark);
-  color: #fff;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  background: var(--action-bg);
+  color: var(--action-ink);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -687,7 +683,8 @@ $effect(() => {
 }
 :global(.language-button.secondary) {
   background: transparent;
-  color: var(--accent-dark);
+  border-color: var(--control-border);
+  color: var(--ink);
 }
 :global(.language-button.secondary:hover) {
   background: var(--surface-muted);
@@ -698,7 +695,7 @@ $effect(() => {
   filter: none;
 }
 :global(.language-button:focus-visible) {
-  outline: 3px solid rgba(180, 119, 63, 0.24);
+  outline: 2px solid var(--focus-ring-strong);
   outline-offset: 2px;
 }
 :global(.language-danger) {
@@ -906,9 +903,21 @@ $effect(() => {
   cursor: pointer;
 }
 :global(.language-mode-toggle[aria-pressed="true"]) {
-  border-color: var(--theme-warning-border, #d8c3a5);
-  background: var(--accent-dark);
-  color: var(--on-accent, #fff);
+  border-color: var(--accent);
+  background: var(--selection-bg);
+  color: var(--ink);
+  font-weight: 600;
+}
+:global(.language-mode-toggle[aria-pressed="true"])::before {
+  content: "\2713";
+  margin-right: 6px;
+}
+.language-pane {
+  flex: none;
+  padding-bottom: 24px;
+}
+.language-pane:has(:global(.language-actions)) {
+  padding-bottom: 0;
 }
 :global(.language-actions) {
   position: sticky;
@@ -918,14 +927,15 @@ $effect(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 12px;
-  padding: 12px 0 4px;
+  margin: 0 -20px;
+  padding: 12px 20px;
   border-top: 1px solid var(--line-soft, var(--line));
   background: var(--surface);
   flex-wrap: wrap;
 }
 :global(.language-actions > span) {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 @media (max-width: 760px) {
@@ -936,12 +946,6 @@ $effect(() => {
   :global(.language-section-grid) {
     grid-template-columns: 1fr;
   }
-  :global(.language-actions) {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  :global(.language-actions > span) {
-    flex-direction: column;
-  }
+
 }
 </style>

@@ -308,10 +308,10 @@ function handleNotesSubmit(event: SubmitEvent) {
         class="language-mode-toggle"
         aria-pressed={beginnerMode}
         onclick={() => (beginnerMode = !beginnerMode)}>{$pluginText("Beginner mode")}</button>
+      {#if phonemes.length && !paneLoading}
       <button
         type="button"
         class="language-button secondary"
-        disabled={!selectedLanguage || phonemes.length === 0}
         onclick={() => (chartsOpen = true)}>{$pluginText("View charts")}</button>
       <button
         type="button"
@@ -319,6 +319,7 @@ function handleNotesSubmit(event: SubmitEvent) {
         data-guide="language-add-sound"
         disabled={!selectedLanguage}
         onclick={addPhoneme}>{$pluginText("Add sound")}</button>
+      {/if}
     {/if}
   </div>
 </div>
@@ -486,7 +487,7 @@ function handleNotesSubmit(event: SubmitEvent) {
     <summary>
       <span class="language-sounds-notes-title">
         <strong>{$pluginText("Phonology notes")}</strong>
-        <span>{$pluginText("Optional sound-pattern notes")}</span>
+        <span>{$pluginText("Sound-pattern notes")}</span>
       </span>
       <span class="language-sounds-notes-meta">{phonologyRecord ? $pluginText("Saved") : $pluginText("Optional")}</span>
     </summary>
@@ -531,7 +532,7 @@ function handleNotesSubmit(event: SubmitEvent) {
         {$pluginText("No sounds yet. Add consonants and vowels; charts stay empty until place, manner, height, or backness is filled in.")}
       </p>
       <div class="language-inline">
-        <button type="button" class="language-button" onclick={addPhoneme}>{$pluginText("Add first sound")}</button>
+        <button type="button" class="language-button" data-guide="language-add-sound" onclick={addPhoneme}>{$pluginText("Add first sound")}</button>
       </div>
     </div>
   {:else}
@@ -945,23 +946,6 @@ function handleNotesSubmit(event: SubmitEvent) {
   gap: 16px;
   margin-top: 16px;
   min-width: 0;
-}
-.language-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin: 0 -20px -24px;
-  padding: 12px 20px 24px;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 -8px 16px -16px rgba(38, 42, 33, 0.4);
-}
-.language-actions span {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 .language-danger {
   border-color: var(--danger) !important;

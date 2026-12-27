@@ -3,7 +3,7 @@ import { ui } from "$lib/i18n/ui";
 import type { Snippet } from "svelte";
 import { ENTITY_ACTIONS } from "../entity-lifecycle/vocabulary.ts";
 
-let { name, onEdit, children }: { name: string; onEdit: () => void; children: Snippet } = $props();
+let { name, onEdit, children }: { name: string; onEdit?: () => void; children: Snippet } = $props();
 let open = $state(false);
 let trigger: HTMLButtonElement;
 let root: HTMLDivElement;
@@ -53,7 +53,7 @@ $effect(() => {
   {#if open}
     <!-- Return focus before either command opens its dialog. -->
     <div class="commands" onclickcapture={dismiss}>
-      <button type="button" onclick={onEdit}>{ENTITY_ACTIONS.editIdentity}</button>
+      {#if onEdit}<button type="button" onclick={onEdit}>{ENTITY_ACTIONS.editIdentity}</button>{/if}
       {@render children()}
     </div>
   {/if}

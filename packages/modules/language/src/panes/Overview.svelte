@@ -1,4 +1,5 @@
 <script lang="ts">
+import EntryActions from "../../../../../src/lib/editor/EntryActions.svelte";
 import { untrack } from "svelte";
 import { messages } from "../../../../../src/lib/i18n/index.ts";
 import { pluginText } from "../i18n.ts";
@@ -373,7 +374,7 @@ let status = $derived.by(() => {
 
 <div class="language-toolbar">
   <div class="language-toolbar-title">
-    <h2>{$pluginText("Overview")}</h2>
+    {#if selectedLanguage}<h2>{selectedLanguage.name}</h2>{/if}
   </div>
   <div class="language-toolbar-actions">
     {#if selectedLanguage && (overviewDirty || overviewError)}
@@ -385,6 +386,12 @@ let status = $derived.by(() => {
     {/if}
     <span class="language-overview-status" role="status" aria-live="polite" data-state={status.state}
       >{$pluginText(status.text)}</span>
+    {#if selectedLanguage && overviewEntity && !overviewLoading}
+      <EntryActions name={selectedLanguage.name}>
+        <button type="button" disabled={overviewSaving || overviewDeleting}
+          onclick={archiveOverviewLanguage}>{$pluginText(archivePendingLabel(overviewDeleting))}</button>
+      </EntryActions>
+    {/if}
   </div>
 </div>
 {#if !selectedLanguage}
@@ -400,11 +407,6 @@ let status = $derived.by(() => {
         <div>
           <h3>{$pluginText("Language identity")}</h3>
         </div>
-        <button
-          type="button"
-          class="language-button secondary language-danger language-overview-archive-btn"
-          disabled={overviewSaving || overviewDeleting}
-          onclick={archiveOverviewLanguage}>{$pluginText(archivePendingLabel(overviewDeleting))}</button>
       </div>
       <label class="language-field">
         <span>{$pluginText("Language name")}</span>
@@ -531,9 +533,6 @@ let status = $derived.by(() => {
   font-size: 20px;
   margin: 0;
 }
-.language-overview-archive-btn {
-  flex-shrink: 0;
-}
 .language-overview-section {
   display: flex;
   flex-direction: column;
@@ -610,18 +609,10 @@ let status = $derived.by(() => {
   border-radius: 12px;
   background: var(--surface-muted);
 }
-.language-danger {
-  border-color: var(--danger) !important;
-  color: var(--danger) !important;
-  background: transparent;
-}
 @media (max-width: 760px) {
   .language-overview-identity-header {
     flex-direction: column;
     gap: 12px;
-  }
-  .language-overview-archive-btn {
-    width: 100%;
   }
   .language-overview-fields {
     grid-template-columns: 1fr;

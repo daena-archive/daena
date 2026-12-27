@@ -83,6 +83,12 @@ jobs:
             suffix: windows-x86_64
             archive: zip
 
+          - label: Windows ARM64
+            runner: windows-11-arm
+            bundle: nsis
+            suffix: windows-aarch64
+            archive: zip
+
           - label: macOS Apple Silicon
             runner: macos-15
             bundle: dmg
@@ -93,6 +99,12 @@ jobs:
             runner: ubuntu-22.04
             bundle: appimage
             suffix: linux-x86_64
+            archive: tar.gz
+
+          - label: Linux ARM64
+            runner: ubuntu-22.04-arm
+            bundle: appimage
+            suffix: linux-aarch64
             archive: tar.gz
 
     runs-on: ${{ matrix.runner }}
@@ -110,6 +122,18 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify native build architecture
+        shell: bash
+        env:
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          if [[ "${host%%-*}" != "${SUFFIX##*-}" ]]; then
+            echo "::error::Rust host $host does not match $SUFFIX."
+            exit 1
+          fi
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -254,7 +278,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          expected=(windows-x86_64.zip macos-aarch64.zip linux-x86_64.tar.gz)
+          expected=(
+            windows-x86_64.zip windows-aarch64.zip
+            macos-aarch64.zip
+            linux-x86_64.tar.gz linux-aarch64.tar.gz
+          )
           for suffix in "${expected[@]}"; do
             asset="release-files/daena-${TAG}-${suffix}"
             if [[ ! -s "$asset" ]]; then
@@ -282,7 +310,7 @@ jobs:
 
           Daena Archive is currently distributed without a code-signing certificate, so your operating system may warn you when launching it.
 
-          **macOS**
+          **macOS (Apple Silicon only)**
 
           If macOS blocks the application, run the following command in Terminal:
 
@@ -292,13 +320,15 @@ jobs:
 
           Then launch Daena Archive normally.
 
-          **Windows**
+          **Windows (x86_64 and ARM64)**
+
+          Check **Settings → System → About → System type**. Choose `windows-aarch64.zip` for ARM64 or `windows-x86_64.zip` for Intel or AMD. Extract the ZIP and run the installer.
 
           Windows may display a **Microsoft Defender SmartScreen** warning because the application is not yet code-signed. Click **More info**, then **Run anyway** to launch Daena Archive.
 
-          **Linux x86_64**
+          **Linux (x86_64 and ARM64)**
 
-          Extract the archive ending in `-linux-x86_64.tar.gz`. Open a terminal in the extracted folder and run `./Daena.AppImage`. If you get a permission error, run `chmod +x Daena.AppImage` and try again.
+          Run `uname -m` and extract the matching archive, `linux-x86_64.tar.gz` or `linux-aarch64.tar.gz`. Open a terminal in the extracted folder and run `./Daena.AppImage`. If you get a permission error, run `chmod +x Daena.AppImage` and try again.
           EOF
 
       - name: Publish release atomically

@@ -29,13 +29,16 @@ Some features described here may be ahead of the latest release.
 ## Download
 
 Choose a build from [GitHub Releases](https://github.com/daena-archive/daena/releases)
-and extract the archive.
+and extract the archive. Windows and Linux ARM64 builds start with the next
+alpha after `v0.1.0-alpha.8`. Intel Macs are unsupported.
 
 | Platform | Archive ending | Open |
 | --- | --- | --- |
 | macOS on Apple Silicon | `macos-aarch64.zip` | The `.dmg` disk image |
 | Windows x86_64 | `windows-x86_64.zip` | The `.exe` installer |
+| Windows ARM64 | `windows-aarch64.zip` | The `.exe` installer |
 | Linux x86_64 | `linux-x86_64.tar.gz` | Run `./Daena.AppImage` |
+| Linux ARM64 | `linux-aarch64.tar.gz` | Run `./Daena.AppImage` |
 
 See the release notes for first-launch instructions or [build from source](README.DEV.md#setup).
 

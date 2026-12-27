@@ -37,11 +37,11 @@ revoked asset and registered-publisher review of the replacement.
 
 ## E8 — Qualify the desktop release
 
-Use the Windows x64 installer and Linux x86_64 AppImage from the
+Test the Windows installer and Linux AppImage on both x86_64 and ARM64 using the
 [release workflow](../../.github/workflows/release.yml). Repeat [E1](#reference-extension--continuity-tracker) and
 [E5](#e4-and-e5--catalog-and-live-updates) with a clean profile and two disposable projects. Exercise the native
 picker, webview teardown and recovery with networking disabled as well
-as the live catalog online. On macOS, finish the accessibility checks
+as the live catalog online. On Apple Silicon Macs, finish the accessibility checks
 with the shipping configuration and the outstanding E6 interruptions.
 Block sign-off on lost or misdirected edits, access or isolation errors,
 crashes and blocked workflows.

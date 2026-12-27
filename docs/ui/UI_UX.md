@@ -58,6 +58,10 @@ destination. Canceling leaves the launcher and project files unchanged.
 
 ## Appearance
 
+**Settings → General** controls display language, color mode, the application
+theme pack and the release channel on this computer. Removing a recent
+project clears its shortcut and leaves the project folder intact.
+
 The launcher uses the application theme. An open project can follow that
 choice or override it. The shell and bundled views update together when the
 mode or pack changes. A pack can supply a usable button color that is too

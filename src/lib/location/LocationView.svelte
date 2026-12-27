@@ -333,15 +333,11 @@ interface Props {
     beforeVisibleSettingsNavigate: (next: SettingsSection | null) => Promise<boolean>;
     beforeVisibleProjectNavigate: (next: ProjectSection | null) => Promise<boolean>;
     removeRecentProject: (root: string) => void;
-    resolvedSwatchTokens: () => { accent: string; surface: string; canvas: string };
     themePackChoices: () => {
       pluginId: string;
       themeId: string;
       name: string;
       pluginName: string;
-      accent: string;
-      surface: string;
-      canvas: string;
     }[];
     updateThemePreference: (preference: ThemePreference) => void;
     updateProjectThemePack: (next: ProjectThemePack) => Promise<void>;
@@ -834,11 +830,7 @@ function observePanel(panel: HTMLElement) {
       onThemeChange={administration.updateThemePreference}
       {themePack}
       themePacks={administration.themePackChoices()}
-      defaultSwatch={{
-        accent: administration.resolvedSwatchTokens().accent,
-        surface: administration.resolvedSwatchTokens().surface,
-        canvas: administration.resolvedSwatchTokens().canvas,
-      }}
+      projectOverride={!!projectInfo && projectThemePack.mode !== "follow"}
       onThemePackChange={administration.updateThemePack}
       {updateChannelPreference}
       onUpdateChannelChange={administration.updateUpdateChannelPreference}

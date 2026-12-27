@@ -1,4 +1,7 @@
 {
+  "Applies to all projects on this computer": "この端末のすべてのプロジェクトに適用されます",
+  "This project uses its own theme pack setting.": "このプロジェクトには個別のテーマパック設定があります。",
+  "Release channel": "リリースチャンネル",
   "This replaces the current project’s entries, links, documents and assets. Use only in a disposable test project.": "現在のプロジェクトの項目、リンク、文書、素材を置き換えます。破棄してもよいテスト用プロジェクトでのみ使用してください。",
   "Replace project content with test data. To explore a separate copy, use Explore Eldermere on the launcher.": "プロジェクトの内容をテストデータに置き換えます。別のコピーを開くには起動画面の「Eldermere を探索」を使ってください。",
   "Replace project content": "プロジェクトの内容を置き換える",

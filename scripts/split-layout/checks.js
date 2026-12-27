@@ -635,7 +635,7 @@ async function run() {
   pane.style.paddingInline = "";
   await test(
     Settings,
-    { themePreference: "system", updateChannelPreference: "alpha", defaultSwatch: {}, recentProjects: [] },
+    { themePreference: "system", updateChannelPreference: "alpha", recentProjects: [] },
     () => {
       [".settings-layout", ".theme-options button.active", ".update-channel-options button.active"].forEach(fits);
     },

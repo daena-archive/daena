@@ -102,7 +102,10 @@ const settings = mount(Settings, {
   props: Object.assign(props, {
     version: available.current,
     recentProjects: [],
-    defaultSwatch: {},
+    themePreference: "light",
+    onThemeChange: (mode) => { props.themePreference = mode; },
+    themePacks: [{ pluginId: "skins", themeId: "winter", name: "Winter", pluginName: "Skins" }],
+    onThemePackChange: (pack) => { props.themePack = pack; },
     onUpdateChannelChange: (channel) => {
       props.updateChannelPreference = channel;
     },
@@ -118,6 +121,18 @@ const click = async (label) => {
   button(label).click();
   await settle();
 };
+await click("System");
+assert.equal(button("System").getAttribute("aria-pressed"), "true");
+const pack = target.querySelector(".settings-panel section label:last-of-type select");
+pack.value = "0";
+pack.dispatchEvent(new window.Event("change", { bubbles: true }));
+await settle();
+assert.equal(props.themePack.themeId, "winter");
+assert.equal(props.themePreference, "system");
+pack.value = "-1";
+pack.dispatchEvent(new window.Event("change", { bubbles: true }));
+await settle();
+assert.equal(props.themePack, null);
 const status = () => target.querySelector(".update-status").textContent.trim();
 await click("Check for update");
 assert.equal(button("Checking…").disabled, true);

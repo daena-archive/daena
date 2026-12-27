@@ -170,7 +170,6 @@ const settings = mount(Settings, {
     aiSettings,
     actions,
     recentProjects: [],
-    defaultSwatch: {},
     version: "test",
   },
 });

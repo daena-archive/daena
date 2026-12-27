@@ -275,7 +275,6 @@ import {
   type ThemePackRef,
   type ThemePreference,
 } from "$lib/theme";
-import { BUILTIN_THEME_TOKENS } from "../../packages/plugin-sdk/src/generated.ts";
 import {
   GREGORIAN_CALENDAR_ID,
   compareRuntimeTimestamps,
@@ -2997,25 +2996,13 @@ function applyCurrentAppearance(
   });
 }
 
-function resolvedSwatchTokens() {
-  return BUILTIN_THEME_TOKENS[resolveTheme(themePreference, matchMedia("(prefers-color-scheme: dark)").matches)];
-}
-
 function themePackChoices() {
-  const fallback = resolvedSwatchTokens();
-  const resolved = resolveTheme(themePreference, matchMedia("(prefers-color-scheme: dark)").matches);
-  return themePacks.map((pack) => {
-    const tokens = pack.tokens[resolved] ?? {};
-    return {
-      pluginId: pack.pluginId,
-      themeId: pack.themeId,
-      name: $manifestText(pack.pluginId, "theme", pack.themeId, pack.name),
-      pluginName: $manifestText(pack.pluginId, "module", pack.pluginId, pack.pluginName),
-      accent: tokens.accent ?? fallback.accent,
-      surface: tokens.surface ?? fallback.surface,
-      canvas: tokens.canvas ?? fallback.canvas,
-    };
-  });
+  return themePacks.map((pack) => ({
+    pluginId: pack.pluginId,
+    themeId: pack.themeId,
+    name: $manifestText(pack.pluginId, "theme", pack.themeId, pack.name),
+    pluginName: $manifestText(pack.pluginId, "module", pack.pluginId, pack.pluginName),
+  }));
 }
 
 function updateThemePreference(preference: ThemePreference) {
@@ -6324,7 +6311,6 @@ function locationActions(loc: LocationStore) {
       beforeVisibleSettingsNavigate: (next: SettingsSection | null) => beforeVisibleSettingsNavigate(next, loc),
       beforeVisibleProjectNavigate: (next: ProjectSection | null) => beforeVisibleProjectNavigate(next, loc),
       removeRecentProject,
-      resolvedSwatchTokens,
       themePackChoices,
       updateThemePreference,
       updateProjectThemePack,

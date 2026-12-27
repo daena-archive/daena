@@ -402,11 +402,18 @@ footer { margin-top: 16px; }
 .workspace {
   grid-template-columns: 18px minmax(0, 25%) minmax(0, 1fr) auto 14px;
 }
+@media (max-height: 875px) {
+  .project-home {
+    --section-gap: 20px;
+    --shortcut-height: 46px;
+    padding-block: 40px 16px;
+  }
+}
 @media (max-height: 830px) {
   .project-home {
     --section-gap: 18px;
     --shortcut-height: 44px;
-    padding-block: 36px 16px;
+    padding-top: 36px;
   }
   header { padding-bottom: 15px; }
   .continue { padding-bottom: 12px; }

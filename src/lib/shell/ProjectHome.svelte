@@ -1,46 +1,59 @@
+<script module lang="ts">
+import type { Entity, EntityTypeColor, IconRef } from "$lib/project/client";
+
+interface HomeIcon {
+  icon: IconRef;
+  iconColor: EntityTypeColor;
+  pluginId: string | null;
+}
+
+export interface HomeCreation {
+  shortcuts: (HomeIcon & { key: string; label: string; description: string })[];
+  hasTemplates: boolean;
+  canLinkPerson: boolean;
+}
+</script>
+
 <script lang="ts">
+import { tick } from "svelte";
+import {
+  ArrowRight, CalendarRange, Castle, ChevronDown, ChevronRight, Columns2,
+  Languages, Layers, Library, Map as MapIcon, Pencil,
+} from "@lucide/svelte";
 import { messages } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
-import type { Entity, EntityTypeColor, IconRef } from "$lib/project/client";
 import type { WorkspaceSection } from "$lib/modules/workspace";
+import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
-import {
-  CalendarRange,
-  Boxes,
-  Castle,
-  ChevronRight,
-  Clock3,
-  GitBranch,
-  Languages,
-  Library,
-  Map as MapIcon,
-  Pencil,
-  Plus,
-} from "@lucide/svelte";
 
-export interface ProjectHomeWorkspace {
+interface ProjectHomeWorkspace {
   section: WorkspaceSection;
   title: string;
   description: string;
   count: number;
 }
 
-export interface ProjectHomeRecent {
+interface ProjectHomeRecent extends HomeIcon {
   entity: Entity;
-  icon: IconRef;
-  iconColor: EntityTypeColor;
-  pluginId: string | null;
   typeLabel: string;
   updatedLabel: string;
+  openLabel: string;
+  available: boolean;
 }
 
 let {
   projectName,
+  isMac,
+  creation,
+  diagnostic,
+  missingExtensions,
   activeEntityCount,
   snapshotChangeCount,
   workspaces,
   recents,
   onNewEntry,
+  onCreate,
+  onReview,
   onSnapshots,
   onProjectCenter,
   onExtensions,
@@ -48,388 +61,387 @@ let {
   onOpenEntity,
 }: {
   projectName: string;
+  isMac: boolean;
+  creation: HomeCreation;
+  diagnostic: string;
+  missingExtensions: boolean;
   activeEntityCount: number;
   snapshotChangeCount: number;
   workspaces: ProjectHomeWorkspace[];
   recents: ProjectHomeRecent[];
-  onNewEntry: () => void;
+  onNewEntry: (event: MouseEvent) => void;
+  onCreate: (key: string) => void;
+  onReview: () => void;
   onSnapshots: () => void;
   onProjectCenter: () => void;
   onExtensions: () => void;
   onOpenWorkspace: (section: WorkspaceSection) => void;
-  onOpenEntity: (entity: Entity) => void;
+  onOpenEntity: (entity: Entity, intent: OpenIntent) => void;
 } = $props();
 
-function sectionIcon(section: WorkspaceSection) {
-  if (section === "lore") return Library;
-  if (section === "timeline") return CalendarRange;
-  if (section === "writing") return Pencil;
-  if (section === "language") return Languages;
-  if (section === "houses") return Castle;
-  return MapIcon;
+const id = $props.id();
+const latest = $derived(recents[0]);
+const empty = $derived(!activeEntityCount);
+const sectionIcons = {
+  lore: Library, timeline: CalendarRange, writing: Pencil,
+  language: Languages, houses: Castle, maps: MapIcon,
+};
+let browsing = $state(false);
+let directory = $state<HTMLElement>();
+
+async function toggleWorkspaces() {
+  browsing = !browsing;
+  await tick();
+  if (browsing) directory?.scrollIntoView({ block: "nearest" });
+}
+
+function open(recent: ProjectHomeRecent, event: MouseEvent) {
+  if (event.button !== 0 && event.button !== 1) return;
+  event.preventDefault();
+  if (recent.available) onOpenEntity(recent.entity, openIntent(event, isMac));
+  else onExtensions();
 }
 </script>
 
-<section class="project-home" aria-labelledby="project-home-title">
-  <div class="project-home-hero">
-    <div class="project-home-heading">
-      <span class="overline">{$messages.workspace.projectHome}</span>
-      <h1 id="project-home-title">{projectName}</h1>
-      <p>{$messages.workspace.homeDescription}</p>
-    </div>
-    <div class="project-home-actions">
-      {#if workspaces.length > 0 && (activeEntityCount || recents.length)}
-        <button type="button" class="primary-button" onclick={onNewEntry}
-          ><Plus size={14} strokeWidth={1.8} aria-hidden="true" /> {$messages.workspace.newEntry}</button>
-      {/if}
-      <button type="button" class="quiet-button" onclick={onSnapshots}
-        ><GitBranch size={14} strokeWidth={1.8} aria-hidden="true" /> {$messages.workspace.snapshots}</button>
-      <button type="button" class="quiet-button" onclick={onProjectCenter}
-        ><Boxes size={14} strokeWidth={1.8} aria-hidden="true" /> {$messages.workspace.project}</button>
-    </div>
-  </div>
+{#snippet glyph(item: HomeIcon, size: number)}
+  <EntityGlyph icon={item.icon} iconColor={item.iconColor} pluginId={item.pluginId} {size} box={size} />
+{/snippet}
 
-  {#if recents.length}
-    <section class="project-home-section" aria-labelledby="recent-work-title">
-      <div class="project-home-section-heading">
-        <div>
-          <span class="panel-kicker">{$messages.workspace.continueWork}</span>
-          <h2 id="recent-work-title">{$messages.workspace.recentlyUpdated}</h2>
+<section class="project-home" class:empty aria-labelledby="{id}-title">
+  <header>
+    <h1 id="{id}-title">{projectName}</h1>
+    <div class="project-actions">
+      <button type="button" class="text-action" onclick={onProjectCenter}>{$ui("Project settings")}</button>
+      <span aria-hidden="true">·</span>
+      <button type="button" class="text-action" onclick={onSnapshots}>{$messages.workspace.snapshots}</button>
+    </div>
+  </header>
+
+  {#if diagnostic}
+    <div class="notice" role="alert">
+      <span>{diagnostic}</span>
+      <button type="button" class="quiet-button" onclick={onReview}>{$ui("Review portable files")}</button>
+    </div>
+  {/if}
+  {#if missingExtensions}
+    <div class="notice" role="status">
+      <span>{$ui("Missing extensions")}</span>
+      <button type="button" class="quiet-button" onclick={onExtensions}>{$messages.workspace.openExtensions}</button>
+    </div>
+  {/if}
+
+  {#if latest}
+    <section class="continue" aria-labelledby="{id}-continue">
+      <h2 id="{id}-continue">{$ui("Continue working")}</h2>
+      <div class="featured">
+        <div class="identity">
+          {@render glyph(latest, 22)}
+          <div id="{id}-latest">
+            <strong>{latest.entity.name}</strong>
+            <div class="metadata">
+              <span>{latest.typeLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span>{$ui("Updated {0}", latest.updatedLabel)}</span>
+            </div>
+          </div>
         </div>
-        <small>{$messages.workspace.allWorkspaces}</small>
+        {#if latest.available}
+          <div class="entry-actions">
+            <button
+              type="button"
+              class="text-action"
+              aria-describedby="{id}-latest"
+              onclick={() => onOpenEntity(latest.entity, "side")}>
+              <Columns2 size={14} aria-hidden="true" /> {$ui("Open to the side")}
+            </button>
+            <button
+              type="button"
+              class="primary-button"
+              aria-describedby="{id}-latest"
+              onclick={(event) => open(latest, event)}
+              onauxclick={(event) => open(latest, event)}>
+              {latest.openLabel} <ArrowRight size={14} aria-hidden="true" />
+            </button>
+          </div>
+        {:else}
+          <div class="entry-actions">
+            <span>{$ui("Workspace unavailable")}</span>
+            <button type="button" class="quiet-button" onclick={onExtensions}>{$messages.workspace.openExtensions}</button>
+          </div>
+        {/if}
       </div>
-      <div class="project-home-recents">
-        {#each recents as recent}
-          <button type="button" class="project-home-recent" onclick={() => onOpenEntity(recent.entity)}>
-            <EntityGlyph
-              icon={recent.icon}
-              iconColor={recent.iconColor}
-              pluginId={recent.pluginId}
-              size={14}
-              box={30} />
-            <span>
-              <strong>{recent.entity.name}</strong>
-              <small>{recent.typeLabel} · {recent.updatedLabel}</small>
-            </span>
-            <Clock3 class="project-home-card-icon" size={14} strokeWidth={1.8} aria-hidden="true" />
+    </section>
+  {/if}
+
+  <section class="start" aria-labelledby="{id}-start">
+    {#if creation.hasTemplates}
+      <h2 id="{id}-start">{empty ? $ui("Where would you like to begin?") : $ui("Start something new")}</h2>
+      {#if empty && creation.canLinkPerson}
+        <p>{$ui("Link a character to your draft by typing @ and their name.")}</p>
+      {/if}
+      <div class="rows">
+        {#each creation.shortcuts as shortcut (shortcut.key)}
+          <button
+            type="button"
+            class="row shortcut"
+            onclick={(event) => {
+              event.currentTarget.focus();
+              onCreate(shortcut.key);
+            }}>
+            {@render glyph(shortcut, 18)}
+            <strong>{shortcut.label}</strong>
+            <span>{shortcut.description}</span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        {/each}
+        <button type="button" class="row shortcut" onclick={onNewEntry}>
+          <Layers size={18} aria-hidden="true" />
+          <strong>{$ui("All templates")}</strong>
+          <span>{creation.shortcuts.length
+            ? $ui("Browse the other entry types in this project.")
+            : $ui("Browse the entry types in this project.")}</span>
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+      </div>
+    {:else}
+      <h2 id="{id}-start">{workspaces.length ? $ui("No templates available") : $messages.workspace.noWorkspaces}</h2>
+      <p>{workspaces.length ? $ui("Enable a module with a creation template to get started.") : $messages.workspace.enableWorkspace}</p>
+      <button type="button" class="quiet-button" onclick={onExtensions}>{$messages.workspace.openExtensions}</button>
+    {/if}
+  </section>
+
+  {#if recents.length > 1}
+    <section class="edits" aria-labelledby="{id}-edits">
+      <h2 id="{id}-edits">{$ui("Recent edits")}</h2>
+      <div class="rows">
+        {#each recents.slice(1) as recent (recent.entity.id)}
+          <button
+            type="button"
+            class="row recent"
+            onclick={(event) => open(recent, event)}
+            onauxclick={(event) => open(recent, event)}>
+            {@render glyph(recent, 16)}
+            <strong>{recent.entity.name}</strong>
+            <span>{recent.typeLabel}</span>
+            {#if recent.available}
+              <span class="date">{recent.updatedLabel}</span>
+            {:else}
+              <span class="recovery" title={$ui("Workspace unavailable")}>{$messages.workspace.openExtensions}</span>
+            {/if}
+            <ChevronRight size={14} aria-hidden="true" />
           </button>
         {/each}
       </div>
     </section>
-  {:else if workspaces.length && !activeEntityCount}
-    <div class="project-home-empty">
-      <strong>{$ui("Create your first entry")}</strong>
-      <p>{$ui("Choose a template to start writing or building your world.")}</p>
-      <button type="button" class="primary-button" onclick={onNewEntry}>{$ui("New entry")}</button>
-    </div>
   {/if}
 
-  <div class="project-home-stats" aria-label={$messages.workspace.projectSummary}>
-    <div>
-      <strong>{activeEntityCount}</strong>
-      <span>{$ui(activeEntityCount === 1 ? "active entry" : "active entries")}</span>
-    </div>
-    <div>
-      <strong>{workspaces.length}</strong>
-      <span>{$ui(workspaces.length === 1 ? "enabled workspace" : "enabled workspaces")}</span>
-    </div>
-    <div class:attention={snapshotChangeCount > 0}>
-      <strong>{snapshotChangeCount}</strong>
-      <span>{$ui(snapshotChangeCount === 1 ? "snapshot-ready change" : "snapshot-ready changes")}</span>
-    </div>
-  </div>
-
-  <section class="project-home-section" aria-labelledby="home-workspaces-title">
-    <div class="project-home-section-heading">
-      <div>
-        <span class="panel-kicker">{$messages.workspace.workspaces}</span>
-        <h2 id="home-workspaces-title">{$messages.workspace.chooseWorkspace}</h2>
+  {#if activeEntityCount || workspaces.length || snapshotChangeCount}
+    <footer>
+      <div class="counts" role="group" aria-label={$messages.workspace.projectSummary}>
+        {#if activeEntityCount}
+          <span>{activeEntityCount === 1 ? $ui("{0} active entry", activeEntityCount) : $ui("{0} active entries", activeEntityCount)}</span>
+        {/if}
+        {#if workspaces.length}
+          <span>{workspaces.length === 1 ? $ui("{0} workspace", workspaces.length) : $ui("{0} workspaces", workspaces.length)}</span>
+        {/if}
+        {#if snapshotChangeCount}
+          <span>{snapshotChangeCount === 1 ? $ui("{0} snapshot-ready change", snapshotChangeCount) : $ui("{0} snapshot-ready changes", snapshotChangeCount)}</span>
+        {/if}
       </div>
-      <small>{$messages.workspace.enabledOnly}</small>
+      {#if workspaces.length}
+        <button
+          type="button"
+          class="text-action"
+          aria-expanded={browsing}
+          aria-controls="{id}-workspaces"
+          onclick={toggleWorkspaces}>
+          {$ui("Browse workspaces")}
+          {#if browsing}<ChevronDown size={14} aria-hidden="true" />{:else}<ChevronRight size={14} aria-hidden="true" />{/if}
+        </button>
+      {/if}
+    </footer>
+  {/if}
+  {#if workspaces.length}
+    <div class="rows" id="{id}-workspaces" bind:this={directory} hidden={!browsing}>
+      {#each workspaces as workspace (workspace.section)}
+        {@const Icon = sectionIcons[workspace.section]}
+        <button type="button" class="row workspace" onclick={() => onOpenWorkspace(workspace.section)}>
+          <Icon size={18} aria-hidden="true" />
+          <strong>{workspace.title}</strong>
+          <span>{workspace.description}</span>
+          <span class="count">{workspace.count || ""}</span>
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+      {/each}
     </div>
-    {#if workspaces.length === 0}
-      <div class="project-home-empty">
-        <strong>{$messages.workspace.noWorkspaces}</strong>
-        <p>{$messages.workspace.enableWorkspace}</p>
-        <button type="button" class="primary-button" onclick={onExtensions}
-          >{$messages.workspace.openExtensions}</button>
-      </div>
-    {:else}
-      <div class="project-home-workspaces">
-        {#each workspaces as workspace}
-          {@const Icon = sectionIcon(workspace.section)}
-          <button type="button" class="project-home-workspace" onclick={() => onOpenWorkspace(workspace.section)}>
-            <span class="project-home-workspace-icon"><Icon size={19} strokeWidth={1.8} aria-hidden="true" /></span>
-            <span class="project-home-workspace-copy">
-              <strong>{workspace.title}</strong>
-              <small>{workspace.description}</small>
-            </span>
-            <span class="project-home-workspace-count">{workspace.count}</span>
-            <ChevronRight class="project-home-card-icon" size={15} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-        {/each}
-      </div>
-    {/if}
-  </section>
+  {/if}
 </section>
 
 <style>
-.overline,
-.panel-kicker {
-  display: block;
-  color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.18em;
-}
-.primary-button,
-.quiet-button {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 8px;
-  font-size: 12px;
-  cursor: pointer;
-}
-.primary-button {
-  gap: 7px;
-  padding: 10px 15px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: var(--accent-dark);
-  box-shadow:
-    0 2px 0 #263d30,
-    0 7px 16px rgba(42, 68, 51, 0.16);
-  color: #fff;
-  font-weight: 700;
-}
-.primary-button:hover {
-  background: #2b4535;
-  transform: translateY(-1px);
-}
-.quiet-button {
-  gap: 7px;
-  padding: 10px 12px;
-  border: 1px solid var(--theme-warning-border, #ded8cd);
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
-  color: var(--ink-soft);
-}
-.quiet-button:hover {
-  border-color: var(--theme-warning-border, #cbbda9);
-  background: var(--surface-muted);
-  color: var(--ink);
-  transform: translateY(-1px);
-}
-.primary-button:focus-visible,
-.quiet-button:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.28);
-  outline-offset: 2px;
-}
 .project-home {
-  width: min(1180px, 100%);
-  min-height: calc(100vh - var(--shell-topbar-height, 44px));
-  margin: 0 auto;
-  padding: clamp(30px, 5vw, 58px) 40px 64px;
-  display: grid;
-  align-content: start;
-  gap: 26px;
+  --section-gap: 24px;
+  --shortcut-height: 50px;
+  width: min(940px, calc(100% - 80px));
+  margin-inline: auto;
+  padding-block: 48px 24px;
+  color: var(--ink);
+  font: var(--type-control);
+  overflow-wrap: anywhere;
 }
-.project-home-hero {
+header, .project-actions, .notice, .featured, .identity, .metadata, .entry-actions, footer, .counts, .text-action {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
+  gap: 8px 12px;
+}
+header, .notice, .featured, footer {
   justify-content: space-between;
-  gap: 24px;
-  padding-bottom: 24px;
+  gap: 12px 24px;
+}
+header, .notice, .metadata, .entry-actions, footer, .counts {
+  flex-wrap: wrap;
+}
+header {
+  padding-bottom: 22px;
   border-bottom: 1px solid var(--line);
 }
-.project-home-heading h1 {
-  margin: 9px 0 8px;
-  color: var(--ink);
-  font: 500 clamp(34px, 5vw, 52px) / 1 var(--font-display);
+h1, h2, p { margin: 0; }
+h1 {
+  font: var(--type-project);
+  letter-spacing: -0.035em;
+}
+h2 {
+  font: var(--type-section);
+  font-size: 1.5rem;
   letter-spacing: -0.025em;
 }
-.project-home-heading p {
-  max-width: 620px;
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 14px;
-  line-height: 1.55;
+.project-actions, .metadata, .entry-actions, p, footer, .row {
+  color: var(--secondary-ink);
 }
-.project-home-actions,
-.project-home-actions :global(.primary-button),
-.project-home-actions :global(.quiet-button) {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-.project-home-actions {
-  flex: 0 0 auto;
-}
-.project-home-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-}
-.project-home-stats > div {
-  min-width: 0;
-  display: grid;
-  gap: 4px;
-  padding: 16px 18px;
-}
-.project-home-stats > div + div {
-  border-left: 1px solid var(--line);
-}
-.project-home-stats strong {
-  color: var(--accent-dark);
-  font-size: 22px;
-}
-.project-home-stats .attention strong {
-  color: var(--accent);
-}
-.project-home-stats span {
-  color: var(--ink-soft);
-  font-size: 11px;
-}
-.project-home-section {
-  display: grid;
-  gap: 13px;
-}
-.project-home-section-heading {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 18px;
-}
-.project-home-section-heading h2 {
-  margin: 6px 0 0;
-  color: var(--ink);
-  font: 500 23px/1.15 var(--font-display);
-}
-.project-home-section-heading small {
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.project-home-workspaces,
-.project-home-recents {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.project-home-workspace,
-.project-home-recent {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: var(--surface);
-  color: var(--ink);
-  text-align: left;
+.text-action, .row {
+  min-height: var(--control-min-height);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: var(--type-control);
   cursor: pointer;
-  box-shadow: var(--shadow-sm);
-  transition:
-    border-color 0.16s ease,
-    background 0.16s ease,
-    transform 0.16s ease;
 }
-.project-home-workspace:hover,
-.project-home-recent:hover {
-  border-color: var(--theme-warning-border, #d8c3a5);
-  background: var(--surface-muted);
-  transform: translateY(-1px);
+.text-action {
+  gap: 7px;
+  color: var(--link-ink);
+  font-weight: 600;
 }
-.project-home-workspace-icon {
-  flex: 0 0 38px;
+.project-actions button { color: inherit; font-weight: 400; }
+.metadata, .counts, .row span { font-weight: 400; }
+.metadata, .date { font-variant-numeric: tabular-nums; }
+.text-action:hover { text-decoration: underline; text-underline-offset: 3px; }
+.notice {
+  margin-top: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--warning-line);
+  border-radius: var(--control-radius);
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+.notice span { flex: 1 1 320px; }
+.continue, .start, .edits {
+  margin-top: var(--section-gap);
+}
+.continue {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.featured { margin-top: 12px; }
+.identity { min-width: 0; gap: 16px; }
+.identity strong {
+  font: var(--type-row);
+  font-size: 1.0625rem;
+  font-weight: 650;
+}
+.metadata { margin-top: 2px; gap: 2px 10px; }
+.entry-actions { min-width: 0; justify-content: flex-end; column-gap: 20px; }
+.entry-actions > button { max-width: 100%; }
+.entry-actions :global(svg) { flex: none; }
+.start p {
+  margin-block: 10px 18px;
+  font: var(--type-row);
+  font-weight: 400;
+}
+.rows {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.row {
   display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
+  grid-template-columns: 18px minmax(0, 31%) minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 3px 12px;
+  width: 100%;
+  min-height: max(var(--shortcut-height), var(--row-min-height));
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
 }
-.project-home-workspace-copy,
-.project-home-recent > span:nth-child(2) {
-  min-width: 0;
-  flex: 1;
-}
-.project-home-workspace strong,
-.project-home-workspace small,
-.project-home-recent strong,
-.project-home-recent small {
-  display: block;
-}
-.project-home-workspace strong,
-.project-home-recent strong {
-  overflow: hidden;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.project-home-workspace small,
-.project-home-recent small {
-  margin-top: 4px;
-  color: var(--ink-soft);
-  font-size: 10px;
-  line-height: 1.4;
-}
-.project-home-workspace-count {
-  flex: 0 0 auto;
-  min-width: 27px;
-  padding: 4px 7px;
-  border-radius: 999px;
-  background: var(--surface-muted);
-  color: var(--ink-soft);
-  font-size: 10px;
-  font-weight: 800;
-  text-align: center;
-}
-:global(.project-home-card-icon) {
-  flex: 0 0 auto;
-  color: var(--ink-faint);
-}
-.project-home-empty {
-  padding: 22px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 11px;
-  background: var(--surface-muted);
-}
-.project-home-empty strong {
+.row strong {
   color: var(--ink);
-  font-size: 13px;
+  font: var(--type-row);
+  font-weight: 600;
 }
-.project-home-empty p {
-  margin: 6px 0 13px;
-  color: var(--ink-soft);
-  font-size: 11px;
-  line-height: 1.5;
+.row:hover, .row:focus-visible { background: var(--selection-bg); }
+.row:focus-visible { outline-offset: -2px; }
+.project-home :global(.entity-glyph) { background: transparent; }
+.edits h2 { font: var(--type-section); }
+.recent {
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 20%) minmax(0, max(12%, 7.5rem)) 14px;
+  min-height: var(--row-min-height);
 }
-
-@media (max-width: 760px) {
+.date, .count, .recovery { text-align: end; }
+.recovery { color: var(--link-ink); }
+footer { margin-top: 16px; }
+.counts { gap: 4px 10px; }
+.counts span + span::before { content: "·"; margin-inline-end: 10px; }
+.workspace {
+  grid-template-columns: 18px minmax(0, 25%) minmax(0, 1fr) auto 14px;
+}
+@media (max-height: 830px) {
   .project-home {
-    padding: 28px 17px 40px;
+    --section-gap: 18px;
+    --shortcut-height: 44px;
+    padding-block: 36px 16px;
   }
-  .project-home-hero,
-  .project-home-section-heading {
-    align-items: flex-start;
-    flex-direction: column;
+  header { padding-bottom: 15px; }
+  .continue { padding-bottom: 12px; }
+  .featured { margin-top: 8px; }
+  footer { margin-top: 10px; }
+}
+.project-home.empty {
+  --shortcut-height: 63px;
+  padding-top: 54px;
+}
+.empty header { padding-bottom: 25px; }
+.empty .start { margin-top: 58px; }
+.empty h2 { font: var(--type-subject); }
+.empty .start .rows { margin-top: 36px; }
+.empty footer { margin-top: 72px; }
+@container workbench (max-width: 780px) {
+  .project-home, .project-home.empty {
+    width: calc(100% - 40px);
+    padding-top: 24px;
   }
-  .project-home-actions {
-    flex-wrap: wrap;
+  .featured { flex-direction: column; align-items: start; }
+  .entry-actions { justify-content: flex-start; }
+  .recent { grid-template-columns: 16px minmax(0, 1fr) minmax(0, 22%) minmax(0, 22%) 14px; }
+  .empty .start, .empty footer { margin-top: 32px; }
+  .empty .start .rows { margin-top: 24px; }
+}
+@container workbench (max-width: 620px) {
+  .row {
+    grid-template-columns: 18px minmax(0, 1fr) auto 14px;
+    padding-block: 10px;
   }
-  .project-home-stats,
-  .project-home-workspaces,
-  .project-home-recents {
-    grid-template-columns: 1fr;
-  }
-  .project-home-stats > div + div {
-    border-top: 1px solid var(--line);
-    border-left: 0;
-  }
+  .row strong { grid-column: 2 / 4; }
+  .row > span { grid-row: 2; grid-column: 2; }
+  .row > .date, .row > .count, .row > .recovery { grid-column: 3; }
+  .row > :global(svg:last-child) { grid-column: 4; grid-row: 1 / 3; }
+  .shortcut > span { grid-column: 2 / 4; }
 }
 </style>

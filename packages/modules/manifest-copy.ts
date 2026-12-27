@@ -70,8 +70,8 @@ function declaredCopy(manifest: ModuleManifest) {
 }
 
 const bundledCopy = new Map<string, Set<string>>(bundled.map((manifest) => [manifest.id, declaredCopy(manifest)]));
-/** Sentence casing is safe only for labels still owned by a bundled module. */
-export function isBundledLabel(moduleId: string, kind: "field" | "template", id: string, value: string) {
+/** Apply editorial copy and sentence casing only to text still owned by a bundled module. */
+export function isBundledLabel(moduleId: string, kind: "type" | "field" | "template" | "templateDescription", id: string, value: string) {
   return bundledCopy.get(moduleId)?.has(JSON.stringify([kind, localCopyId(moduleId, id), value])) ?? false;
 }
 

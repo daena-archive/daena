@@ -100,6 +100,61 @@ function shell(names, overrides) {
   );
 }
 
+// Home keeps the same template identities in both states, even with reordered or renamed modules.
+{
+  const template = (id, name, module = "lore") => ({
+    id, name, entityType: "daena." + module + ":" + id, description: "Bundled",
+  });
+  const lore = {
+    id: "daena.lore", enabled: true,
+    templates: [template("place", "Place"), { ...template("person", "NPC"), description: "Author copy" }],
+  };
+  const writing = { id: "daena.writing", enabled: true, templates: [template("manuscript", "Manuscript", "writing")] };
+  const route = shell(["createOptions", "homeCreation", "templateActionName", "canLinkPersonFromWriting"], {
+    modules: [lore, writing],
+    entities: [],
+    PERSON_TYPE: "daena.lore:person",
+    isManuscriptType: (type) => type === "daena.writing:manuscript",
+    isBundledLabel: (_module, _kind, _id, label) => !["NPC", "Author copy"].includes(label),
+    $displayLanguage: "en",
+    iconForCreateOption: () => ({}),
+    templateName: ({ template }) => template.name,
+    templateDescription: ({ template }) => template.description,
+  });
+  const start = route.homeCreation();
+  assert.equal(start.shortcuts.map((item) => item.label).join(), "New manuscript,New NPC,New place");
+  assert.equal(start.shortcuts[1].key, "daena.lore:person");
+  assert.equal(start.shortcuts[1].description, "Author copy");
+  assert.equal(start.canLinkPerson, true);
+  lore.enabled = false;
+  assert.equal(route.homeCreation().shortcuts.length, 1);
+  assert.equal(route.homeCreation().canLinkPerson, false);
+  writing.templates = [{ ...writing.templates[0], id: "custom", name: "My draft" }];
+  assert.equal(route.homeCreation().hasTemplates, true);
+  assert.equal(route.homeCreation().shortcuts.length, 0);
+  writing.templates = [];
+  assert.equal(route.homeCreation().hasTemplates, false);
+}
+
+// A Home tab may cover any section. Use the destination entry's own workspace on every path.
+{
+  const calls = [];
+  const home = { projectHomeOpen: true, selectSearchResult: (entry) => calls.push(["here", entry.id]) };
+  const target = { selectSearchResult: (entry) => calls.push(["target", entry.id]) };
+  const route = shell(["openEntityWithIntent"], {
+    locations: { redirectEntry: () => false },
+    openInNewTab: (open, { group, destination, entityId }, source) => {
+      assert.equal(source, home);
+      calls.push([group, destination, entityId]);
+      open(target);
+    },
+  });
+  for (const intent of ["current", "side", "new-tab"]) route.openEntityWithIntent({ id: "a" }, intent, home);
+  assert.deepEqual(calls, [
+    ["here", "a"], ["other", "search", "a"], ["target", "a"], ["same", "search", "a"], ["target", "a"],
+  ]);
+}
+
 // Only a matching Language view can request the native save dialog. Export every page, including homonyms.
 {
   const calls = [];

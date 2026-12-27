@@ -201,6 +201,7 @@ import "$lib/shell/appearance.css";
 import "$lib/shell/controls.css";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
 import TemplateGallery, { type TemplateGroup } from "$lib/shell/TemplateGallery.svelte";
+import type { HomeCreation } from "$lib/shell/ProjectHome.svelte";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
 import { DEFAULT_TYPE_COLOR } from "$lib/entity-colors/presets";
 import { FALLBACK_ICON } from "$lib/entity-icons/catalog";
@@ -1173,6 +1174,36 @@ function templateActionName(option: CreateOption) {
   return isBundledLabel(option.module.id, "template", option.template.id, option.template.name)
     ? label.toLocaleLowerCase($displayLanguage)
     : label;
+}
+function homeCreation(): HomeCreation {
+  const options = createOptions();
+  const defaults = [
+    ["daena.writing", "manuscript", $ui("Start a story or a chapter.")],
+    ["daena.lore", "person", $ui("Give a character a name and a history.")],
+    ["daena.lore", "place", $ui("Describe a location you can return to.")],
+  ];
+  const shortcuts = defaults.flatMap(([moduleId, id, description]) => {
+    const qualified = `${moduleId}:${id}`;
+    const option = options.find(({ module, template }) =>
+      module.id === moduleId && (template.id === id || template.id === qualified) && template.entityType === qualified,
+    );
+    if (!option) return [];
+    const copy = option.template.description;
+    return [{
+      key: option.key,
+      label: $messages.workspace.newNamed(templateActionName(option)),
+      description: copy && isBundledLabel(moduleId, "templateDescription", id, copy)
+        ? description
+        : templateDescription(option),
+      ...iconForCreateOption(option),
+    }];
+  });
+  return {
+    shortcuts,
+    hasTemplates: options.length > 0,
+    canLinkPerson: canLinkPersonFromWriting() &&
+      options.some(({ module, template }) => module.id === "daena.writing" && isManuscriptType(template.entityType)),
+  };
 }
 function templateDescription(option: CreateOption) {
   const text = option.template.description;
@@ -2308,6 +2339,12 @@ function entityTypeLabel(entityType: string | null, fallback?: string) {
   return presentation.pluginId === "daena.lore"
     ? loreTypeLabel($messages.loreTypes, entityType, presentation.definition.name)
     : $manifestText(presentation.pluginId, "type", entityType, presentation.definition.name);
+}
+function openEntryLabel(entityType: string | null) {
+  const type = entityTypePresentation(entityType);
+  const label = entityTypeLabel(entityType);
+  const bundled = type && isBundledLabel(type.pluginId, "type", type.definition.id, type.definition.name);
+  return $ui("Open {0}", bundled ? label.toLocaleLowerCase($displayLanguage) : label);
 }
 function allEntityTypesForSection(target: WorkspaceSection) {
   return new Set(manifestForWorkspaceSection(target)?.schemas.flatMap(schemaEntityTypeIds) ?? []);
@@ -3740,7 +3777,11 @@ function openHoveredEntity(entity: Entity, intent: OpenIntent, originTabId?: str
 
 function openEntityWithIntent(entity: Entity, intent: OpenIntent, loc: LocationStore = focusedLocation()) {
   if (locations.redirectEntry(loc, entity.id)) return;
-  if (intent === "side") {
+  if (loc.projectHomeOpen) {
+    const open = (target: LocationStore) => target.selectSearchResult(entity);
+    if (intent === "current") void open(loc);
+    else void openInNewTab(open, { group: intent === "side" ? "other" : "same", destination: "search", entityId: entity.id }, loc);
+  } else if (intent === "side") {
     const section = loc.section;
     void openInNewTab(
       async (store) => {
@@ -4052,7 +4093,7 @@ function openFocusedCreate(optionKey?: string, initialName = "") {
   }
   const option = optionKey ? options.find((candidate) => candidate.key === optionKey) : defaultCreateOption(options);
   if (!option) {
-    error = "The requested template is unavailable. Enable its workspace in Project → Extensions.";
+    error = $ui("The requested template is unavailable. Enable its workspace in Project → Extensions.");
     return;
   }
   rememberCreateReturnFocus();
@@ -6168,6 +6209,7 @@ function locationActions(loc: LocationStore) {
       openInNewTab,
       openProjectCenterTab,
       openEntityWithIntent: (entity: Entity, intent: OpenIntent) => openEntityWithIntent(entity, intent, loc),
+      openFocusedCreate,
       openNewManuscriptInSelected,
       openNewPerson,
       openNewHouse,
@@ -6313,6 +6355,8 @@ function locationActions(loc: LocationStore) {
       iconForEntityType,
       workspaceEntityCount,
       recentlyUpdatedEntities,
+      homeCreation,
+      openEntryLabel,
       contextFor,
       workbenchSupportsInspector: () => workbenchSupportsInspector(loc),
       workspaceGridStyle: () => workspaceGridStyle(loc),

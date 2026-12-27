@@ -16,6 +16,7 @@ import { BUNDLED_PROFILE_PRESET_SEEDS } from "$lib/lore/profilePresetSeed.ts";
 import { bundledPresetDocument } from "$lib/lore/profilePresets.ts";
 import GlobalToolbar from "$lib/shell/GlobalToolbar.svelte";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
+import ProjectHome from "$lib/shell/ProjectHome.svelte";
 import TemplateGallery from "$lib/shell/TemplateGallery.svelte";
 import WritingStart from "$lib/writing/WritingStart.svelte";
 import MapCreationOptions from "$lib/maps/MapCreationOptions.svelte";
@@ -461,11 +462,61 @@ async function templateGallery() {
   }
 }
 
+async function projectHome() {
+  const icon = { kind: "catalog", id: "person" };
+  const shortcut = { icon, key: "person", label: "New person", description: "Describe a character." };
+  const creation = { shortcuts: [shortcut], hasTemplates: true, canLinkPerson: true };
+  for (const count of [0, 1, 2, 7]) {
+    const recents = Array.from({ length: Math.min(6, count) }, (_, i) => ({
+      entity: { ...person, id: String(i), name: i === 0 ? "Mira".repeat(25) : "Person " + i },
+      icon, typeLabel: "Person", updatedLabel: "Dec 22, 2026", openLabel: "Open person", available: true,
+    }));
+    const actions = [];
+    await test(ProjectHome, {
+      projectName: "Eldermere", activeEntityCount: count, snapshotChangeCount: 0, creation, recents, isMac: true,
+      workspaces: [{ section: "lore", title: "Lore", description: "People and places", count }],
+      onCreate: (key) => actions.push(key),
+      onNewEntry: () => actions.push("gallery"),
+      onOpenEntity: (entity, intent) => actions.push(entity.id + ":" + intent),
+    }, async () => {
+      fits(".project-home");
+      fits(".shortcut");
+      check(!!pane.querySelector(".continue") === !!count, "only continue an existing entry");
+      check(!!pane.querySelector(".start p") === !count, "only show the first entry tip on empty Home");
+      check(!!pane.querySelector(".edits") === (count > 1), "no empty recent edits section");
+      check(pane.querySelectorAll(".recent").length === Math.max(0, recents.length - 1), "deduplicated recent edits");
+      check(!get(".counts").innerText.includes("0"), "no zero totals");
+      actions.length = 0;
+      get(".shortcut").click();
+      get(".shortcut:last-child").click();
+      check(actions.join() === "person,gallery", "direct and gallery creation paths");
+      if (count) {
+        fits(".identity");
+        get(".featured .text-action").click();
+        get(".featured .primary-button").click();
+        check(actions.slice(-2).join() === "0:side,0:current", "latest entry and split actions");
+      }
+      if (count > 1) {
+        get(".recent").dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true }));
+        check(actions.at(-1) === "1:new-tab", "modifier opens recent edit in a tab");
+      }
+      const toggle = get("footer button");
+      toggle.click();
+      await tick();
+      fits(".project-home .workspace");
+      toggle.click();
+      await tick();
+      check(toggle.getAttribute("aria-expanded") === "false", "workspace directory closes");
+    });
+  }
+}
+
 async function run() {
   checkAppearance();
   await readArticle();
   await quickOpen();
   await templateGallery();
+  await projectHome();
   // WebKit can ignore min-height on a native select even when the CSS matches.
   pane.style.width = "240px";
   pane.innerHTML = `<select class="control-field"><option>Current version</option></select>

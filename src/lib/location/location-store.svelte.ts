@@ -2817,7 +2817,7 @@ export class LocationStore {
     this.projectHomeOpen = false;
   }
 
-  private searchResultSection(entity: Entity): WorkspaceSection {
+  searchResultSection(entity: Entity): WorkspaceSection {
     const owner = this.ctx.workspaceSectionOrder.find((target) =>
       this.ctx
         .manifestForWorkspaceSection(target)

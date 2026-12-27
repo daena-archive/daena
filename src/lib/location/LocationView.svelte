@@ -1,7 +1,7 @@
 <script lang="ts">
 import { tick, untrack } from "svelte";
 import { ui } from "$lib/i18n/ui";
-import { messages } from "$lib/i18n";
+import { displayLanguage, messages } from "$lib/i18n";
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { manifestText, schemaLabels } from "$lib/i18n/manifest-copy";
 import type { LocationStore } from "$lib/location/location-store.svelte";
@@ -74,7 +74,7 @@ import MapCanvas from "$lib/maps/canvas/MapCanvas.svelte";
 import NativeVectorMapEditor from "$lib/maps/native-vector/NativeVectorMapEditor.svelte";
 import PhysicalMapEditor from "$lib/maps/physical/PhysicalMapEditor.svelte";
 import WikiView from "$lib/lore/WikiView.svelte";
-import ProjectHome from "$lib/shell/ProjectHome.svelte";
+import ProjectHome, { type HomeCreation } from "$lib/shell/ProjectHome.svelte";
 import ProjectCenter from "$lib/ProjectCenter.svelte";
 import ProjectAiSettingsPanel from "$lib/ai/ProjectAiSettingsPanel.svelte";
 import { instructionFor, type PromptTemplate } from "$lib/ai/promptTemplates";
@@ -233,7 +233,8 @@ interface Props {
     openNewPerson: () => void;
     openNewHouse: () => void;
     openContextualCreate: () => void;
-    toggleCreateForm: () => void;
+    toggleCreateForm: (event?: MouseEvent) => void;
+    openFocusedCreate: (key: string) => void;
     openHouseTree: (entity: Entity) => Promise<void>;
   };
   webviews: {
@@ -388,6 +389,8 @@ interface Props {
     };
     workspaceEntityCount: (target: WorkspaceSection) => number;
     recentlyUpdatedEntities: () => Entity[];
+    homeCreation: () => HomeCreation;
+    openEntryLabel: (entityType: string | null) => string;
     contextFor: (currentSection?: WorkspaceSection) => ModuleContext;
     workbenchSupportsInspector: () => boolean;
     workspaceGridStyle: () => string | undefined;
@@ -976,11 +979,16 @@ function observePanel(panel: HTMLElement) {
       </div>
     </section>
   {:else if loc.projectHomeOpen}
+    {@const enabled = workspace.enabledWorkspaceSections()}
     <ProjectHome
       projectName={projectInfo?.name ?? $messages.workspace.project}
+      isMac={workspace.isMac()}
+      creation={workspace.homeCreation()}
+      diagnostic={projectDiagnostics.length ? $nativeErrorText(projectDiagnostics[0]) : ""}
+      missingExtensions={missingPlugins.length > 0}
       activeEntityCount={entities.filter((entity) => !entity.deleted).length}
       snapshotChangeCount={gitStatus?.canonical_changes.length ?? 0}
-      workspaces={workspace.enabledWorkspaceSections().map((target) => ({
+      workspaces={enabled.map((target) => ({
         section: target,
         title: workspaceSectionLabel(target, $messages.sections),
         description: workspaceDescription(target),
@@ -994,15 +1002,19 @@ function observePanel(panel: HTMLElement) {
           pluginId: presentation.pluginId,
           iconColor: presentation.iconColor,
           typeLabel: workspace.entityTypeLabel(entity.entity_type),
-          updatedLabel: updatedDateLabel(entity.updated_at),
+          updatedLabel: updatedDateLabel(entity.updated_at, $displayLanguage),
+          openLabel: workspace.openEntryLabel(entity.entity_type),
+          available: enabled.includes(loc.searchResultSection(entity)),
         };
       })}
       onNewEntry={navigation.toggleCreateForm}
+      onCreate={navigation.openFocusedCreate}
+      onReview={() => void administration.importPortableCheckpoint()}
       onSnapshots={() => void navigation.openProjectCenterTab("snapshots")}
       onProjectCenter={() => void navigation.openProjectCenterTab()}
       onExtensions={() => void navigation.openProjectCenterTab("extensions")}
       onOpenWorkspace={(target) => void loc.switchSection(target)}
-      onOpenEntity={(entity) => void loc.selectSearchResult(entity)} />
+      onOpenEntity={navigation.openEntityWithIntent} />
   {:else if loc.hostView}
     <SpecializedSurface
       restoreKey={loc.specializedSurfaceKey() ?? "host"}

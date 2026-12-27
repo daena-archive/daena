@@ -73,6 +73,7 @@ export function compareRuntimeTimestamps(left: string, right: string): number {
 export function formatRuntimeTimestampLabel(
   timestamp: string,
   options: Intl.DateTimeFormatOptions = { dateStyle: "medium" },
+  locale?: string,
 ): string {
   const trimmed = timestamp.trim();
   if (!trimmed) return localizeUi("Unknown");
@@ -81,16 +82,16 @@ export function formatRuntimeTimestampLabel(
       const ms = Number(BigInt(trimmed) / 1_000_000n);
       const date = new Date(ms);
       if (Number.isFinite(ms) && ms > 0 && !Number.isNaN(date.getTime())) {
-        return new Intl.DateTimeFormat(undefined, options).format(date);
+        return new Intl.DateTimeFormat(locale, options).format(date);
       }
     } catch {
       // Fall through to ISO parsing.
     }
   }
   const date = new Date(trimmed);
-  return Number.isNaN(date.getTime()) ? localizeUi("Unknown") : new Intl.DateTimeFormat(undefined, options).format(date);
+  return Number.isNaN(date.getTime()) ? localizeUi("Unknown") : new Intl.DateTimeFormat(locale, options).format(date);
 }
 
-export function updatedDateLabel(timestamp: string) {
-  return formatRuntimeTimestampLabel(timestamp, { dateStyle: "medium" });
+export function updatedDateLabel(timestamp: string, locale?: string) {
+  return formatRuntimeTimestampLabel(timestamp, { dateStyle: "medium" }, locale);
 }

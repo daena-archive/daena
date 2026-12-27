@@ -66,7 +66,7 @@ Every first-party workspace uses the same actions:
 | ------------------ | ------------------ | -------------------------------------------------------------------------- |
 | New                | New                | Workspace header, rail, mobile FAB                                         |
 | Open               | Open               | Collection row overflow                                                    |
-| Open to the side   | Open to the side   | Collection row overflow and right-click, rail right-click                  |
+| Open to the side   | Open to the side   | Home, Quick Open, collection row overflow and right-click, rail right-click |
 | Open in new tab    | Open in new tab    | Collection row overflow and right-click, rail right-click                  |
 | Open in…           | Open in…           | Row and dock menus; moves to a specialized view without copying the entity |
 | Edit identity      | Edit identity      | Row overflow, docks, editor; rename, and type change only when safe        |
@@ -110,11 +110,18 @@ Optimistic-concurrency failures use the machine code `revision-conflict`.
 
 ### Contextual New
 
-Home puts **Recently updated** ahead of the project counts and workspace
-directory. It shows up to six active entries, newest first. Saving a document
-updates its entry's timestamp, including in the portable checkpoint.
-A new project with enabled workspaces offers **New entry** there.
-Without a workspace, open Extensions to enable one.
+Home offers the project's enabled Manuscript, Person and Place templates
+in that order. **All templates** includes custom templates. Without a usable
+template, open **Extensions** to enable one. **Browse workspaces** reveals
+the enabled workspaces and their entry counts. Project settings, Snapshots
+and portable file warnings stay above the work.
+
+After the first save, **Continue working** offers the most recently updated
+active entry. Open it here or use **Open to the side**. The same creation
+shortcuts follow, then **Recent edits** lists up to five other active entries.
+Saving a document updates its entry's timestamp, including in the portable
+checkpoint. Viewing an entry leaves the order alone. Archiving it removes it
+from both sections. Empty lists and zero totals stay hidden.
 
 **New** on the rail or Cmd/Ctrl+N opens **New entry**. Search by template or
 workspace name, including custom templates. Read down the first column and

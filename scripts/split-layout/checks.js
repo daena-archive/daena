@@ -465,7 +465,7 @@ async function templateGallery() {
 async function projectHome() {
   const icon = { kind: "catalog", id: "person" };
   const shortcut = { icon, key: "person", label: "New person", description: "Describe a character." };
-  const creation = { shortcuts: [shortcut], hasTemplates: true, canLinkPerson: true };
+  const creation = { templates: [shortcut], shortcuts: [shortcut], hasTemplates: true, canLinkPerson: true };
   for (const count of [0, 1, 2, 7]) {
     const recents = Array.from({ length: Math.min(6, count) }, (_, i) => ({
       entity: { ...person, id: String(i), name: i === 0 ? "Mira".repeat(25) : "Person " + i },
@@ -473,7 +473,7 @@ async function projectHome() {
     }));
     const actions = [];
     await test(ProjectHome, {
-      projectName: "Eldermere", activeEntityCount: count, snapshotChangeCount: 0, creation, recents, isMac: true,
+      root: "/fixture/home", projectName: "Eldermere", activeEntityCount: count, snapshotChangeCount: 0, creation, recents, isMac: true,
       workspaces: [{ section: "lore", title: "Lore", description: "People and places", count }],
       onCreate: (key) => actions.push(key),
       onNewEntry: () => actions.push("gallery"),

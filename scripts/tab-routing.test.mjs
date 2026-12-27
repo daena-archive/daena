@@ -112,6 +112,7 @@ function shell(names, overrides) {
   const writing = { id: "daena.writing", enabled: true, templates: [template("manuscript", "Manuscript", "writing")] };
   const route = shell(["createOptions", "homeCreation", "templateActionName", "canLinkPersonFromWriting"], {
     modules: [lore, writing],
+    $manifestText: (module) => module,
     entities: [],
     PERSON_TYPE: "daena.lore:person",
     isManuscriptType: (type) => type === "daena.writing:manuscript",
@@ -123,6 +124,7 @@ function shell(names, overrides) {
   });
   const start = route.homeCreation();
   assert.equal(start.shortcuts.map((item) => item.label).join(), "New manuscript,New NPC,New place");
+  assert.equal(start.templates.map((item) => item.name).join(), "Place,NPC,Manuscript");
   assert.equal(start.shortcuts[1].key, "daena.lore:person");
   assert.equal(start.shortcuts[1].description, "Author copy");
   assert.equal(start.canLinkPerson, true);

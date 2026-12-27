@@ -7,24 +7,40 @@ interface HomeIcon {
   pluginId: string | null;
 }
 
+export interface Target {
+  name: string;
+  label: string;
+  description: string;
+  glyph?: HomeIcon;
+}
+
+type Template = HomeIcon & Target & { key: string; group: string };
+
 export interface HomeCreation {
-  shortcuts: (HomeIcon & { key: string; label: string; description: string })[];
+  templates: Template[];
+  shortcuts: Template[];
   hasTemplates: boolean;
   canLinkPerson: boolean;
 }
 </script>
 
 <script lang="ts">
-import { tick } from "svelte";
+import { tick, untrack } from "svelte";
 import {
   ArrowRight, CalendarRange, Castle, ChevronDown, ChevronRight, Columns2,
-  Languages, Layers, Library, Map as MapIcon, Pencil,
+  Languages, Layers, Library, Eye, SlidersHorizontal, SquarePen, Map as MapIcon, Pencil,
 } from "@lucide/svelte";
 import { messages } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
 import type { WorkspaceSection } from "$lib/modules/workspace";
 import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
+
+import EntityIcon from "$lib/entity-icons/EntityIcon.svelte";
+import HomeEditor from "./home/HomeEditor.svelte";
+import {
+  defaultHome, homeActivity, homeKey, readHome, saveHome, type Destination, type HomeLayout, type HomeSection,
+} from "./home/layout";
 
 interface ProjectHomeWorkspace {
   section: WorkspaceSection;
@@ -42,6 +58,7 @@ interface ProjectHomeRecent extends HomeIcon {
 }
 
 let {
+  root,
   projectName,
   isMac,
   creation,
@@ -60,6 +77,7 @@ let {
   onOpenWorkspace,
   onOpenEntity,
 }: {
+  root: string;
   projectName: string;
   isMac: boolean;
   creation: HomeCreation;
@@ -80,7 +98,89 @@ let {
 } = $props();
 
 const id = $props.id();
-const latest = $derived(recents[0]);
+let saved = $state.raw(untrack(() => readHome(root)));
+let draft = $state<HomeLayout>();
+let expected: string | null | undefined;
+let failure = $state("");
+let opener = $state<HTMLButtonElement>();
+let editor = $state<HomeEditor>();
+const layout = $derived(draft ?? saved.layout ?? defaultHome(creation.shortcuts.map((s) => s.key)));
+const activity = $derived(homeActivity(layout, recents));
+const latest = $derived(activity.latest);
+const templates = $derived(new Map(creation.templates.map((t) => [t.key, t])));
+
+function reload(event: StorageEvent) {
+  if (!event.key || event.key === homeKey(root)) saved = readHome(root);
+}
+
+function customize() {
+  expected = saved.raw;
+  draft = $state.snapshot(layout);
+  failure = "";
+}
+
+function showDialog(node: HTMLDialogElement) {
+  const parent = node.parentElement!;
+  function position() {
+    const rect = parent.getBoundingClientRect();
+    node.style.left = rect.left + "px";
+    node.style.width = rect.width + "px";
+  }
+  const observer = new ResizeObserver(position);
+  observer.observe(parent);
+  position();
+  node.showModal();
+  node.querySelector<HTMLElement>(".home-editor h2")?.focus();
+  return () => {
+    observer.disconnect();
+    node.close();
+  };
+}
+
+async function cancel() {
+  draft = undefined;
+  await tick();
+  opener?.focus();
+}
+
+function save() {
+  if (!draft) return;
+  const result = saveHome(root, expected, draft);
+  if (result) {
+    failure = result === "conflict"
+      ? $ui("The saved layout changed. Cancel to load it, then reapply your changes.")
+      : $ui("Couldn’t save this layout on this device. Your changes are still here.");
+    saved = readHome(root);
+    return;
+  }
+  // The browser sends storage events to other windows only. Refresh sibling Home panes too.
+  window.dispatchEvent(new StorageEvent("storage", { key: homeKey(root) }));
+  void cancel();
+}
+
+function heading(s: HomeSection): string {
+  if (s.title?.trim()) return s.title.trim();
+  if (s.kind === "continue") return $ui("Continue working");
+  if (s.kind === "recent") return $ui("Recent edits");
+  if (s.id === "start") return empty ? $ui("Where would you like to begin?") : $ui("Start something new");
+  return $ui("Template list");
+}
+
+function resolve(item: Destination): Target | undefined {
+  if (item.kind === "gallery" && creation.hasTemplates) {
+    const name = $ui("All templates");
+    return { name, label: name, description: $ui("Browse the entry types in this project.") };
+  }
+  const template = item.kind === "template" && templates.get(item.key);
+  if (template) return { ...template, glyph: template };
+}
+
+function activate(item: Destination, event: MouseEvent) {
+  if (draft || !resolve(item)) return;
+  (event.currentTarget as HTMLButtonElement).focus();
+  if (item.kind === "gallery") onNewEntry(event);
+  else if (item.kind === "template") onCreate(item.key);
+}
 const empty = $derived(!activeEntityCount);
 const sectionIcons = {
   lore: Library, timeline: CalendarRange, writing: Pencil,
@@ -107,33 +207,68 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
   <EntityGlyph icon={item.icon} iconColor={item.iconColor} pluginId={item.pluginId} {size} box={size} />
 {/snippet}
 
+<svelte:window onstorage={reload} />
+
+{#snippet itemGlyph(item: Destination, target: Target | undefined)}
+  {#if item.icon}<EntityIcon icon={{ kind: "catalog", id: item.icon }} size={18} />
+  {:else if target?.glyph}{@render glyph(target.glyph, 18)}
+  {:else}<Layers size={18} aria-hidden="true" />{/if}
+{/snippet}
+
+{#snippet sectionHeading(section: HomeSection)}
+  <h2 id="{id}-{section.id}">
+    {#if section.icon}<EntityIcon icon={{ kind: "catalog", id: section.icon }} />{/if}
+    {heading(section)}
+    {#if draft}
+      <button class="text-action" type="button" aria-label={$ui("Edit {0}", heading(section))}
+        onclick={() => editor?.edit(section)}><SquarePen size={15} /></button>
+    {/if}
+  </h2>
+{/snippet}
+
+{#snippet page()}
 <section class="project-home" class:empty aria-labelledby="{id}-title">
   <header>
     <h1 id="{id}-title">{projectName}</h1>
-    <div class="project-actions">
+    <div class="project-actions" inert={!!draft}>
       <button type="button" class="text-action" onclick={onProjectCenter}>{$ui("Project settings")}</button>
       <span aria-hidden="true">·</span>
       <button type="button" class="text-action" onclick={onSnapshots}>{$messages.workspace.snapshots}</button>
+      {#if draft}
+        <span class="preview-label"><Eye size={15} /> {$ui("Live preview")}</span>
+      {:else}
+        <button type="button" class="quiet-button customize" bind:this={opener} onclick={customize}>
+          <SlidersHorizontal size={15} aria-hidden="true" /> {$ui("Customize Home")}
+        </button>
+      {/if}
     </div>
   </header>
 
+  {#if saved.issue}
+    <div class="notice" inert={!!draft} role="alert">
+      {saved.issue === "invalid"
+        ? $ui("This layout couldn’t be read. Saving a new layout will replace it on this device.")
+        : $ui("Home couldn’t read your layout on this device.")}
+    </div>
+  {/if}
   {#if diagnostic}
-    <div class="notice" role="alert">
+    <div class="notice" inert={!!draft} role="alert">
       <span>{diagnostic}</span>
       <button type="button" class="quiet-button" onclick={onReview}>{$ui("Review portable files")}</button>
     </div>
   {/if}
   {#if missingExtensions}
-    <div class="notice" role="status">
+    <div class="notice" inert={!!draft} role="status">
       <span>{$ui("Missing extensions")}</span>
       <button type="button" class="quiet-button" onclick={onExtensions}>{$messages.workspace.openExtensions}</button>
     </div>
   {/if}
 
-  {#if latest}
+  {#each layout.sections.filter((s) => s.visible) as section (section.id)}
+  {#if section.kind === "continue" && latest}
     <section class="continue" aria-labelledby="{id}-continue">
-      <h2 id="{id}-continue">{$ui("Continue working")}</h2>
-      <div class="featured">
+      {@render sectionHeading(section)}
+      <div class="featured" inert={!!draft}>
         <div class="identity">
           {@render glyph(latest, 22)}
           <div id="{id}-latest">
@@ -171,50 +306,35 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
         {/if}
       </div>
     </section>
-  {/if}
-
-  <section class="start" aria-labelledby="{id}-start">
-    {#if creation.hasTemplates}
-      <h2 id="{id}-start">{empty ? $ui("Where would you like to begin?") : $ui("Start something new")}</h2>
-      {#if empty && creation.canLinkPerson}
-        <p>{$ui("Link a character to your draft by typing @ and their name.")}</p>
-      {/if}
-      <div class="rows">
-        {#each creation.shortcuts as shortcut (shortcut.key)}
-          <button
-            type="button"
-            class="row shortcut"
-            onclick={(event) => {
-              event.currentTarget.focus();
-              onCreate(shortcut.key);
-            }}>
-            {@render glyph(shortcut, 18)}
-            <strong>{shortcut.label}</strong>
-            <span>{shortcut.description}</span>
-            <ChevronRight size={14} aria-hidden="true" />
-          </button>
-        {/each}
-        <button type="button" class="row shortcut" onclick={onNewEntry}>
-          <Layers size={18} aria-hidden="true" />
-          <strong>{$ui("All templates")}</strong>
-          <span>{creation.shortcuts.length
-            ? $ui("Browse the other entry types in this project.")
-            : $ui("Browse the entry types in this project.")}</span>
-          <ChevronRight size={14} aria-hidden="true" />
-        </button>
-      </div>
-    {:else}
-      <h2 id="{id}-start">{workspaces.length ? $ui("No templates available") : $messages.workspace.noWorkspaces}</h2>
-      <p>{workspaces.length ? $ui("Enable a module with a creation template to get started.") : $messages.workspace.enableWorkspace}</p>
-      <button type="button" class="quiet-button" onclick={onExtensions}>{$messages.workspace.openExtensions}</button>
+  {:else if section.kind === "templates"}
+    {@const rows = section.items.flatMap((item) => {
+      const target = resolve(item);
+      return target ? [{ item, target }] : [];
+    })}
+    {#if rows.length}
+      <section class="start" aria-labelledby="{id}-{section.id}">
+        {@render sectionHeading(section)}
+        {#if section.id === "start" && empty && creation.canLinkPerson}
+          <p>{$ui("Link a character to your draft by typing @ and their name.")}</p>
+        {/if}
+        <div class="rows" inert={!!draft}>
+          {#each rows as { item, target }}
+            <button type="button" class="row shortcut" onclick={(event) => activate(item, event)}>
+              {@render itemGlyph(item, target)}
+              <strong>{item.label?.trim() || target.label}</strong>
+              <span>{item.label?.trim() ? target.label + " · " : ""}{item.kind === "gallery" && rows.length > 1
+                ? $ui("Browse the other entry types in this project.") : target.description}</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          {/each}
+        </div>
+      </section>
     {/if}
-  </section>
-
-  {#if recents.length > 1}
-    <section class="edits" aria-labelledby="{id}-edits">
-      <h2 id="{id}-edits">{$ui("Recent edits")}</h2>
-      <div class="rows">
-        {#each recents.slice(1) as recent (recent.entity.id)}
+  {:else if section.kind === "recent" && activity.edits.length}
+    <section class="edits" aria-labelledby="{id}-recent">
+      {@render sectionHeading(section)}
+      <div class="rows" inert={!!draft}>
+        {#each activity.edits as recent (recent.entity.id)}
           <button
             type="button"
             class="row recent"
@@ -234,9 +354,18 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
       </div>
     </section>
   {/if}
+  {/each}
+
+  {#if !creation.hasTemplates}
+    <section class="start" inert={!!draft}>
+      <h2>{workspaces.length ? $ui("No templates available") : $messages.workspace.noWorkspaces}</h2>
+      <p>{workspaces.length ? $ui("Enable a module with a creation template to get started.") : $messages.workspace.enableWorkspace}</p>
+      <button type="button" class="quiet-button" onclick={onExtensions}>{$messages.workspace.openExtensions}</button>
+    </section>
+  {/if}
 
   {#if activeEntityCount || workspaces.length || snapshotChangeCount}
-    <footer>
+    <footer inert={!!draft}>
       <div class="counts" role="group" aria-label={$messages.workspace.projectSummary}>
         {#if activeEntityCount}
           <span>{activeEntityCount === 1 ? $ui("{0} active entry", activeEntityCount) : $ui("{0} active entries", activeEntityCount)}</span>
@@ -262,7 +391,7 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
     </footer>
   {/if}
   {#if workspaces.length}
-    <div class="rows" id="{id}-workspaces" bind:this={directory} hidden={!browsing}>
+    <div class="rows" id="{id}-workspaces" bind:this={directory} hidden={!browsing || !!draft}>
       {#each workspaces as workspace (workspace.section)}
         {@const Icon = sectionIcons[workspace.section]}
         <button type="button" class="row workspace" onclick={() => onOpenWorkspace(workspace.section)}>
@@ -277,7 +406,46 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
   {/if}
 </section>
 
+{/snippet}
+
+{#if draft}
+  <dialog class="customization" aria-label={$ui("Customize Home")} {@attach showDialog}
+    oncancel={(event) => { event.preventDefault(); editor?.back(); }}>
+    <div class="preview">{@render page()}</div>
+    <HomeEditor bind:this={editor} bind:draft {projectName} {creation} {heading} {resolve} glyph={itemGlyph}
+      {failure} {save} {cancel} />
+  </dialog>
+{:else}
+  {@render page()}
+{/if}
+
 <style>
+.customization {
+  position: fixed;
+  inset: var(--shell-topbar-height, 44px) auto 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  max-width: 100%;
+  max-height: none;
+  height: calc(100vh - var(--shell-topbar-height, 44px));
+  background: var(--canvas);
+  color: var(--ink);
+  overflow: hidden;
+}
+.customization[open] { display: grid; grid-template-columns: minmax(0, 1fr) 372px; }
+.customization::backdrop { background: transparent; }
+.preview { overflow: auto; container: workbench / inline-size; }
+.preview-label { display: flex; align-items: center; gap: 6px; }
+.project-actions { flex-wrap: wrap; }
+.project-actions .customize { color: var(--link-ink); font-weight: 600; }
+h2 { display: flex; gap: 10px; align-items: center; }
+h2 :global(svg) { flex: none; }
+h2 .text-action { margin-left: auto; justify-content: center; width: var(--control-min-height); }
+@container workbench (max-width: 960px) {
+  .customization[open] { grid-template-columns: 100%; grid-template-rows: minmax(0, 1fr) minmax(0, 36%); }
+  .preview { grid-row: 2; border-top: 1px solid var(--line-strong); }
+}
 .project-home {
   --section-gap: 24px;
   --shortcut-height: 50px;

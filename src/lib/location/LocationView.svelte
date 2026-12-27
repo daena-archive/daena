@@ -966,7 +966,9 @@ function observePanel(panel: HTMLElement) {
     </section>
   {:else if loc.projectHomeOpen}
     {@const enabled = workspace.enabledWorkspaceSections()}
+    {#key projectInfo?.root}
     <ProjectHome
+      root={projectInfo?.root ?? ""}
       projectName={projectInfo?.name ?? $messages.workspace.project}
       isMac={workspace.isMac()}
       creation={workspace.homeCreation()}
@@ -1001,6 +1003,7 @@ function observePanel(panel: HTMLElement) {
       onExtensions={() => void navigation.openProjectCenterTab("extensions")}
       onOpenWorkspace={(target) => void loc.switchSection(target)}
       onOpenEntity={navigation.openEntityWithIntent} />
+    {/key}
   {:else if loc.hostView}
     <SpecializedSurface
       restoreKey={loc.specializedSurfaceKey() ?? "host"}

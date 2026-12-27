@@ -1181,25 +1181,35 @@ function homeCreation(): HomeCreation {
     ["daena.lore", "person", $ui("Give a character a name and a history.")],
     ["daena.lore", "place", $ui("Describe a location you can return to.")],
   ];
-  const shortcuts = defaults.flatMap(([moduleId, id, description]) => {
-    const qualified = `${moduleId}:${id}`;
-    const option = options.find(({ module, template }) =>
-      module.id === moduleId && (template.id === id || template.id === qualified) && template.entityType === qualified,
+  const templates = options.map((option) => {
+    const { module, template } = option;
+    const id = template.id.replace(module.id + ":", "");
+    const copy = template.description;
+    const preset = defaults.find(([owner, name]) =>
+      owner === module.id && name === id && template.entityType === owner + ":" + name,
     );
-    if (!option) return [];
-    const copy = option.template.description;
-    return [{
+    return {
       key: option.key,
+      group: $manifestText(module.id, "module", module.id, module.name),
+      name: templateName(option),
       label: $messages.workspace.newNamed(templateActionName(option)),
-      description: copy && isBundledLabel(moduleId, "templateDescription", id, copy)
-        ? description
+      description: preset && copy && isBundledLabel(module.id, "templateDescription", id, copy)
+        ? preset[2]
         : templateDescription(option),
       ...iconForCreateOption(option),
-    }];
+    };
+  });
+  const shortcuts = defaults.flatMap(([moduleId, id]) => {
+    const qualified = moduleId + ":" + id;
+    const index = options.findIndex(({ module, template }) =>
+      module.id === moduleId && (template.id === id || template.id === qualified) && template.entityType === qualified,
+    );
+    return index < 0 ? [] : [templates[index]];
   });
   return {
+    templates,
     shortcuts,
-    hasTemplates: options.length > 0,
+    hasTemplates: templates.length > 0,
     canLinkPerson: canLinkPersonFromWriting() &&
       options.some(({ module, template }) => module.id === "daena.writing" && isManuscriptType(template.entityType)),
   };

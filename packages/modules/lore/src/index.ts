@@ -62,8 +62,13 @@ function createGraphStyles(): HTMLStyleElement {
     .graph-person small { display: flex; gap: 5px; align-items: center; color: var(--secondary-ink); font: 13px/1.25 system-ui, sans-serif; }
     .graph-person[aria-pressed=true] { color: var(--link-ink); font-size: 23px; }
     .graph-person:focus-visible { outline: 2px solid var(--focus-ring-strong); outline-offset: 6px; }
+    .graph-labels.overview .graph-person:not(:focus-visible, [aria-pressed=true]) { display: flex; justify-content: center; }
+    .graph-labels.overview .graph-person:not(:focus-visible, [aria-pressed=true]) > span { position: absolute; opacity: 0; }
+    .graph-labels.overview .graph-person:not(:focus-visible, [aria-pressed=true]) small { font-size: 0; }
+    .graph-labels.overview .graph-person:not(:focus-visible, [aria-pressed=true]) .graph-icon { transform: scale(4); }
+    .graph-labels.overview .graph-person small { overflow: visible; }
     .graph-person.faded { opacity: .35; }
-    .graph-labels em { transform: translate(-50%, -50%); background: var(--surface); color: var(--link-ink); padding: 2px 6px; font: italic 17px/1.25 var(--font-display, Georgia, serif); white-space: nowrap; }
+    .graph-labels em { transform: translate(-50%, -50%); background: var(--surface); color: var(--warning); padding: 2px 6px; font: italic 17px/1.25 var(--font-display, Georgia, serif); white-space: nowrap; }
     .lore-graph-details { display: grid; gap: 7px; min-height: 55px; padding: 12px 15px; border-top: 1px solid var(--line); background: var(--surface); color: var(--secondary-ink); font: 14px/1.45 Inter, ui-sans-serif, system-ui, sans-serif; }
     .lore-graph-details strong { color: var(--ink); font: 500 16px/1.1 var(--font-display, Georgia, serif); }
     .lore-graph-details small { color: var(--secondary-ink); }
@@ -100,6 +105,29 @@ function stablePositions(entities: LoreEntityRef[]): Map<string, { x: number; y:
       },
     ]),
   );
+}
+
+// For a single small neighbourhood leave a clear corridor on each side
+// of the hub for verbs. Include filtered links so toggling them is stable.
+function placeSmallNeighbourhood(graph: Core) {
+  const nodes = graph.nodes();
+  if (nodes.length < 3 || nodes.length > 9 || graph.edges().length !== nodes.length - 1) return false;
+  const hub = nodes.filter((node) => node.neighborhood("node").length === nodes.length - 1)[0];
+  if (!hub) return false;
+  const neighbours = nodes.not(hub).sort((a, b) =>
+    Number(a.edgesTo(hub).empty()) - Number(b.edgesTo(hub).empty()) || a.id().localeCompare(b.id()),
+  );
+  const rows = Math.ceil(neighbours.length / 2);
+  graph.batch(() => {
+    hub.position({ x: 0, y: 0 });
+    neighbours.forEach((node, i) => {
+      const left = i < rows;
+      const count = left ? rows : neighbours.length - rows;
+      const row = left ? i : i - rows;
+      node.position({ x: left ? -335 : 335, y: (row - (count - 1) / 2) * (count === 2 ? 320 : 190) });
+    });
+  });
+  return true;
 }
 
 function separateOverlappingNodes(graph: Core) {
@@ -149,7 +177,7 @@ function graphElements(
         label: entity.name,
         type: entity.type ?? "",
         typeLabel: displayType(entity.type),
-        width: Math.max(144, Math.min(222, entity.name.length * 10 + 26)),
+        width: Math.max(152, Math.min(240, entity.name.length * 12 + 32)),
       },
     })),
     ...relationships.map((relationship) => ({
@@ -309,6 +337,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     }
     const relationships = [...links.values()].sort((left, right) => left.id.localeCompare(right.id));
     const positions = stablePositions(entities);
+    const added = graph && entities.some((entity) => graph!.getElementById(entity.id).empty());
     const camera = graph && { zoom: graph.zoom(), pan: { ...graph.pan() } };
     const selection = graph?.nodes(".selected")[0]?.id();
     graph?.nodes().forEach((node) => { positions.set(node.id(), { ...node.position() }); });
@@ -473,7 +502,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       container: canvas,
       elements: graphElements(entities, relationships, positions, symmetric),
       layout: { name: "preset", fit: false },
-      minZoom: 0.25,
+      minZoom: 0.04,
       maxZoom: 3,
       wheelSensitivity: 0.18,
       style: [
@@ -515,7 +544,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       if (!graph) return;
       const hasVisibleEdges = graph.edges().not(".type-hidden").length > 0;
       const placement = performance.now();
-      graph.layout({ ...layoutOptions, name: hasVisibleEdges ? "cose" : "grid" }).run();
+      if (!placeSmallNeighbourhood(graph)) graph.layout({ ...layoutOptions, name: hasVisibleEdges ? "cose" : "grid" }).run();
       performance.measure("graph:placement", { start: placement });
       const overlap = performance.now();
       separateOverlappingNodes(graph);
@@ -573,8 +602,10 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     };
     if (selection) graph.getElementById(selection).addClass("selected");
     syncGraphVisibility();
-    if (camera) graph.viewport(camera);
-    else arrangeGraph();
+    if (camera) {
+      if (added) separateOverlappingNodes(graph);
+      graph.viewport(camera);
+    } else arrangeGraph();
     // Cytoscape sizes itself to the container when it is created and again on resize,
     // but its resize never refits the viewport. The graph can be mounted while the
     // webview is still settling, so keep refitting to the container's final size until

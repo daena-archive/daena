@@ -29,6 +29,7 @@ export function graphLabels(
   layer.append(verbs);
   function camera() {
     const { x, y } = graph.pan();
+    layer.classList.toggle("overview", graph.zoom() < 0.5);
     layer.style.transform = `translate(${x}px,${y}px) scale(${graph.zoom()})`;
   }
   function place(node: NodeSingular) {

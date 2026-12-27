@@ -77,19 +77,22 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     schemaLabels: { relationship: relationTypeLabel, type: (id) => id },
     messages: { loreTypes: {} },
     loreTypeLabel: (_catalog, _id, fallback) => fallback,
-    headless: ({ elements }) => (graph = cytoscape({ headless: true, elements: structuredClone(elements) })),
+    headless: ({ elements }) => (graph = cytoscape({ headless: true, layout: { name: "preset" }, elements: structuredClone(elements) })),
   };
   const program = source
     .replace(/^import .*$/gm, "")
     .replace("export function mountLoreGraph", "function mountLoreGraph")
     .replace('await import("cytoscape")', "{default:headless}");
-  vm.runInNewContext(stripTypeScriptTypes(program), context);
+  // Cytoscape compares position objects to its own Object constructor.
+  // Compile in this realm so it accepts the projection's coordinates.
+  const mount = vm.compileFunction(stripTypeScriptTypes(program) + "\nreturn mountLoreGraph;", Object.keys(context));
+  const mountLoreGraph = mount(...Object.values(context));
   const entries = [
     { id: "a", name: "Lantern", type: "artifact" },
     { id: "b", name: "Nora", type: "person" },
   ];
   const links = ["created_by", "owned_by"].map((type) => ({ id: type, type, sourceId: "a", targetId: "b" }));
-  const cleanup = context.mountLoreGraph(root, {
+  const cleanup = mountLoreGraph(root, {
     module: { schemas: [] },
     listEntities: async () => entries,
     listRelationships: async () => links,
@@ -117,6 +120,26 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     empty.querySelector("button").click();
     assert.equal(empty.hidden, true);
     assert.match(subtitle, /2 of 2 entities · 2 of 2 links/);
+
+    // The hub keeps incoming and outgoing directed links on opposite
+    // sides. A rename on return must leave even a dragged entry in place.
+    entries.push({ id: "c", name: "Harbour", type: "place" });
+    links.pop();
+    links.push({ id: "born_in", type: "born_in", sourceId: "b", targetId: "c" });
+    const refresh = async () => {
+      window.dispatchEvent(new window.Event("daena:language"));
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    await refresh();
+    [...root.querySelectorAll("button")].find((button) => button.textContent === "Rearrange").click();
+    assert.ok(graph.$id("a").position("x") < graph.$id("b").position("x"));
+    assert.ok(graph.$id("c").position("x") > graph.$id("b").position("x"));
+    graph.$id("c").position({ x: 418, y: 72 });
+    graph.$id("b").emit("tap");
+    entries[1].name = "Nora Hill";
+    await refresh();
+    assert.match(root.querySelector(".lore-graph-details").textContent, /Nora Hill/);
+    assert.deepEqual(graph.$id("c").position(), { x: 418, y: 72 });
   } finally {
     cleanup();
     await window.happyDOM.close();

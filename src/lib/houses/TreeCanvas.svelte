@@ -251,7 +251,7 @@ function openRelationshipAround(personId: string) {
   onSelectRelationship(next);
   queueMicrotask(() => {
     const edge = canvasEl?.querySelector(`[data-relationship-id="${CSS.escape(next)}"]`);
-    if (edge instanceof HTMLElement) edge.focus({ preventScroll: true });
+    if (edge instanceof SVGElement) edge.focus({ preventScroll: true });
   });
   return true;
 }
@@ -413,6 +413,9 @@ function onCanvasKeydown(event: KeyboardEvent) {
 .canvas :global(.svelte-flow) {
   width: 100%;
   height: 100%;
+  --xy-edge-stroke: var(--secondary-ink);
+  --xy-edge-stroke-width: 1.6;
+  --xy-edge-stroke-selected: var(--link-ink);
   --xy-controls-button-background-color: var(--surface);
   --xy-controls-button-background-color-hover: var(--surface-muted, var(--surface));
   --xy-controls-button-color: var(--ink);

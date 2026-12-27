@@ -124,6 +124,13 @@ Focus a choice to read its description. **All templates** returns to the
 choice with the search intact. Escape clears a search before closing the
 dialog.
 
+Choose a template to focus **Name**. Create becomes available once the name
+and required fields are filled in. **More details** lists optional fields
+and an opening note when the template offers one. Lore fields can also be
+edited afterwards in **Details**. Returning to the gallery keeps the draft
+for that template. Switching to a different template or closing the dialog
+asks before discarding changes.
+
 A collection with no entries offers one contextual action in the empty state. Once populated,
 the action moves to the header. Lore and Timeline also offer **All templates**.
 The guide button remains available on first use without a competing automatic

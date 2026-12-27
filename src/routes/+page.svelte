@@ -1,6 +1,6 @@
 <script lang="ts">
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
-import { manifestText, schemaLabels, setPackageLocalizations } from "$lib/i18n/manifest-copy";
+import { isBundledLabel, manifestText, schemaLabels, setPackageLocalizations } from "$lib/i18n/manifest-copy";
 import { ui } from "$lib/i18n/ui";
 import { displayLanguage, menuCatalogs, messages } from "$lib/i18n";
 import { loreFieldLabel, loreTypeLabel } from "$lib/i18n/lore-labels";
@@ -253,7 +253,7 @@ import {
   type AsyncEntitySearchQuery,
 } from "$lib/entity-lifecycle/asyncEntityQuery.ts";
 import { ENTITY_ACTIONS } from "$lib/entity-lifecycle/vocabulary.ts";
-import { Boxes, Home, Plus, Puzzle, Settings, X, ChevronDown } from "@lucide/svelte";
+import { Boxes, Home, Plus, Puzzle, Settings, X, ChevronLeft, ChevronRight } from "@lucide/svelte";
 import { LANGUAGE_PLUGIN_ID, languageResumeMessage, parseLanguageStateEvent } from "$lib/modules/language-bridge";
 import { WRITING_PLUGIN_ID, parseWritingStateEvent, type WritingBridgeShortcut } from "$lib/modules/writing-bridge";
 import {
@@ -287,7 +287,7 @@ import {
 } from "$lib/date";
 import { isEmptyFieldValue } from "$lib/fields/persistence";
 import { fieldDisplayValue } from "$lib/fields/values";
-import { defaultCreateFieldValue, isCreateDropdownField, isCreateValuePopulated } from "$lib/shell/create-form-values";
+import { createFieldChanged, defaultCreateFieldValue, isCreateValuePopulated } from "$lib/shell/create-form-values";
 import { friendlyError, rawErrorMessage } from "$lib/shell/errors";
 import { isMapsProviderField } from "$lib/maps/provider-fields";
 installShellEditorHost();
@@ -590,6 +590,8 @@ let createFieldValues = $state<Record<string, unknown>>({});
 let createDateCalendarByField = $state<Record<string, string>>({});
 let createDocumentBody = $state("");
 let showDiscardPrompt = $state(false);
+let discardDialog = $state<HTMLElement | null>(null);
+let discardReturnFocus: HTMLElement | null = null;
 let pendingCreateDiscard = $state<(() => void) | null>(null);
 let projectDiagnostics = $state<string[]>([]);
 let savingDraftsForReview = $state(false);
@@ -847,7 +849,8 @@ $effect(() => {
     } else if (showCreateForm) {
       if (event.isComposing) return;
       event.preventDefault();
-      if (createDialogView === "templates" && templateQuery) {
+      if (showDiscardPrompt) keepCreateEditing();
+      else if (createDialogView === "templates" && templateQuery) {
         templateQuery = "";
         createDialogElement?.querySelector<HTMLInputElement>('[role="searchbox"]')?.focus();
       } else if (!createBusy) closeCreateForm();
@@ -1165,6 +1168,12 @@ function createGroups(): TemplateGroup[] {
 function templateName(option: CreateOption) {
   return $manifestText(option.module.id, "template", option.template.id, option.template.name);
 }
+function templateActionName(option: CreateOption) {
+  const label = templateName(option);
+  return isBundledLabel(option.module.id, "template", option.template.id, option.template.name)
+    ? label.toLocaleLowerCase($displayLanguage)
+    : label;
+}
 function templateDescription(option: CreateOption) {
   const text = option.template.description;
   if (text?.trim()) return $manifestText(option.module.id, "templateDescription", option.template.id, text);
@@ -1243,6 +1252,23 @@ function requiredCreateFields(option: CreateOption | null = selectedCreateOption
 function optionalCreateFields(option: CreateOption | null = selectedCreateOption()) {
   return createFieldsFor(option).filter((item) => !item.required && !isChronologyPropertyField(item.field));
 }
+function optionalFieldHint(option: CreateOption, fields: CreateField[]) {
+  const labels = fields.slice(0, 3).map(({ field }, index) => {
+    const label = $manifestText(option.module.id, "field", field.key, field.label);
+    return index && isBundledLabel(option.module.id, "field", field.key, field.label)
+      ? label.toLocaleLowerCase($displayLanguage)
+      : label;
+  });
+  const more = fields.length > labels.length;
+  const list = new Intl.ListFormat($displayLanguage, { type: more ? "unit" : "conjunction" }).format(labels);
+  if (option.module.id !== "daena.lore") return more ? $ui("{0} and more.", list) : list;
+  if (more) return $ui("{0} and more. You can edit these later in Details.", list);
+  if (labels.length === 1) return $ui("{0}. You can edit this later in Details.", list);
+  return $ui("{0}. You can edit these later in Details.", list);
+}
+function missingRequiredValues(option: CreateOption) {
+  return createFieldsFor(option).some(({ required, field }) => required && !isCreateValuePopulated(createFieldValues[field.key]));
+}
 function chronologyCreateFields(option: CreateOption | null = selectedCreateOption()) {
   const items = createFieldsFor(option).filter((item) => isChronologyPropertyField(item.field));
   return [
@@ -1268,25 +1294,31 @@ function updateCreateEnumField(key: string, event: Event, multiple: boolean) {
   setCreateField(key, multiple ? Array.from(target.selectedOptions, (option) => option.value) : target.value);
 }
 function hasCreateValues() {
-  const hasNonDropdownValues = createFieldsFor().some(
-    ({ field }) => !isCreateDropdownField(field) && isCreateValuePopulated(createFieldValues[field.key]),
-  );
-  return Boolean(name.trim() || createDocumentBody.trim() || hasNonDropdownValues);
+  const option = selectedCreateOption();
+  if (!option) return false;
+  return Boolean(name.trim()) || createDocumentBody !== (option.template.document ?? "") ||
+    createFieldsFor(option).some(({ field }) => createFieldChanged(field, option.template, createFieldValues[field.key]));
 }
 function requestCreateDiscard(action: () => void) {
   if (!hasCreateValues()) {
     action();
     return;
   }
+  discardReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   pendingCreateDiscard = action;
   showDiscardPrompt = true;
+  void tick().then(() => discardDialog?.querySelector("button")?.focus());
 }
 function keepCreateEditing() {
   showDiscardPrompt = false;
   pendingCreateDiscard = null;
+  const target = discardReturnFocus;
+  discardReturnFocus = null;
+  void tick().then(() => target?.focus());
 }
 function discardCreateValues() {
   const action = pendingCreateDiscard;
+  discardReturnFocus = null;
   showDiscardPrompt = false;
   pendingCreateDiscard = null;
   action?.();
@@ -2245,7 +2277,7 @@ function inactiveTabPresentation(tab: ShellTab) {
 function createLabel(loc: LocationStore = focusedLocation()) {
   if (loc.section === "lore") {
     const option = defaultCreateOption(createOptions(), loc);
-    return (option ? templateName(option) : $messages.workspace.entry).toLocaleLowerCase($displayLanguage);
+    return option ? templateActionName(option) : $messages.workspace.entry.toLocaleLowerCase($displayLanguage);
   }
   if (loc.section === "language") return $ui("language");
   if (loc.section === "maps") return $ui("map");
@@ -3833,13 +3865,7 @@ async function createWithOption(
     for (const { field, required } of createFieldsFor(option)) {
       const label = $manifestText(option.module.id, "field", field.key, field.label);
       const value = values[field.key];
-      const empty =
-        value === "" ||
-        value === null ||
-        value === undefined ||
-        (typeof value === "string" && value.trim() === "") ||
-        (Array.isArray(value) && value.length === 0);
-      if (empty) {
+      if (!isCreateValuePopulated(value)) {
         if (required) throw new Error($ui("{0} is required", label));
         continue;
       }
@@ -3977,6 +4003,8 @@ function closeCreateForm() {
 
 function rememberCreateReturnFocus() {
   if (showCreateForm) return;
+  selectedCreateKey = "";
+  creationError = "";
   templateQuery = "";
   returnToTemplate = undefined;
   createOwner = focusedLocation();
@@ -3986,7 +4014,7 @@ function rememberCreateReturnFocus() {
 function activateCreateOption(option: CreateOption, initialName = "") {
   const loc = createOwner ?? focusedLocation();
   const switchingTemplate = option.key !== selectedCreateKey;
-  if (switchingTemplate || Object.keys(createFieldValues).length === 0) {
+  if (switchingTemplate) {
     name = initialName;
     selectedCreateKey = option.key;
     resetCreateFields(option);
@@ -4003,7 +4031,7 @@ function activateCreateOption(option: CreateOption, initialName = "") {
   creationError = "";
   createDialogView = "form";
   showCreateForm = true;
-  setTimeout(() => document.getElementById("new-entity")?.focus(), 0);
+  void tick().then(() => document.getElementById("new-entity")?.focus());
 }
 
 function openFocusedCreate(optionKey?: string, initialName = "") {
@@ -4071,7 +4099,8 @@ function openCreationMenu() {
   showCreateForm = true;
 }
 
-function openContextualCreate() {
+function openContextualCreate(event?: MouseEvent) {
+  if (event?.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus();
   if (loc.section === "houses" && loc.housesView === "tree") {
     openNewPerson();
     return;
@@ -6594,6 +6623,7 @@ function panelId(group: ShellTabGroup) {
       <div class="modal-backdrop">
         <div
           bind:this={createDialogElement}
+          inert={showDiscardPrompt}
           class="dialog create-dialog"
           class:picker={createDialogView === "templates"}
           role="dialog"
@@ -6601,160 +6631,190 @@ function panelId(group: ShellTabGroup) {
           aria-labelledby="create-dialog-title"
           tabindex="-1"
           onkeydown={(event) => trapModalTab(event, createDialogElement)}>
-            {#if creationError}<p role="alert" class="chronology-warning">{creationError}</p>{/if}
-            {#if reversedDateRange(createFieldValues.birth, createFieldValues.death)}<p
-                role="alert"
-                class="chronology-warning">
-                {$ui("Death is earlier than birth. Check these dates unless this is intentional.")}
-              </p>{/if}
-            {#if projectDiagnostics.length}
-              <div role="alert">
-                {$ui("Creation is paused. Review the portable files before creating this entry.")}
-                <button
-                  type="button"
-                  class="quiet-button"
-                  disabled={createBusy || projectTransitionBusy}
-                  onclick={() => void reviewDuringCreation()}>{$ui("Review portable files")}</button>
-              </div>
-            {/if}
-            <div class="create-dialog-heading">
-              <div>
-                {#if createDialogView === "templates"}
-                  <h2 id="create-dialog-title">{$ui("New entry")}</h2>
-                {:else if createOption}<button
-                    type="button"
-                    class="create-dialog-back"
-                    disabled={createBusy}
-                    onclick={returnToCreationMenu}>{$ui("All templates")}</button
-                  ><span class="panel-kicker">{$manifestText(createOption.module.id, "module", createOption.module.id, createOption.module.name).toUpperCase()}</span><strong
-                    id="create-dialog-title">{$ui("Create {0}", templateName(createOption))}</strong>
-                  <p>{templateDescription(createOption)}</p>{/if}
-              </div>
+          {#if projectDiagnostics.length}
+            <div class="create-warning" role="alert">
+              {$ui("Creation is paused. Review the portable files before creating this entry.")}
               <button
                 type="button"
-                class="new-form-close"
-                aria-label={$ui("Close create dialog")}
-                disabled={createBusy}
-                onclick={closeCreateForm}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+                class="quiet-button"
+                disabled={createBusy || projectTransitionBusy}
+                onclick={() => void reviewDuringCreation()}>{$ui("Review portable files")}</button>
             </div>
+          {/if}
+          <div class="create-dialog-heading">
             {#if createDialogView === "templates"}
-              <TemplateGallery
-                groups={createGroups()}
-                bind:query={templateQuery}
-                returnTo={returnToTemplate}
-                onChoose={(key) => openFocusedCreate(key)} />
+              <h2 id="create-dialog-title">{$ui("New entry")}</h2>
             {:else}
-              <form class="create-dialog-form" onsubmit={createEntity}>
+              <button type="button" class="create-dialog-back" disabled={createBusy} onclick={returnToCreationMenu}>
+                <ChevronLeft size={14} strokeWidth={2} aria-hidden="true" />
+                {$ui("All templates")}
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="new-form-close"
+              aria-label={$ui("Close create dialog")}
+              disabled={createBusy}
+              onclick={closeCreateForm}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+          </div>
+          {#if createDialogView === "templates"}
+            <TemplateGallery
+              groups={createGroups()}
+              bind:query={templateQuery}
+              returnTo={returnToTemplate}
+              onChoose={(key) => openFocusedCreate(key)} />
+          {:else if createOption}
+            {@const label = templateActionName(createOption)}
+            {@const optionalFields = optionalCreateFields(createOption)}
+            {@const hasNote = createOption.template.document !== undefined}
+            {@const invalidName = !!name && !name.trim()}
+            <form class="create-dialog-form" onsubmit={createEntity}>
               <section class="create-form-panel">
-                {#if createOption}<label class="create-input-field" for="new-entity"
-                    ><span>{$ui("Name")} <b>*</b></span><input
-                      id="new-entity"
-                      required
-                      bind:value={name}
-                      placeholder={$ui("e.g. {0}", templateName(createOption))}
-                      autocomplete="off" /></label
-                  >{#snippet createFieldControl(item: CreateField)}
-                    <SchemaFieldInput
-                      field={item.field}
-                      pluginId={createOption?.module.id}
-                      required={item.required}
-                      idPrefix="create"
-                      class="create-input-field"
-                      value={createFieldValues[item.field.key]}
-                      search={searchEntitiesPaged(item.field)}
-                      resolveSelected={resolveSelectedEntities}
-                      calendars={worldCalendars() as any}
-                      calendar={createCalendarDefinition(item.field.key)}
-                      selectedCalendarId={calendarIdForStoredDate(
-                        createDateForField(item.field.key),
-                        createDateCalendarByField[item.field.key],
-                      )}
-                      onChange={(next) => {
-                        if (item.field.type === "relationship") {
-                          setCreateRelationshipValues(
-                            item.field.key,
-                            Array.isArray(next) ? next.filter((id): id is string => typeof id === "string") : [],
-                          );
-                          return;
-                        }
-                        setCreateField(item.field.key, next);
-                      }}
-                      onClearDate={() => clearCreateDateField(item.field.key)}
-                      onSelectCalendar={(id) => setCreateDateCalendar(item.field.key, id)} />
-                  {/snippet}{#if chronologyCreateFields(createOption).length > 0}{#each chronologyCreateFields(createOption) as item}{@render createFieldControl(
-                        item,
-                      )}{/each}{#if chronologyRangeError(createFieldValues)}<p class="chronology-warning" role="alert">
-                        {chronologyRangeError(createFieldValues)}
-                      </p>{/if}{#each createChronologyWarnings() as warning}<p class="chronology-warning" role="status">
-                        {warning}
-                      </p>{/each}{/if}{#each requiredCreateFields(createOption) as item}{@render createFieldControl(
-                      item,
-                    )}{/each}{@const optionalFields =
-                    optionalCreateFields(
-                      createOption,
-                    )}{#if optionalFields.length > 0 || createOption.template.document !== undefined}<button
-                      class="create-more-details-toggle"
-                      type="button"
-                      aria-expanded={createMoreDetailsOpen}
-                      aria-controls="create-more-details"
-                      onclick={() => (createMoreDetailsOpen = !createMoreDetailsOpen)}
-                      ><span
-                        ><strong>{$ui("More details")}</strong><small
-                          >{createOption.template.document !== undefined
-                            ? optionalFields.length === 0 ? $ui("Opening note") : optionalFields.length === 1
-                              ? $ui("Optional field and opening note") : $ui("{0} optional fields and an opening note", optionalFields.length)
-                            : optionalFields.length === 1 ? $ui("Optional field") : $ui("{0} optional fields", optionalFields.length)}</small
-                        ></span
-                      ><ChevronDown
-                        size={16}
-                        strokeWidth={1.8}
-                        class={createMoreDetailsOpen ? "expanded" : ""}
-                        aria-hidden="true" /></button
-                    >{#if createMoreDetailsOpen}<div id="create-more-details" class="create-more-details">
-                        {#each optionalFields as item}{@render createFieldControl(
-                            item,
-                          )}{/each}{#if createOption.template.document !== undefined}<label
-                            class="create-input-field"
-                            for="create-document"
-                            ><span>{$ui("Opening note")}</span><textarea
-                              id="create-document"
-                              rows="5"
-                              bind:value={createDocumentBody}
-                              placeholder={$ui("Add a first note (optional)")}></textarea
-                            ></label
-                          >{/if}
-                      </div>{/if}{/if}{:else}<div class="create-form-empty">{$ui("Choose a template to begin.")}</div>{/if}
+                <h2 id="create-dialog-title">{$messages.workspace.newNamed(label)}</h2>
+                <label class="create-input-field" for="new-entity">
+                  <span>{$ui("Name")}</span>
+                  <input
+                    id="new-entity"
+                    class="control-field"
+                    required
+                    bind:value={name}
+                    aria-invalid={invalidName}
+                    aria-describedby={invalidName ? "create-name-error" : undefined}
+                    placeholder={createOption.key === "daena.lore:person" ? $ui("e.g. Iona Reed") : undefined}
+                    autocomplete="off" />
+                </label>
+                {#if invalidName}
+                  <p id="create-name-error" role="alert">{$ui("Name is required.")}</p>
+                {/if}
+                {#snippet createFieldControl(item: CreateField)}
+                  <SchemaFieldInput
+                    field={item.field}
+                    pluginId={createOption.module.id}
+                    required={item.required}
+                    idPrefix="create"
+                    class="create-input-field"
+                    value={createFieldValues[item.field.key]}
+                    search={searchEntitiesPaged(item.field)}
+                    resolveSelected={resolveSelectedEntities}
+                    calendars={worldCalendars() as any}
+                    calendar={createCalendarDefinition(item.field.key)}
+                    selectedCalendarId={calendarIdForStoredDate(
+                      createDateForField(item.field.key),
+                      createDateCalendarByField[item.field.key],
+                    )}
+                    onChange={(next) => {
+                      if (item.field.type === "relationship") {
+                        setCreateRelationshipValues(
+                          item.field.key,
+                          Array.isArray(next) ? next.filter((id): id is string => typeof id === "string") : [],
+                        );
+                        return;
+                      }
+                      setCreateField(item.field.key, next);
+                    }}
+                    onClearDate={() => clearCreateDateField(item.field.key)}
+                    onSelectCalendar={(id) => setCreateDateCalendar(item.field.key, id)} />
+                {/snippet}
+                {#each chronologyCreateFields(createOption) as item}
+                  {@render createFieldControl(item)}
+                {/each}
+                {#if chronologyRangeError(createFieldValues)}
+                  <p class="chronology-warning" role="alert">{chronologyRangeError(createFieldValues)}</p>
+                {/if}
+                {#each createChronologyWarnings() as warning}
+                  <p class="chronology-warning" role="status">{warning}</p>
+                {/each}
+                {#each requiredCreateFields(createOption) as item}
+                  {@render createFieldControl(item)}
+                {/each}
+                {#if optionalFields.length || hasNote}
+                  <button
+                    class="create-more-details-toggle"
+                    type="button"
+                    aria-expanded={createMoreDetailsOpen}
+                    aria-controls={createMoreDetailsOpen ? "create-more-details" : undefined}
+                    aria-describedby={optionalFields.length && !createMoreDetailsOpen ? "create-field-hint" : undefined}
+                    onclick={() => (createMoreDetailsOpen = !createMoreDetailsOpen)}>
+                    <ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
+                    <strong>{$ui("More details")}</strong>
+                    <small>
+                      {#if hasNote}
+                        {optionalFields.length === 0 ? $ui("Opening note") : optionalFields.length === 1
+                          ? $ui("Optional field and opening note") : $ui("{0} optional fields and an opening note", optionalFields.length)}
+                      {:else}
+                        {optionalFields.length === 1 ? $ui("{0} optional field", 1) : $ui("{0} optional fields", optionalFields.length)}
+                      {/if}
+                    </small>
+                  </button>
+                  {#if createMoreDetailsOpen}
+                    <div id="create-more-details">
+                      {#each optionalFields as item}
+                        {@render createFieldControl(item)}
+                      {/each}
+                      {#if hasNote}
+                        <label class="create-input-field" for="create-document">
+                          <span>{$ui("Opening note")}</span>
+                          <textarea
+                            id="create-document"
+                            class="control-field"
+                            rows="5"
+                            bind:value={createDocumentBody}
+                            placeholder={$ui("Add a first note (optional)")}></textarea>
+                        </label>
+                      {/if}
+                    </div>
+                  {:else if optionalFields.length}
+                    <p id="create-field-hint">{optionalFieldHint(createOption, optionalFields)}</p>
+                  {/if}
+                {/if}
               </section>
+              {#if reversedDateRange(createFieldValues.birth, createFieldValues.death)}
+                <p role="alert" class="create-warning">
+                  {$ui("Death is earlier than birth. Check these dates unless this is intentional.")}
+                </p>
+              {/if}
+              {#if creationError}<p role="alert" class="create-warning">{creationError}</p>{/if}
               <div class="create-dialog-actions">
-                <button type="button" class="quiet-button" disabled={createBusy} onclick={closeCreateForm}
-                  >{$ui("Cancel")}</button
-                ><button
+                <button type="button" class="quiet-button" disabled={createBusy} onclick={closeCreateForm}>
+                  {$ui("Cancel")}
+                </button>
+                <button
                   class="primary-button"
                   type="submit"
                   disabled={createBusy ||
                     !name.trim() ||
                     !createOption ||
                     projectDiagnostics.length > 0 ||
-                    !!chronologyRangeError(createFieldValues)}
-                  >{createBusy ? $ui("Creating…") : $ui("Create {0}", createOption ? templateName(createOption) : $messages.workspace.entry)}</button>
+                    missingRequiredValues(createOption) ||
+                    !!chronologyRangeError(createFieldValues)}>
+                  {createBusy ? $ui("Creating…") : $ui("Create {0}", label)}
+                </button>
               </div>
-              </form>
-            {/if}
+            </form>
+          {/if}
         </div>
-      </div>{/if}
-    {#if showDiscardPrompt}<div class="discard-backdrop">
-        <div class="discard-dialog" role="alertdialog" aria-modal="true" aria-labelledby="discard-create-title">
-          <span class="panel-kicker">{$ui("UNSAVED VALUES")}</span>
+      </div>
+    {/if}
+    {#if showDiscardPrompt}
+      <div class="discard-backdrop">
+        <div
+          bind:this={discardDialog}
+          class="discard-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="discard-create-title"
+          aria-describedby="discard-create-body"
+          tabindex="-1"
+          onkeydown={(event) => trapModalTab(event, discardDialog)}>
           <h2 id="discard-create-title">{$ui("Discard this creation?")}</h2>
-          <p>{$ui("Your entered values will be cleared. Cancel to return without losing them.")}</p>
+          <p id="discard-create-body">{$ui("Your entered values will be cleared. Cancel to return without losing them.")}</p>
           <div class="discard-actions">
-            <button type="button" class="quiet-button" onclick={keepCreateEditing}>{$ui("Cancel")}</button><button
-              type="button"
-              class="primary-button"
-              onclick={discardCreateValues}>{$ui("Discard")}</button>
+            <button type="button" class="quiet-button" onclick={keepCreateEditing}>{$ui("Cancel")}</button>
+            <button type="button" class="danger-button" onclick={discardCreateValues}>{$ui("Discard")}</button>
           </div>
         </div>
-      </div>{/if}
+      </div>
+    {/if}
     {#if installReview}
       {@const review = installReview.review}
       <ExtensionDialog
@@ -7202,13 +7262,6 @@ function panelId(group: ShellTabGroup) {
   flex-direction: column;
   overflow: hidden;
 }
-.panel-kicker {
-  display: block;
-  color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.18em;
-}
 /* Language and Writing are native webviews, which the page cannot scroll under: their sections fill the
    viewport, and the collection list and the webview each scroll inside their own column.
    Every column runs flush to the window's bottom edge, with no bottom border or corners, so they read
@@ -7238,10 +7291,9 @@ function panelId(group: ShellTabGroup) {
   overflow: hidden;
 }
 .chronology-warning {
-  margin: 0;
+  margin: 8px 0 0;
   color: var(--theme-warning-text, #55351f);
-  font-size: 12px;
-  line-height: 1.45;
+  font: var(--type-control);
 }
 /* Modal-only treatment: module groups stay flat with simple dividers so the
    dialog itself remains the single box. No nested cards. */
@@ -7477,50 +7529,48 @@ function panelId(group: ShellTabGroup) {
 }
 
 .create-dialog {
+  --form-inset: 28px;
   display: flex;
   flex-direction: column;
-  width: min(960px, 100%);
+  width: min(492px, 100%);
   max-height: min(780px, calc(100vh - 32px));
   padding: 0;
   overflow: hidden;
 }
 .create-dialog-form {
-  display: contents;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 .create-dialog-heading {
   display: flex;
-  align-items: flex-start;
+  flex: none;
+  align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 24px 26px 20px;
-  border-bottom: 1px solid var(--line);
+  gap: 16px;
+  padding: 16px var(--form-inset) 12px;
 }
-.create-dialog-heading strong {
-  display: block;
-  margin-top: 6px;
-  font: 500 27px/1.05 var(--font-display);
-}
-.create-dialog-heading p {
-  max-width: 600px;
-  margin: 9px 0 0;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.5;
+.create-dialog h2 {
+  margin: 0;
+  font: var(--type-subject);
+  overflow-wrap: anywhere;
 }
 .create-dialog-back {
-  display: block;
-  margin: 0 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--control-min-height);
+  margin-inline-start: -4px;
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--accent-dark);
+  color: var(--link-ink);
   cursor: pointer;
-  font-size: 10px;
-  font-weight: 750;
+  font: var(--type-control);
+  font-weight: 600;
 }
-.create-dialog-back::before {
-  content: "←";
-  margin-right: 6px;
+.create-dialog-back:hover {
+  text-decoration: underline;
 }
 .create-dialog.picker {
   /* Filtering changes the result height. Keep the search field under the pointer. */
@@ -7531,123 +7581,103 @@ function panelId(group: ShellTabGroup) {
   max-height: min(780px, calc(100vh - 32px - var(--picker-inset)));
 }
 .picker .create-dialog-heading {
-  flex-shrink: 0;
   padding: 24px 32px 18px;
-  border: 0;
-  align-items: center;
-}
-.picker h2 {
-  margin: 0;
-  font: var(--type-subject);
-  overflow-wrap: anywhere;
 }
 .create-form-panel {
-  width: min(620px, 100%);
-  min-width: 0;
-  margin: 0 auto;
+  min-height: 0;
   overflow-y: auto;
-  padding: 8px 28px 30px;
+  overscroll-behavior: contain;
+  padding: 0 var(--form-inset) 20px;
 }
 .create-input-field {
   display: block;
-  margin-top: 17px;
+  margin-top: 24px;
 }
 .create-input-field > span {
   display: block;
   margin-bottom: 6px;
-  color: var(--ink-soft);
-  font-size: 10px;
-  font-weight: 700;
-}
-.create-input-field b {
-  margin-left: 3px;
-  color: var(--accent);
-}
-.create-input-field > input,
-.create-input-field > textarea {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 10px 11px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  outline: 0;
-  background: var(--canvas);
   color: var(--ink);
-  font-size: 12px;
-  line-height: 1.4;
+  font: var(--type-row);
+  font-weight: 600;
 }
-.create-input-field > input {
-  height: 38px;
-  min-height: 38px;
-  padding: 0 11px;
+.create-input-field .control-field {
+  min-height: max(44px, var(--control-min-height));
+  padding-inline: 12px;
+  background: var(--surface);
+  font: var(--type-row);
 }
-.create-input-field > textarea {
-  min-height: 78px;
-  resize: vertical;
-  line-height: 1.5;
+.create-input-field .control-field:focus {
+  border-color: var(--link-ink);
+  outline: 1px solid var(--link-ink);
+  outline-offset: 0;
 }
-.create-input-field > input:focus,
-.create-input-field > textarea:focus {
-  border-color: var(--accent-soft);
-  box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
+.create-input-field .control-field[aria-invalid="true"] {
+  border-color: var(--danger);
+  outline-color: var(--danger);
+}
+.create-warning,
+#create-name-error {
+  margin: 4px 0 0;
+  color: var(--danger);
+  font: var(--type-control);
+  overflow-wrap: anywhere;
+}
+.create-warning {
+  max-height: 25vh;
+  overflow-y: auto;
+  padding: 8px var(--form-inset);
 }
 .create-more-details-toggle {
-  display: flex;
+  display: grid;
   width: 100%;
+  grid-template-columns: 16px auto minmax(0, 1fr);
+  min-height: var(--control-min-height);
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 22px;
-  padding: 12px 13px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface-muted);
-  color: var(--ink-soft);
-  text-align: left;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  font: var(--type-row);
   cursor: pointer;
 }
-.create-more-details-toggle:hover {
-  border-color: var(--line-strong);
-  background: var(--surface-quiet);
+.create-more-details-toggle:hover strong {
+  text-decoration: underline;
 }
-.create-more-details-toggle strong,
+.create-more-details-toggle[aria-expanded="true"] :global(svg) {
+  transform: rotate(90deg);
+}
+.create-more-details-toggle small,
+#create-field-hint {
+  color: var(--secondary-ink);
+  font: var(--type-control);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
 .create-more-details-toggle small {
-  display: block;
+  text-align: end;
 }
-.create-more-details-toggle strong {
-  color: var(--ink);
-  font-size: 11px;
-}
-.create-more-details-toggle small {
-  margin-top: 3px;
-  color: var(--ink-faint);
-  font-size: 9px;
-}
-.create-more-details-toggle :global(svg) {
-  flex: 0 0 auto;
-  transition: transform 0.16s ease;
-}
-.create-more-details-toggle :global(svg.expanded) {
-  transform: rotate(180deg);
-}
-.create-more-details {
-  padding: 1px 2px 4px;
-}
-.create-form-empty {
-  display: grid;
-  min-height: 300px;
-  place-items: center;
-  color: var(--ink-faint);
-  font-size: 12px;
+#create-field-hint {
+  margin: 0;
+  padding-inline-start: 24px;
+  line-height: 1.5;
 }
 .create-dialog-actions {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 15px 26px;
-  border-top: 1px solid var(--line-strong);
-  background: var(--surface-quiet);
-  box-shadow: 0 -6px 18px color-mix(in srgb, var(--canvas) 18%, transparent);
+  gap: 10px;
+  margin-inline: var(--form-inset);
+  padding: 16px 0 24px;
+  border-top: 1px solid var(--line);
+}
+.create-dialog-actions button {
+  min-width: 0;
+  max-width: 100%;
 }
 .discard-backdrop {
   position: fixed;
@@ -7667,14 +7697,13 @@ function panelId(group: ShellTabGroup) {
   box-shadow: var(--shadow-lg);
 }
 .discard-dialog h2 {
-  margin: 8px 0 7px;
-  font: 500 23px/1.1 var(--font-display);
+  margin: 0 0 8px;
+  font: var(--type-section);
 }
 .discard-dialog p {
   margin: 0;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.55;
+  color: var(--secondary-ink);
+  font: var(--type-row);
 }
 .discard-actions {
   display: flex;
@@ -7711,28 +7740,11 @@ function panelId(group: ShellTabGroup) {
 }
 @media (max-width: 760px) {
   .create-dialog {
+    --form-inset: 18px;
     max-height: calc(100vh - 24px);
-  }
-  .create-dialog-heading {
-    padding: 19px 18px 16px;
-  }
-  .create-dialog-heading strong {
-    font-size: 23px;
   }
   .picker .create-dialog-heading {
     padding: 18px;
-  }
-  .create-form-panel {
-    padding: 4px 18px 22px;
-  }
-  .create-dialog-actions {
-    padding: 13px 18px;
-  }
-  .create-dialog-actions .primary-button {
-    max-width: 70%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 }
 

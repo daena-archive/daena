@@ -11,9 +11,12 @@ export function defaultCreateFieldValue(field: FieldDefinition, template: Entity
 
 export function isCreateValuePopulated(value: unknown) {
   if (Array.isArray(value)) return value.length > 0;
-  return value !== "" && value !== null && value !== undefined && value !== false;
+  if (typeof value === "string") return value.trim().length > 0;
+  return value !== null && value !== undefined;
 }
 
-export function isCreateDropdownField(field: FieldDefinition) {
-  return field.type === "enum";
+export function createFieldChanged(field: FieldDefinition, template: EntityTemplate, value: unknown) {
+  const initial = defaultCreateFieldValue(field, template);
+  if (!isCreateValuePopulated(value) && !isCreateValuePopulated(initial)) return false;
+  return JSON.stringify(initial) !== JSON.stringify(value);
 }

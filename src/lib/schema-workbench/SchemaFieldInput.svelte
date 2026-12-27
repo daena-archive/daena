@@ -130,7 +130,6 @@ const hasDateValue = $derived(value != null && value !== "");
       <input
         id={inputId}
         type="checkbox"
-        {required}
         disabled={locked}
         checked={value === true}
         onchange={(event) => emit((event.currentTarget as HTMLInputElement).checked)} />
@@ -208,7 +207,8 @@ const hasDateValue = $derived(value != null && value !== "");
 
 .schema-field-input.create-input-field {
   display: block;
-  margin-top: 17px;
+  margin-top: 16px;
+  font: var(--type-row);
   gap: 0;
 }
 
@@ -228,9 +228,10 @@ const hasDateValue = $derived(value != null && value !== "");
 
 .schema-field-input.create-input-field .schema-field-label span {
   display: block;
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--ink-soft);
+  font: var(--type-row);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .schema-field-label b {
@@ -239,7 +240,7 @@ const hasDateValue = $derived(value != null && value !== "");
 
 .schema-field-input.create-input-field .schema-field-label b {
   margin-left: 3px;
-  color: var(--accent);
+  color: var(--danger);
 }
 
 .schema-field-input :global(textarea),
@@ -274,19 +275,20 @@ const hasDateValue = $derived(value != null && value !== "");
 .schema-field-input.create-input-field :global(input[type="text"]),
 .schema-field-input.create-input-field :global(select) {
   box-sizing: border-box;
-  min-height: auto;
-  padding: 10px 11px;
-  border: 1px solid var(--line-strong);
-  font-size: 12px;
-  line-height: 1.4;
+  min-height: var(--control-min-height);
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background-color: var(--surface);
+  font: var(--type-row);
 }
 
 .schema-field-input.create-input-field :global(input[type="number"]),
 .schema-field-input.create-input-field :global(input[type="text"]),
 .schema-field-input.create-input-field :global(select:not([multiple])) {
-  height: 38px;
-  min-height: 38px;
-  padding: 0 11px;
+  height: max(44px, var(--control-min-height));
+  padding: 0 12px;
 }
 
 .schema-field-input.create-input-field :global(select:not([multiple])) {
@@ -305,9 +307,9 @@ const hasDateValue = $derived(value != null && value !== "");
 .schema-field-input.create-input-field :global(textarea:focus),
 .schema-field-input.create-input-field :global(input:focus),
 .schema-field-input.create-input-field :global(select:focus) {
-  border-color: var(--accent-soft);
-  box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
-  outline: 0;
+  border-color: var(--link-ink);
+  outline: 1px solid var(--link-ink);
+  outline-offset: 0;
 }
 
 .schema-field-checkbox {
@@ -318,9 +320,8 @@ const hasDateValue = $derived(value != null && value !== "");
 }
 
 .schema-field-input.create-input-field .schema-field-checkbox {
-  min-height: 38px;
-  color: var(--ink-soft);
-  font-size: 12px;
+  min-height: var(--control-min-height);
+  color: var(--ink);
 }
 
 .date-empty {
@@ -338,8 +339,10 @@ const hasDateValue = $derived(value != null && value !== "");
 .schema-field-input.create-input-field .date-empty {
   width: fit-content;
   padding: 8px 10px;
-  border-color: var(--theme-warning-border, #d3c0a9);
-  font-size: 10px;
+  border-color: var(--control-border);
+  border-radius: var(--control-radius);
+  color: var(--link-ink);
+  font: var(--type-control);
 }
 
 .is-readonly :global(textarea),

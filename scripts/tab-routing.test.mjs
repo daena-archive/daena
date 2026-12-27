@@ -10,6 +10,7 @@ import * as tabs from "../src/lib/navigation/tabs.ts";
 import { shellHistoryBack, shellHistoryForward } from "../src/lib/navigation/history.ts";
 import { observeModalDialogs } from "../src/lib/shell/modal-dialogs.ts";
 import { focusTabControl } from "../src/lib/shell/tab-strip-focus.svelte.ts";
+import { createFieldChanged, isCreateValuePopulated } from "../src/lib/shell/create-form-values.ts";
 
 // Exercise the page's private routing functions with controlled stores and IPC.
 const page = await readFile(new URL("../src/routes/+page.svelte", import.meta.url), "utf8");
@@ -32,6 +33,31 @@ function shell(names, overrides) {
     vm.runInNewContext(stripTypeScriptTypes(source), context);
   }
   return context;
+}
+
+// A required field can hold a false or zero value. Defaults alone are safe to discard.
+{
+  const template = { fields: { status: "idea" }, document: "Initial text" };
+  const route = shell(["missingRequiredValues", "hasCreateValues"], {
+    name: "",
+    selectedCreateOption: () => ({ template }),
+    createFieldsFor: () => [
+      { field: { type: "enum", key: "status" } },
+      { field: { type: "number", key: "pages" }, required: true },
+      { field: { type: "boolean", key: "complete" }, required: true },
+    ],
+    createDocumentBody: template.document,
+    createFieldValues: { status: "idea", pages: "  ", complete: false },
+    createFieldChanged,
+    isCreateValuePopulated,
+  });
+  assert.equal(route.hasCreateValues(), false);
+  assert.equal(route.missingRequiredValues({ template }), true);
+  route.createFieldValues.status = "draft";
+  assert.equal(route.hasCreateValues(), true);
+  route.createFieldValues.pages = 0;
+  assert.equal(route.missingRequiredValues({ template }), false);
+  assert.equal(isCreateValuePopulated([]), false);
 }
 
 // Restoring a calendar must refresh open editors as well as collection pages.

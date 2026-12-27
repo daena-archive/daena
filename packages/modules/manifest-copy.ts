@@ -70,6 +70,11 @@ function declaredCopy(manifest: ModuleManifest) {
 }
 
 const bundledCopy = new Map<string, Set<string>>(bundled.map((manifest) => [manifest.id, declaredCopy(manifest)]));
+/** Sentence casing is safe only for labels still owned by a bundled module. */
+export function isBundledLabel(moduleId: string, kind: "field" | "template", id: string, value: string) {
+  return bundledCopy.get(moduleId)?.has(JSON.stringify([kind, localCopyId(moduleId, id), value])) ?? false;
+}
+
 export function createManifestLabels(
   displayLanguage: Readable<string>,
   ui: Readable<(source: string) => string>,

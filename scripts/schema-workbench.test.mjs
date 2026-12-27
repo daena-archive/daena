@@ -297,7 +297,7 @@ const fieldInput = await read("src/lib/schema-workbench/SchemaFieldInput.svelte"
 assert.match(fieldInput, /RelationshipPicker/);
 assert.match(fieldInput, /DateEditor/);
 assert.match(fieldInput, /select:not\(\[multiple\]\)/);
-assert.match(fieldInput, /height: 38px/);
+assert.match(fieldInput, /height: max\(44px, var\(--control-min-height\)\)/, "creation fields respect touch sizing");
 
 const client = await read("src/lib/project/client.ts");
 assert.match(client, /SchemaOverlayPreviewResult/);

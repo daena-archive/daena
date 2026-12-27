@@ -324,6 +324,7 @@ export function specializedSurfaceKeyForLocation(location: ShellLocation): strin
 type SectionWorkbench = {
   query: CollectionQuery;
   expandedGroups: Set<string>;
+  collapsedGroups: Set<string>;
   visibility: Record<WorkbenchPane, boolean>;
   widths: { collection: number; inspector: number };
   restoredPanes: WorkspacePaneDimensions | null;
@@ -468,6 +469,7 @@ export class LocationStore {
   collectionRefreshEpoch = $state(0);
   filterOpen = $state(false);
   expandedGroups = $state<Set<string>>(new Set());
+  collapsedGroups = $state<Set<string>>(new Set());
   /** Plain: set while a stored query is being applied, so the scope effect does not reset the page. */
   collectionQueryRestoring = false;
   /** Plain: the last scope the scope effect saw. */
@@ -2225,6 +2227,7 @@ export class LocationStore {
     this.inactiveWorkbenches.set(previous, {
       query: this.collectionQuery,
       expandedGroups: this.expandedGroups,
+      collapsedGroups: this.collapsedGroups,
       visibility: this.workbenchPaneVisibility,
       widths: this.workbenchPaneWidths,
       restoredPanes: this.restoredWorkspacePaneDimensions,
@@ -2234,6 +2237,7 @@ export class LocationStore {
     const saved = this.inactiveWorkbenches.get(section);
     this.inactiveWorkbenches.delete(section);
     this.collectionQuery = saved?.query ?? loadCollectionQuery(section);
+    this.collapsedGroups = saved?.collapsedGroups ?? new Set();
     this.expandedGroups = saved?.expandedGroups ?? new Set();
     this.restoredWorkspacePaneDimensions = saved?.restoredPanes ?? null;
     if (saved) {
@@ -2259,6 +2263,7 @@ export class LocationStore {
     this.specializedSurfaceScrollByKey = {};
     this.pendingSpecializedSurfaceScroll = null;
     this.expandedGroups = new Set();
+    this.collapsedGroups = new Set();
     this.collectionQueryRestoring = false;
     this.collectionQuery.textSearch = "";
     this.restoredWorkspacePaneDimensions = null;
@@ -2288,11 +2293,18 @@ export class LocationStore {
     if (this.selected) this.revealCollectionRow(this.selected);
   }
 
-  toggleGroup(type: string) {
-    const next = new Set(this.expandedGroups);
-    if (next.has(type)) next.delete(type);
-    else next.add(type);
-    this.expandedGroups = next;
+  groupExpanded(type: string, count: number, onlyGroup: boolean) {
+    if (this.collapsedGroups.has(type)) return false;
+    return this.expandedGroups.has(type) || (onlyGroup && count <= 12);
+  }
+
+  toggleGroup(type: string, expanded = this.expandedGroups.has(type)) {
+    const open = new Set(this.expandedGroups);
+    const closed = new Set(this.collapsedGroups);
+    (expanded ? open : closed).delete(type);
+    (expanded ? closed : open).add(type);
+    this.expandedGroups = open;
+    this.collapsedGroups = closed;
   }
 
   currentWorkspaceCollectionLocation(): WorkspaceCollectionLocation {
@@ -2310,6 +2322,7 @@ export class LocationStore {
         viewMode: this.collectionQuery.viewMode,
       },
       expandedGroups: [...this.expandedGroups].sort(),
+      ...(this.collapsedGroups.size ? { collapsedGroups: [...this.collapsedGroups].sort() } : {}),
       scrollTop:
         pendingScrollTop ?? this.collectionListElement?.scrollTop ?? this.collectionScrollBySection[section] ?? 0,
     };
@@ -2323,6 +2336,7 @@ export class LocationStore {
       excludedTypes: [...location.query.excludedTypes],
     };
     this.expandedGroups = new Set(location.expandedGroups);
+    this.collapsedGroups = new Set(location.collapsedGroups);
     this.queueCollectionScroll(this.section, location.scrollTop);
     await tick();
     this.collectionQueryRestoring = false;

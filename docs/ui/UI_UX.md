@@ -143,7 +143,9 @@ or choosing the default icon restores the inherited value. **Save layout**
 applies the draft. **Cancel** on the layout discards it. **Back** and **Done**
 return from a section to the draft. Escape backs out one level. Closing
 customization with unsaved layout or note edits offers **Keep editing**,
-**Discard changes** and **Save layout**. **Reset layout** previews the defaults
+**Discard changes** and **Save layout**. Empty custom button sections are saved but stay hidden on Home until
+they contain a button. The editor labels them and offers a workspace
+destination when available. **Reset layout** previews the defaults
 and keeps nonempty notes as hidden sections. If saving fails, the draft stays
 open for retry. If another window saved first, cancel to load its layout.
 
@@ -207,6 +209,10 @@ In empty Lore and Events, the manual Guide offers the same creation action
 as the highlighted button. **Skip guide** or Escape dismisses the hint.
 Longer tours keep their step controls. Guides, Quick Open and Import material
 share a theme backdrop that darkens the surrounding workspace in both modes.
+
+Short text fields start at one line and accept multiline text. A child
+manuscript identifies its parent above Name. Change opens the Parent
+picker and Remove parent starts a top-level manuscript.
 
 Cancel returns focus to the action. After creation the same action moves
 to the header. Lore and Timeline also offer **All templates**. If the
@@ -513,7 +519,9 @@ or the editor.
 Opening or creating an entry reveals its editor, even if the same entry is
 already selected. If the other group owns the editor, Daena focuses that
 group and reveals the editor there. Opening a row again preserves pending
-edits. In a grouped collection, opening an entry expands its type and brings
+edits. A single group with up to twelve entries starts expanded. An explicit
+collapse survives history restoration. A collapsed group identifies the
+current selection. In a grouped collection, opening an entry expands its type and brings
 the row into view when it is on the current page.
 
 While searching, the collection shows matching rows directly. Typing leaves

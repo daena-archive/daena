@@ -42,6 +42,7 @@ let {
 
 let yearInput = $state<HTMLInputElement>();
 
+const hintId = $props.id();
 let rawDate = $derived(parseCalendarDate(value));
 let timeDraftOpen = $state(false);
 
@@ -274,9 +275,13 @@ function removeTime() {
         ><X size={14} strokeWidth={1.8} aria-hidden="true" /></button>
     </div>
   {:else}
+    {#if !canTime}
+      <small id={hintId} class="precision-hint">{$ui("Year or year and month are enough. Time needs a full date.")}</small>
+    {/if}
     <button
       type="button"
       class="date-time-add"
+      aria-describedby={!canTime ? hintId : undefined}
       disabled={!canTime}
       title={!canTime ? $ui("Enter a full date first") : undefined}
       onclick={() => {
@@ -303,9 +308,12 @@ function removeTime() {
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--theme-warning-bg, #fcf8f1);
+  background: var(--surface-muted);
   overflow: visible;
 }
+.precision-hint { color: var(--secondary-ink); font: var(--type-secondary); }
+.date-editor:has([role="alert"]) { border-color: var(--danger); }
+.date-editor [role="alert"] { color: var(--danger); }
 .date-editor-head {
   display: flex;
   align-items: center;
@@ -333,10 +341,8 @@ function removeTime() {
   display: grid;
   gap: 4px;
   min-width: 0;
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 700;
-  text-transform: uppercase;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
   overflow: hidden;
 }
 .date-fields input,
@@ -382,10 +388,8 @@ function removeTime() {
   display: grid;
   gap: 4px;
   min-width: 0;
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 700;
-  text-transform: uppercase;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
   overflow: hidden;
 }
 .date-time-fields input {
@@ -411,10 +415,8 @@ function removeTime() {
   flex: 1;
   display: grid;
   gap: 4px;
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 700;
-  text-transform: uppercase;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
 }
 .date-time-row input {
   padding: 8px 6px;
@@ -460,8 +462,8 @@ function removeTime() {
   color: var(--ink);
 }
 .date-preview {
-  color: var(--accent);
-  font-size: 10px;
+  color: var(--link-ink);
+  font-size: 12px;
   font-weight: 700;
 }
 .date-editor-footer {

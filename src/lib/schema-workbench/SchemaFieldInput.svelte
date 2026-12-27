@@ -111,7 +111,7 @@ const hasDateValue = $derived(value != null && value !== "");
       {required}
       disabled={locked}
       readonly={readOnly}
-      rows="3"
+      rows={className.includes("create-input-field") && !["summary", "synopsis", "description"].includes(field.key) ? 1 : 3}
       value={String(value ?? "")}
       placeholder={$ui("Add {0}", label.toLowerCase())}
       oninput={(event) => emit((event.currentTarget as HTMLTextAreaElement).value)}></textarea>
@@ -300,7 +300,12 @@ const hasDateValue = $derived(value != null && value !== "");
 }
 
 .schema-field-input.create-input-field :global(textarea) {
-  min-height: 78px;
+  min-height: 44px;
+  field-sizing: content;
+  max-height: 14rem;
+}
+.schema-field-input.create-input-field :global(textarea[rows="3"]) {
+  min-height: 84px;
   line-height: 1.5;
 }
 

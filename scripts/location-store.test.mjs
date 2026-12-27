@@ -5221,3 +5221,18 @@ for (const section of ["language", "lore"]) {
 }
 
 console.log("location store checks passed");
+
+{
+  const { store } = createFixture();
+  assert.equal(store.groupExpanded("event", 7, true), true);
+  assert.equal(store.groupExpanded("event", 7, false), false);
+  store.toggleGroup("event", true);
+  const location = store.currentWorkspaceCollectionLocation();
+  const next = createFixture().store;
+  await next.applyWorkspaceCollectionLocation(location);
+  assert.equal(next.groupExpanded("event", 7, true), false);
+  next.toggleGroup("event", false);
+  assert.equal(next.groupExpanded("event", 15, false), true);
+  next.destroy();
+  store.destroy();
+}

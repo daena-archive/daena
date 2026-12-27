@@ -6734,9 +6734,23 @@ function panelId(group: ShellTabGroup) {
             {@const optionalFields = optionalCreateFields(createOption)}
             {@const hasNote = createOption.template.document !== undefined}
             {@const invalidName = !!name && !name.trim()}
+            {@const parentId = isManuscriptType(createOption.template.entityType) && createRelationshipValues("parent")[0]}
             <form class="create-dialog-form" onsubmit={createEntity}>
               <section class="create-form-panel">
                 <h2 id="create-dialog-title">{$messages.workspace.newNamed(label)}</h2>
+                {#if parentId}
+                  <div class="create-parent">
+                    <strong>{$ui("Inside {0}", entities.find((entry) => entry.id === parentId)?.name ?? $ui("Manuscript"))}</strong>
+                    <button type="button" class="quiet-button" onclick={async () => {
+                      createMoreDetailsOpen = true;
+                      await tick();
+                      document.querySelector<HTMLElement>('.create-dialog [data-field-key="parent"] input')?.focus();
+                    }}>{$ui("Change")}</button>
+                    <button type="button" class="quiet-button" onclick={() => setCreateRelationshipValues("parent", [])}>
+                      {$ui("Remove parent")}
+                    </button>
+                  </div>
+                {/if}
                 <label class="create-input-field" for="new-entity">
                   <span>{$ui("Name")}</span>
                   <input
@@ -7611,6 +7625,14 @@ function panelId(group: ShellTabGroup) {
   flex-direction: column;
   min-height: 0;
 }
+.create-parent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font: var(--type-control);
+}
+.create-parent strong { flex: 1 1 160px; overflow-wrap: anywhere; }
 .create-dialog-heading {
   display: flex;
   flex: none;

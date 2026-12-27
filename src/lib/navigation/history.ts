@@ -12,6 +12,7 @@ export type WorkspaceLocationView = string;
 export interface WorkspaceCollectionLocation {
   query: Omit<CollectionQuery, "section">;
   expandedGroups: string[];
+  collapsedGroups?: string[];
   scrollTop: number;
 }
 

@@ -27,6 +27,7 @@ let {
   openOnFocus = true,
   dropdown = true,
   disabled = false,
+  emptyLibraryMessage,
   emptyMessage = $ui("No matching entities."),
   resultsSectionLabel = $ui("People"),
   searchingMessage = $ui("Searching…"),
@@ -49,6 +50,7 @@ let {
   /** When true, results appear in an absolute menu under the input. */
   dropdown?: boolean;
   disabled?: boolean;
+  emptyLibraryMessage?: string;
   emptyMessage?: string;
   resultsSectionLabel?: string;
   searchingMessage?: string;
@@ -291,8 +293,8 @@ $effect(() => {
       {/if}
       {#if busy && page.items.length === 0 && !showRecents}
         <p class="async-entity-hint">{searchingMessage}</p>
-      {:else if optionItems.length === 0}
-        <p class="async-entity-hint">{emptyMessage}</p>
+      {:else if !error && optionItems.length === 0}
+        <p class="async-entity-hint">{!query.trim() && !page.total && emptyLibraryMessage ? emptyLibraryMessage : emptyMessage}</p>
       {:else}
         {#each optionItems as item, index (item.key)}
           {#if showRecents && index === recents.length}

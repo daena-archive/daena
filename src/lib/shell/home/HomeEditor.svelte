@@ -138,6 +138,7 @@ function applyButton() {
 
 function sectionHint(s: HomeSection) {
   if (s.kind === "templates") return s.items.length === 1 ? $ui("1 shortcut") : $ui("{0} shortcuts", s.items.length);
+  if (s.kind === "buttons" && !s.items.length) return $ui("Hidden until you add a button.");
   if (s.kind === "buttons") return s.items.length === 1 ? $ui("1 button") : $ui("{0} buttons", s.items.length);
   return s.kind === "note" ? $ui("Edit note") : $ui("Edit section");
 }
@@ -258,11 +259,18 @@ function shortcut(entry: Destination) {
         </select>
       </label>
       {#if button.kind === "entry"}
+        {@const workspace = choices.find((group) => group.kind === "workspace")?.options[0]}
         <div class="group">
           <h3>{$ui("Find an entry")}</h3>
-          <AsyncEntityPicker {search} placeholder={$ui("Find an entry")} ariaLabel={$ui("Find an entry")}
+          <AsyncEntityPicker {search} dropdown={false}
+            emptyLibraryMessage={$ui("No entries yet.")} emptyMessage={$ui("No matching entries.")} placeholder={$ui("Find an entry")} ariaLabel={$ui("Find an entry")}
             resultsSectionLabel={$ui("Entries")} selectedIds={button.key ? [button.key] : []}
             onSelect={(entry) => button.key = entry.id} />
+          {#if workspace && !button.key}
+            <button type="button" onclick={() => button = { kind: "workspace", key: workspace.key }}>
+              {$ui("Use {0} instead", workspace.name)}
+            </button>
+          {/if}
           {#if destination}<p>{destination.name} · {destination.description}</p>{/if}
         </div>
       {/if}
@@ -318,6 +326,7 @@ function shortcut(entry: Destination) {
           {/if}
         </div>
         <div class="list">
+          {#if !items.length && section.kind === "buttons"}<p role="status">{sectionHint(section)}</p>{/if}
           {#each items as entry, index (entry)}
             {@const target = resolve(entry)}
             <OrderRow {items} {index} label={name(entry)}>

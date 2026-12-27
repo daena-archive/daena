@@ -1604,16 +1604,19 @@ function observePanel(panel: HTMLElement) {
           {/snippet}
           {@render manuscriptOutlineTree(manuscriptOutlinePage().items, 0, false)}
         {:else if loc.collectionQuery.viewMode === "grouped" && !searching}
-          {#each workspace.collectionResult().groups ?? [] as group (group.type)}
+          {@const groups = workspace.collectionResult().groups ?? []}
+          {#each groups as group (group.type)}
+            {@const expanded = loc.groupExpanded(group.type, group.count, groups.length === 1)}
+            {@const containsSelection = loc.selected && (loc.selected.entity_type ?? "__uncategorized") === group.type}
             {@const groupIcon = workspace.iconForEntityType(group.type === "__uncategorized" ? null : group.type)}
             <div class="collection-group">
               <button
                 type="button"
                 class="collection-group-header"
-                aria-expanded={loc.expandedGroups.has(group.type)}
-                onclick={() => loc.toggleGroup(group.type)}
+                aria-expanded={expanded}
+                onclick={() => loc.toggleGroup(group.type, expanded)}
                 ><span class="group-chevron"
-                  >{#if loc.expandedGroups.has(group.type)}<ChevronDown
+                  >{#if expanded}<ChevronDown
                       size={16}
                       strokeWidth={1.8}
                       aria-hidden="true" />{:else}<ChevronRight
@@ -1625,8 +1628,10 @@ function observePanel(panel: HTMLElement) {
                   iconColor={groupIcon.iconColor}
                   pluginId={groupIcon.pluginId}
                   size={16}
-                  box={24} /><strong>{group.label}</strong><small>{group.count}</small></button>
-              {#if loc.expandedGroups.has(group.type)}
+                  box={24} /><strong>{group.label}</strong>
+                  {#if containsSelection && !expanded}<span class="group-selection">{$ui("Selected")}</span>{/if}
+                  <small>{group.count}</small></button>
+              {#if expanded}
                 {#each group.entities as entity (entity.id)}
                   {@render collectionRow(entity, true)}
                 {/each}
@@ -3794,6 +3799,7 @@ function observePanel(panel: HTMLElement) {
   font: inherit;
   cursor: pointer;
 }
+.group-selection { color: var(--link-ink); font: var(--type-secondary); }
 .collection-group-header:hover {
   background: var(--canvas);
   border-radius: 6px;

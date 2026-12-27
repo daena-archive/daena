@@ -780,6 +780,7 @@ function isValidCollection(value: unknown): boolean {
     isPlainObject(value) &&
     isPlainObject(value.query) &&
     isStringArray(value.expandedGroups) &&
+    (value.collapsedGroups === undefined || isStringArray(value.collapsedGroups)) &&
     isFiniteNumber(value.scrollTop)
   );
 }

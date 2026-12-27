@@ -6132,5 +6132,13 @@
   "Add an existing person or create one here.": "既存の人物を追加するか、新しい人物を作成します。",
   "Link parent": "親を関連付ける",
   "Link child": "子を関連付ける",
-  "Link partner": "パートナーを関連付ける"
+  "Link partner": "パートナーを関連付ける",
+  "Hidden until you add a button.": "ボタンを追加するまで非表示です。",
+  "No entries yet.": "項目はまだありません。",
+  "No matching entries.": "一致する項目はありません。",
+  "Use {0} instead": "代わりに{0}を使う",
+  "Inside {0}": "{0} 内",
+  "Change": "変更",
+  "Remove parent": "親を解除",
+  "Year or year and month are enough. Time needs a full date.": "年のみ、または年月だけでも指定できます。時刻の入力には年月日が必要です。"
 }

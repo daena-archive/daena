@@ -365,13 +365,13 @@ assert.match(wikiView, /import \{ openIntent, type OpenIntent \} from "\$lib\/na
 assert.doesNotMatch(wikiView, /openEntity\([^,()]*\)/, "no WikiView button opens an entry without an intent");
 assert.equal(
   wikiView.match(/onclick=\{\(event\) => openEntity\([^)]*openIntent\(event, isMac\)\)\}/g)?.length,
-  5,
-  "the five WikiView entity buttons pass openIntent(...) to openEntity",
+  6,
+  "the six WikiView entity buttons pass openIntent(...) to openEntity",
 );
 assert.equal(
   wikiView.match(/onauxclick=\{\(event\) => openEntityOnMiddleClick\(event, /g)?.length,
-  5,
-  "the same five WikiView buttons open a new tab on middle-click",
+  6,
+  "the same six WikiView buttons open a new tab on middle-click",
 );
 assert.match(wikiView, /isMac = false,/, "WikiView takes isMac and defaults it to false");
 assert.match(

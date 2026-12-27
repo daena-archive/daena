@@ -1035,6 +1035,9 @@ function observePanel(panel: HTMLElement) {
       onScroll={loc.rememberSpecializedSurfaceScroll}>
       <WikiView
         refreshEpoch={loc.collectionRefreshEpoch}
+        projectEntries={entities}
+        projectName={projectInfo?.name ?? $messages.workspace.project}
+        iconForType={workspace.iconForEntityType}
         isMac={workspace.isMac()}
         manifest={workspace.manifestForWorkspaceSection("lore")!}
         enabledManifests={modules.filter((module) => module.enabled)}

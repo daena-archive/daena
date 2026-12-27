@@ -85,6 +85,10 @@ try {
         namespaces: ["lore"],
       },
       projectId: "fixture",
+      projectName: "Test world",
+      projectEntries: [entity],
+      iconForType: () => ({ icon: "user" }),
+      onHome: async () => true,
       initialEntityId: entity.id,
       aiEnabled: false,
       imageProvider: {},
@@ -114,6 +118,13 @@ try {
   assert.equal(target.querySelector(".article-type")?.textContent, "Person");
   assert.equal(target.querySelector(".sidebar-search input")?.getAttribute("placeholder"), "Search the knowledge base");
   assert.ok(target.textContent.includes("Write article"));
+  project.listDocuments = async () => [{ body: "**First line** of the article.\n\nSecond paragraph." }];
+  target.querySelector(".home-link").click();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(target.querySelector(".kb-home h1").textContent, "Test world");
+  assert.equal(target.querySelector(".last-read h2").textContent, entity.name);
+  assert.equal(target.querySelector(".last-read p").textContent, "First line of the article.");
+  assert.equal(target.querySelector(".last-read dl"), null);
   await unmount(app);
   console.log("Wiki preserves author text across live language changes");
 } finally {

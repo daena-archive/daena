@@ -16,11 +16,13 @@ import {
   ImagePlus,
   Paperclip,
   Pencil,
-  Sparkles,
 } from "@lucide/svelte";
 import MarkdownArticle from "$lib/markdown/MarkdownArticle.svelte";
 import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
-import { headingOutline } from "$lib/markdown";
+import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
+import { nodeText } from "$lib/markdown/text";
+import { visit } from "unist-util-visit";
+import { headingOutline, parseMarkdown } from "$lib/markdown";
 import {
   project,
   type AiProviderSettings,
@@ -63,6 +65,9 @@ let {
   refreshEpoch = 0,
   initialEntityId = null as string | null,
   projectId,
+  projectName,
+  projectEntries = [],
+  iconForType,
   aiEnabled,
   imageProvider,
   textProvider,
@@ -80,6 +85,9 @@ let {
   refreshEpoch?: number;
   initialEntityId?: string | null;
   projectId: string;
+  projectName: string;
+  projectEntries?: Entity[];
+  iconForType: (type: string | null) => Pick<import("svelte").ComponentProps<typeof EntityGlyph>, "icon" | "iconColor" | "pluginId">;
   aiEnabled: boolean;
   imageProvider: ImageProviderSettings;
   textProvider: AiProviderSettings;
@@ -103,7 +111,6 @@ let history = $state<string[]>(initialEntityId ? [initialEntityId] : []);
 // svelte-ignore state_referenced_locally
 let historyIndex = $state(initialEntityId ? 0 : -1);
 let entities = $state<Entity[]>([]);
-let recentEntities = $state<Entity[]>([]);
 let referenceEntities = $state<Entity[]>([]);
 let entity = $state<Entity | null>(null);
 let documentBody = $state("");
@@ -185,7 +192,7 @@ function entityTypeOf(id: string) {
   return (
     (entity?.id === id
       ? entity.entity_type
-      : [...entities, ...recentEntities, ...referenceEntities].find((candidate) => candidate.id === id)?.entity_type) ??
+      : [...entities, ...referenceEntities].find((candidate) => candidate.id === id)?.entity_type) ??
     null
   );
 }
@@ -213,13 +220,6 @@ const grouped = $derived(
       }))
       .sort((left, right) => left.label.localeCompare(right.label));
   })(),
-);
-const recent = $derived(
-  recentEntities.map((candidate) => ({
-    id: candidate.id,
-    name: candidate.name,
-    typeLabel: labelForType(candidate.entity_type),
-  })),
 );
 const namedRelationshipIds = $derived(
   currentId
@@ -443,6 +443,12 @@ $effect(() => {
   const request = ++searchRequest;
   searchError = "";
   searching = true;
+  if (!entityTypes.length) {
+    entities = [];
+    wikiTotal = wikiOffset = 0;
+    wikiHasMore = searching = false;
+    return;
+  }
   const timer = window.setTimeout(() => {
     void project
       .queryEntities({
@@ -488,31 +494,76 @@ $effect(() => {
   if (id) void loadEntity(id);
 });
 
-let recentRequest = 0;
-let publishedTotal = $state(0);
+// Only active entries from the effective Lore schema can appear on the index.
+const pages = $derived.by(() => {
+  const types = new Set(allEntityTypes);
+  return new Map(projectEntries.filter(item => !item.deleted && types.has(item.entity_type)).map(item => [item.id, item]));
+});
+const publishedTotal = $derived(pages.size);
 const publishedLabel = $derived($ui(publishedTotal === 1 ? "{0} published page" : "{0} published pages", publishedTotal));
+const updated = $derived([...pages.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 6));
+const recent = $derived(
+  updated.map((candidate) => ({
+    id: candidate.id,
+    name: candidate.name,
+    typeLabel: labelForType(candidate.entity_type),
+  })),
+);
+let visits = $state<string[]>([]);
+const lastRead = $derived.by(() => {
+  for (const id of visits) {
+    const page = pages.get(id);
+    if (page) return page;
+  }
+});
+let preview = $state<{ body: string; relationships: typeof relationships } | null>(null);
+
 $effect(() => {
   refreshEpoch;
-  void loadAll();
+  const id = lastRead?.id;
+  preview = null;
+  if (currentId) return;
+  loading = false;
+  if (!id) return;
+  let cancelled = false;
+  void Promise.all([
+    project.listDocuments(id).catch(() => []),
+    project.listRelationships(id).catch(() => []),
+  ]).then(([documents, links]) => {
+    if (!cancelled) preview = { body: documents[0]?.body ?? "", relationships: links };
+  });
+  return () => { cancelled = true; };
 });
-async function loadAll() {
-  const request = ++recentRequest;
-  try {
-    const recent = await project.queryEntities({
-      entityTypes: [...allEntityTypes],
-      sortField: "updated_at",
-      sortDirection: "desc",
-      limit: 6,
-    });
-    if (request !== recentRequest) return;
-    recentEntities = recent.items;
-    publishedTotal = recent.total;
-  } catch (cause) {
-    if (request === recentRequest) searchError = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    if (request === recentRequest && !currentId) loading = false;
+
+const opening = $derived.by(() => {
+  if (!preview?.body) return "";
+  const paragraph = parseMarkdown(preview.body).children.find(node => node.type === "paragraph");
+  if (!paragraph) return "";
+  visit(paragraph, "entityReference", node => {
+    const ref = node as import("$lib/markdown/types").EntityReference;
+    if (!nodeText(ref)) ref.children = [{ type: "text", value: pages.get(ref.entityId)?.name ?? "" }];
+  });
+  return nodeText(paragraph).trim();
+});
+
+const connections = $derived.by(() => {
+  const links: { id: string; name: string; label: string }[] = [];
+  const page = lastRead;
+  if (!page || !preview) return links;
+  const definitions = fieldsForType(page.entity_type).filter(field => field.type === "relationship");
+  for (const relation of preview.relationships) {
+    const field = definitions.find(def => counterpartId(page.id, relation, def));
+    if (!field) continue;
+    const id = counterpartId(page.id, relation, field);
+    const target = id && pages.get(id);
+    if (!target || links.some(link => link.id === target.id)) continue;
+    const owner = manifestOwningRelationshipType(field.relationshipType, wikiManifests)?.id ?? manifest.id;
+    const label = $manifestText(owner, "field", field.key, field.label);
+    links.push({ id: target.id, name: target.name, label });
+    if (links.length === 3) break;
   }
-}
+  return links;
+});
 
 async function loadEntity(id: string) {
   archivedNotice = "";
@@ -547,6 +598,7 @@ async function loadEntity(id: string) {
     if (request !== entityLoadRequest || currentId !== id) return;
     referenceEntities = [...references, ...deleted];
     entity = loadedEntity;
+    if (loadedEntity && !loadedEntity.deleted) visits = [id, ...visits.filter(item => item !== id)];
     documentBody = documents[0]?.body ?? "";
     fields = Object.fromEntries((storedFields as any[]).map((field) => [field.key, field.value]));
     relationships = storedRelationships as any[];
@@ -666,6 +718,7 @@ async function goToMain() {
   entityLoadRequest += 1;
   loading = false;
   currentId = null;
+  content?.scrollTo(0, 0);
   entity = null;
   documentBody = "";
   fields = {};
@@ -756,85 +809,66 @@ function handleEdit() {
         <div class="kb-loading" aria-live="polite">{$ui("Loading knowledge base…")}</div>
       {:else if !currentId}
         <section class="kb-home">
-          <div class="home-hero">
-            <span class="eyebrow"><Sparkles size={12} strokeWidth={1.8} /> {$ui("Your world, connected")}</span>
-            <h1>{$ui("A living reference for everything in your world.")}</h1>
-            <p>{$ui("Search across names, article text, and structured details—or browse the collection by category.")}</p>
-            <div class="home-stats">
-              <span><strong>{publishedTotal}</strong> {$ui("pages")}</span>
-              <span><strong>{grouped.length}</strong> {$ui("categories")}</span>
-              <span><strong>{recent.length}</strong> {$ui("recently updated")}</span>
-            </div>
-          </div>
+          <h1>{projectName}</h1>
+          <p class="index-meta">{$ui("Lore index")} · {$ui(publishedTotal === 1 ? "{0} page" : "{0} pages", publishedTotal)}</p>
 
-          {#if recent.length > 0}
-            <section class="home-section">
-              <div class="section-heading">
-                <div>
-                  <span>{$ui("CONTINUE EXPLORING")}</span>
-                  <h2>{$ui("Recently updated")}</h2>
-                </div>
-              </div>
-              <div class="recent-grid">
-                {#each recent.slice(0, 4) as item}
-                  {@const recentEntity = recentEntities.find((candidate) => candidate.id === item.id)}
-                  <button
-                    type="button"
-                    onclick={(event) => openEntity(item.id, openIntent(event, isMac))}
-                    onauxclick={(event) => openEntityOnMiddleClick(event, item.id)}>
-                    <span class="recent-icon">{item.name.slice(0, 1).toUpperCase()}</span>
-                    <span
-                      ><small>{item.typeLabel}</small><strong>{item.name}</strong><em
-                        >{$ui("Updated {0}", formatSystemTimestamp(recentEntity?.updated_at, $displayLanguage))}</em
-                      ></span>
-                    <ArrowRight size={15} strokeWidth={1.7} />
-                  </button>
-                {/each}
-              </div>
+          {#if lastRead && !tocSearch.trim()}
+            {@const page = lastRead}
+            <section class="last-read">
+              <div class="page-type"><EntityGlyph {...iconForType(page.entity_type)} box={17} />{labelForType(page.entity_type)}</div>
+              <h2>{page.name}</h2>
+              {#if opening}<p>{opening}</p>{/if}
+              {#if connections.length}
+                <dl>
+                  {#each connections as link}
+                    <div>
+                      <dt>{link.label}</dt>
+                      <dd><button type="button"
+                        onclick={(event) => openEntity(link.id, openIntent(event, isMac))}
+                        onauxclick={(event) => openEntityOnMiddleClick(event, link.id)}>{link.name}</button></dd>
+                    </div>
+                  {/each}
+                </dl>
+              {/if}
+              <button class="read-page" type="button"
+                onclick={(event) => openEntity(page.id, openIntent(event, isMac))}
+                onauxclick={(event) => openEntityOnMiddleClick(event, page.id)}>
+                {$ui("Read {0}’s page", page.name)} <ArrowRight size={15} />
+              </button>
             </section>
           {/if}
 
-          <section class="home-section">
-            <div class="section-heading">
-              <div>
-                <span>{$ui("COLLECTIONS")}</span>
-                <h2>{$ui("Browse by category")}</h2>
-              </div>
+          <h2>{tocSearch.trim() ? $ui("Search results") : $ui("All pages")}</h2>
+          {#if !publishedTotal && !searching && !searchError && !tocSearch.trim()}
+            <div class="empty-state">
+              <BookOpen size={25} strokeWidth={1.5} /><strong>{$ui("No wiki pages yet")}</strong>
+              <p>{$ui("Create a Lore entry to begin building this knowledge base.")}</p>
             </div>
-            {#if !publishedTotal && !searching && !searchError && !tocSearch.trim()}
-              <div class="empty-state">
-                <BookOpen size={25} strokeWidth={1.5} /><strong>{$ui("No wiki pages yet")}</strong>
-                <p>{$ui("Create a Lore entry to begin building this knowledge base.")}</p>
-              </div>
-            {:else if !grouped.length}
-              <p>{searching ? "Searching…" : "No matching pages."}</p>
-            {:else}
-              <div class="category-grid">
-                {#each grouped as group}
-                  <article>
-                    <header>
-                      <span>{group.label.slice(0, 1).toUpperCase()}</span>
-                      <div>
-                        <h3>{group.label}</h3>
-                        <small>{group.count === 1 ? $ui("{0} page", 1) : $ui("{0} pages", group.count)}</small>
-                      </div>
-                    </header>
-                    <ul>
-                      {#each group.list.slice(0, 4) as item}
-                        <li>
-                          <button
-                            type="button"
-                            onclick={(event) => openEntity(item.id, openIntent(event, isMac))}
-                            onauxclick={(event) => openEntityOnMiddleClick(event, item.id)}>{item.name}</button>
-                        </li>
-                      {/each}
-                    </ul>
-                    {#if group.count > 4}<small class="more-count">{$ui("+ {0} more in the sidebar", group.count - 4)}</small>{/if}
-                  </article>
-                {/each}
-              </div>
+          {:else if !grouped.length}
+            <p>{searching ? $ui("Searching…") : $ui("No matching pages.")}</p>
+          {:else}
+            <dl class="index">
+              {#each grouped as group}
+                <div>
+                  <dt>{group.label}</dt>
+                  <dd>
+                    {#each group.list as item}
+                      <button type="button"
+                        onclick={(event) => openEntity(item.id, openIntent(event, isMac))}
+                        onauxclick={(event) => openEntityOnMiddleClick(event, item.id)}>{item.name}</button>
+                    {/each}
+                  </dd>
+                </div>
+              {/each}
+            </dl>
+            {#if wikiTotal > wikiPageSize}
+              <nav aria-label={$ui("Wiki pages")}>
+                <button type="button" disabled={!wikiOffset || searching} onclick={() => wikiPage--}>{$ui("Previous")}</button>
+                {$ui("{0}–{1} of {2}", wikiOffset + 1, wikiOffset + entities.length, wikiTotal)}
+                <button type="button" disabled={!wikiHasMore || searching} onclick={() => wikiPage++}>{$ui("Next")}</button>
+              </nav>
             {/if}
-          </section>
+          {/if}
         </section>
       {:else if entity}
         <div class="article-grid">
@@ -1109,191 +1143,61 @@ function handleEdit() {
   background: var(--theme-success-bg, #f3f5f1);
 }
 .kb-home {
-  width: min(1180px, 100%);
-  margin: 0 auto;
-  padding: 44px clamp(24px, 5vw, 70px) 70px;
+  width: min(756px, 100%);
+  padding: 12px 24px 48px;
+  margin: auto;
+  color: var(--ink);
+  font: var(--type-row);
+  overflow-wrap: anywhere;
 }
-.home-hero {
-  padding: clamp(30px, 5vw, 56px);
-  border: 1px solid var(--theme-neutral-border, #dce2da);
-  border-radius: 20px;
-  background: linear-gradient(135deg, var(--theme-surface-bg, #fff) 0%, var(--theme-success-bg, #f0f5ee) 100%);
-  box-shadow: 0 16px 50px rgba(38, 46, 39, 0.06);
-}
-.eyebrow {
+.kb-home h1 { margin: 0; font: var(--type-project); }
+.kb-home h2 { margin: 28px 0 10px; font: var(--type-section); }
+.kb-home dt, .index-meta { color: var(--secondary-ink); font: var(--type-control); }
+.index-meta { margin: 8px 0 32px; }
+.last-read { border-inline-start: 3px solid var(--accent); padding-inline-start: 24px; }
+.page-type, .read-page, .kb-home nav {
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--theme-neutral-text-soft, #648069);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  gap: 8px;
+  color: var(--link-ink);
+  font-weight: 600;
 }
-.home-hero h1 {
-  max-width: 720px;
-  margin: 13px 0 12px;
-  color: var(--theme-neutral-text, #1f2921);
-  font: 600 clamp(32px, 5vw, 54px)/1.04 var(--font-display, Georgia, serif);
-  letter-spacing: -0.025em;
-}
-.home-hero p {
-  max-width: 620px;
-  margin: 0;
-  color: var(--theme-neutral-text-soft, #697169);
-  font-size: 13px;
-  line-height: 1.65;
-}
-.home-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 9px;
-  margin-top: 26px;
-}
-.home-stats span {
-  padding: 7px 11px;
-  border: 1px solid var(--theme-neutral-border, #dce3db);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--theme-neutral-text-soft, #707870);
-  font-size: 10px;
-}
-.home-stats strong {
-  margin-right: 3px;
-  color: var(--theme-success-text, #34503a);
-  font-size: 12px;
-}
-.home-section {
-  margin-top: 40px;
-}
-.section-heading {
-  display: flex;
-  align-items: end;
-  justify-content: space-between;
-  margin-bottom: 14px;
-}
-.section-heading span {
-  color: var(--theme-neutral-text-muted, #929990);
-  font-size: 8px;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-}
-.section-heading h2 {
-  margin: 4px 0 0;
-  font: 600 21px var(--font-display, Georgia, serif);
-}
-.recent-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.recent-grid > button {
-  display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) 18px;
-  align-items: center;
-  gap: 11px;
-  padding: 13px;
-  border: 1px solid var(--theme-neutral-border, #dfe2dc);
-  border-radius: 12px;
-  background: var(--theme-surface-bg, #fff);
-  color: var(--theme-neutral-text, #29302a);
-  text-align: left;
-  cursor: pointer;
-}
-.recent-grid > button:hover {
-  border-color: var(--theme-neutral-border-strong, #bdc9bd);
-  box-shadow: 0 8px 24px rgba(38, 46, 39, 0.06);
-}
-.recent-icon {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  place-items: center;
-  border-radius: 10px;
-  background: var(--theme-success-bg, #e8eee6);
-  color: var(--theme-success-text, #436048);
-  font: 650 17px var(--font-display, Georgia, serif);
-}
-.recent-grid button > span:nth-child(2) {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-.recent-grid small,
-.recent-grid em {
-  color: var(--theme-neutral-text-muted, #8d948d);
-  font-size: 9px;
-  font-style: normal;
-}
-.recent-grid strong {
+.last-read h2 { font: var(--type-subject); margin: 8px 0 12px; }
+.last-read p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   overflow: hidden;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.category-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 12px;
-}
-.category-grid article {
-  padding: 16px;
-  border: 1px solid var(--theme-neutral-border, #dfe2dc);
-  border-radius: 13px;
-  background: var(--theme-surface-bg, #fff);
-}
-.category-grid header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-bottom: 11px;
-  border-bottom: 1px solid var(--theme-neutral-border, #eceee9);
-}
-.category-grid header > span {
-  display: grid;
-  width: 35px;
-  height: 35px;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--theme-success-bg, #edf1eb);
-  color: var(--theme-neutral-text-soft, #526c56);
-  font: 650 14px var(--font-display, Georgia, serif);
-}
-.category-grid h3 {
   margin: 0;
-  font: 600 14px var(--font-display, Georgia, serif);
+  font: var(--type-article);
 }
-.category-grid header small {
-  color: var(--theme-neutral-text-muted, #939993);
-  font-size: 9px;
-}
-.category-grid ul {
-  display: grid;
-  gap: 2px;
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
-}
-.category-grid li button {
-  width: 100%;
-  padding: 5px 2px;
+.last-read dl { display: flex; gap: 12px 48px; flex-wrap: wrap; margin: 20px 0 8px; }
+.kb-home dd { margin: 0; }
+.kb-home button {
+  background: none;
   border: 0;
-  background: transparent;
-  color: var(--theme-success-text, #46604b);
-  font-size: 11px;
-  text-align: left;
+  padding: 0;
+  min-height: var(--control-min-height);
+  color: var(--link-ink);
+  font: inherit;
+  overflow-wrap: anywhere;
+  text-align: start;
   cursor: pointer;
 }
-.category-grid li button:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
+.kb-home .read-page { font: var(--type-control); font-weight: 650; }
+.last-read dd button, .kb-home button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.kb-home button:disabled { color: var(--unavailable-ink); cursor: default; }
+.index { margin: 0; border-top: 1px solid var(--line-strong); }
+.index > div {
+  display: grid;
+  grid-template-columns: min(25%, 112px) minmax(0, 1fr);
+  padding-block: 3px;
+  border-bottom: 1px solid var(--line);
 }
-.more-count {
-  display: block;
-  margin-top: 7px;
-  color: var(--theme-neutral-text-muted, #9a9f99);
-  font-size: 9px;
-}
+.index dt { padding: 9px 8px 9px 0; }
+.index dd { display: flex; flex-wrap: wrap; column-gap: 12px; }
+.kb-home nav { justify-content: space-between; margin-top: 12px; }
 .article-grid {
   display: grid;
   width: min(1240px, 100%);
@@ -1688,12 +1592,6 @@ function handleEdit() {
 @container workbench (max-width: 650px) {
   .kb-home {
     padding: 24px 15px 45px;
-  }
-  .home-hero {
-    padding: 26px 22px;
-  }
-  .recent-grid {
-    grid-template-columns: 1fr;
   }
   .article-grid {
     padding: 15px 12px 42px;

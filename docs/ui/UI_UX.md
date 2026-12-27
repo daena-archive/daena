@@ -462,6 +462,13 @@ An open Wiki article and World graph refresh after relationship changes in
 another pane. Graph counts show visible entities and links against project
 totals. When filters hide every type, **Show all** restores visibility.
 
+Wiki home starts with a paginated index of active Lore pages. Returning from
+an article highlights the last eligible page read in this Wiki view, its
+opening paragraph when present and up to three linked pages. Relationship
+labels describe the link from the featured page. Reading history stays in
+the view and is independent of modification dates. Searching shows matches
+in place of the reading preview.
+
 Wiki search uses the visible labels of inline references. An automatic label
 tracks a rename and a custom label keeps its wording. Markdown and standalone
 HTML exports preserve both kinds of labels and include relationship details

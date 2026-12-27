@@ -1,4 +1,13 @@
 {
+  "parent of": "親である",
+  "member of": "所属先",
+  "born in": "出生地",
+  "created by": "制作者",
+  "affiliated with": "所属",
+  "owned by": "所有者",
+  "led by": "指導者",
+  "based in": "拠点",
+  "originates from": "出身地",
   "{source} is {target}’s parent": "{source}は{target}の親です",
   "{source} and {target} are partners": "{source}と{target}はパートナーです",
   "{source} is a member of {target}": "{source}は{target}の一員です",

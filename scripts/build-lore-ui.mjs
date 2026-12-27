@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { build } from "vite";
+import { svelte, vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { finalizePluginBundle } from "./minify-plugin-bundle.mjs";
 import { allModuleManifestDirs, pluginUiCatalogPlugin } from "./plugin-ui-catalog-plugin.mjs";
 
@@ -17,12 +18,14 @@ await build({
         "packages/modules/lore/src",
         "packages/modules/plugin-i18n.ts",
         "packages/modules/projection-labels.ts",
+        "packages/modules/relationship-copy.ts",
         "packages/modules/manifest-copy.ts",
         "packages/modules/ui-catalogs.ts",
       ],
       manifestDirs: allModuleManifestDirs(),
       extraKeys: ["Uncategorized"],
     }),
+    svelte({ configFile: false, preprocess: vitePreprocess() }),
   ],
   resolve: {
     extensionAlias: {

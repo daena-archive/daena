@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import vm from "node:vm";
 import { Window } from "happy-dom";
 import cytoscape from "cytoscape";
+import { relationshipDescription } from "../packages/modules/relationship-copy.ts";
 import { bindGraphNavigation } from "../packages/modules/lore/src/graph-navigation.ts";
 import {
   connectionLabel,
@@ -46,6 +47,10 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
   const context = {
     document,
     window,
+    performance,
+    relationshipDescription,
+    graphLabels: () => {},
+    typeIcon: () => document.createElement("span"),
     navigator: window.navigator,
     Node: window.Node,
     ResizeObserver: window.ResizeObserver,
@@ -96,9 +101,14 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     assert.equal(subtitle, "2 of 2 entities · 2 of 2 links visible", root.textContent.slice(-120));
     graph.getElementById("b").emit("tap");
     const details = root.querySelector(".lore-graph-details");
-    assert.match(details.textContent, /Lantern · created by · Nora/);
+    assert.match(details.textContent, /Nora created Lantern/);
+    const before = graph.nodes().map((node) => ({ ...node.position() }));
+    const pan = { ...graph.pan() };
     for (const input of root.querySelectorAll('input[type="checkbox"]')) input.click();
     assert.match(details.textContent, /0 connections/);
+    assert.deepEqual(graph.nodes().map((node) => node.position()), before);
+    assert.deepEqual(graph.pan(), pan);
+    assert.equal(graph.nodes(".selected")[0].id(), "b");
     assert.match(subtitle, /0 of 2 links/);
     for (const button of root.querySelectorAll(".lore-graph-legend-item")) button.click();
     assert.match(subtitle, /0 of 2 entities/);

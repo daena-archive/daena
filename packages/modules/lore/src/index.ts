@@ -8,85 +8,71 @@ import { bindGraphNavigation } from "./graph-navigation.ts";
 import { defaultHiddenGraphRelations } from "./graphFilters.ts";
 import type { LoreEntityRef, LoreGraphSource, LoreRelationshipRef } from "./projection-source.ts";
 
-type NodeColors = { fill: string; border: string; text: string };
+import { graphLabels, typeIcon } from "./graph-labels.ts";
+import { relationshipDescription } from "../../relationship-copy.ts";
 
 function displayType(type: string | null) {
   return type?.trim() || "entity";
 }
 
-function hslToHex(hue: number, saturation: number, lightness: number) {
-  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
-  const segment = hue / 60;
-  const second = chroma * (1 - Math.abs((segment % 2) - 1));
-  const [red, green, blue] =
-    segment < 1
-      ? [chroma, second, 0]
-      : segment < 2
-        ? [second, chroma, 0]
-        : segment < 3
-          ? [0, chroma, second]
-          : segment < 4
-            ? [0, second, chroma]
-            : segment < 5
-              ? [second, 0, chroma]
-              : [chroma, 0, second];
-  const match = lightness - chroma / 2;
-  return `#${[red, green, blue]
-    .map((channel) =>
-      Math.round((channel + match) * 255)
-        .toString(16)
-        .padStart(2, "0"),
-    )
-    .join("")}`;
-}
-
-function colorsForHue(hue: number): NodeColors {
-  return {
-    fill: hslToHex(hue, 0.48, 0.87),
-    border: hslToHex(hue, 0.46, 0.42),
-    text: hslToHex(hue, 0.4, 0.22),
-  };
-}
-
-function colorsForTypes(types: Iterable<string>): Map<string, NodeColors> {
-  const uniqueTypes = [...new Set(types)].sort();
-  const count = Math.max(uniqueTypes.length, 1);
-  return new Map(uniqueTypes.map((type, index) => [type, colorsForHue((24 + (index * 360) / count) % 360)]));
+function verb(type: string) {
+  switch (type) {
+    case "family_parent_of": return t("parent of");
+    case "family_partner_with": return t("partners");
+    case "family_member_of": return t("member of");
+    case "born_in": return t("born in");
+    case "created_by": return t("created by");
+    case "affiliated_with": return t("affiliated with");
+    case "owned_by": return t("owned by");
+    case "led_by": return t("led by");
+    case "based_in": return t("based in");
+    case "originates_from": return t("originates from");
+    default: return get(schemaLabels).relationship(type);
+  }
 }
 
 function createGraphStyles(): HTMLStyleElement {
   const style = document.createElement("style");
   style.textContent = `
-    .lore-graph-shell { display: grid; gap: 0; }
-    .lore-graph-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); background: var(--surface); }
-    .lore-graph-toolbar-actions { display: flex; gap: 7px; }
-    .lore-graph-toolbar button { border: 1px solid var(--line-strong); border-radius: 7px; padding: 6px 9px; background: var(--surface); color: var(--ink-muted); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
-    .lore-graph-toolbar button:hover, .lore-graph-toolbar button:focus-visible { border-color: var(--accent); color: var(--theme-warning-text, #55351f); outline: none; }
-    .lore-graph-legend { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; color: var(--ink-muted); font: 10px Inter, ui-sans-serif, system-ui, sans-serif; }
-    .lore-graph-legend-item { display: inline-flex; align-items: center; gap: 5px; margin: 0; padding: 4px 8px; border: 1px solid var(--theme-warning-border, #e4d9c8); border-radius: 999px; background: var(--surface); color: var(--ink-muted); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
-    .lore-graph-legend-item:hover, .lore-graph-legend-item:focus-visible { border-color: var(--accent); color: var(--theme-warning-text, #55351f); outline: none; }
-    .lore-graph-legend-item.is-hidden { opacity: 0.45; border-style: dashed; color: var(--ink-muted); }
-    .lore-graph-legend-item.is-hidden .lore-graph-legend-swatch { background: transparent !important; }
-    .lore-graph-legend-swatch { width: 8px; height: 8px; border: 1px solid currentColor; border-radius: 50%; }
+    .lore-graph-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .lore-graph-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
+    .lore-graph-toolbar-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+    .lore-graph-toolbar button { border: 1px solid var(--control-border); border-radius: 6px; padding: 6px 9px; background: var(--surface); color: var(--secondary-ink); font: 600 13px Inter, ui-sans-serif, system-ui, sans-serif; min-height: var(--control-min-height); cursor: pointer; }
+    .lore-graph-toolbar button:hover, .lore-graph-toolbar button:focus-visible { border-color: var(--accent); color: var(--link-ink);  }
+    .lore-graph-legend { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; color: var(--secondary-ink); font: 13px Inter, ui-sans-serif, system-ui, sans-serif; }
+    .lore-graph-legend-item { display: inline-flex; align-items: center; gap: 5px; margin: 0; padding: 4px 8px; border: 1px solid var(--control-border); border-radius: 999px; background: var(--surface); color: var(--secondary-ink); font: 600 13px Inter, ui-sans-serif, system-ui, sans-serif; min-height: var(--control-min-height); cursor: pointer; }
+    .lore-graph-legend-item:hover, .lore-graph-legend-item:focus-visible { border-color: var(--accent); color: var(--link-ink);  }
+    .lore-graph-legend-item.is-hidden { opacity: 0.45; border-style: dashed; color: var(--secondary-ink); }
+    .graph-icon { display: inline-flex; color: var(--day-icon); }
+    :root[data-theme=dark] .graph-icon { color: var(--night-icon); }
     .lore-graph-relations { position: relative; }
-    .lore-graph-relations summary { list-style: none; border: 1px solid var(--line-strong); border-radius: 7px; padding: 6px 9px; background: var(--surface); color: var(--ink-muted); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+    .lore-graph-relations summary { list-style: none; border: 1px solid var(--control-border); border-radius: 6px; padding: 6px 9px; background: var(--surface); color: var(--secondary-ink); font: 600 13px Inter, ui-sans-serif, system-ui, sans-serif; min-height: var(--control-min-height); cursor: pointer; }
     .lore-graph-relations summary::-webkit-details-marker { display: none; }
-    .lore-graph-relations summary:hover, .lore-graph-relations summary:focus-visible { border-color: var(--accent); color: var(--theme-warning-text, #55351f); outline: none; }
-    .lore-graph-relations[open] summary { border-color: var(--accent); color: var(--theme-warning-text, #55351f); }
-    .lore-graph-relations-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 8; display: grid; gap: 2px; min-width: 220px; max-width: min(320px, 70vw); max-height: min(50vh, 320px); overflow: auto; padding: 8px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 28px color-mix(in srgb, var(--ink, #302c26) 16%, transparent); }
-    .lore-graph-relations-option { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 8px; border-radius: 7px; color: var(--ink-muted); font: 600 11px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
-    .lore-graph-relations-option:hover { background: var(--surface-warm); color: var(--theme-warning-text, #55351f); }
+    .lore-graph-relations summary:hover, .lore-graph-relations summary:focus-visible { border-color: var(--accent); color: var(--link-ink);  }
+    .lore-graph-relations[open] summary { border-color: var(--accent); color: var(--link-ink); }
+    .lore-graph-relations-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 8; display: grid; gap: 2px; min-width: 220px; max-width: min(320px, 70vw); max-height: min(50vh, 320px); overflow: auto; padding: 8px; border: 1px solid var(--control-border); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 28px color-mix(in srgb, var(--ink, #302c26) 16%, transparent); }
+    .lore-graph-relations-option { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 8px; border-radius: 6px; color: var(--secondary-ink); font: 600 13px Inter, ui-sans-serif, system-ui, sans-serif; min-height: var(--control-min-height); cursor: pointer; }
+    .lore-graph-relations-option:hover { background: var(--surface-warm); color: var(--link-ink); }
     .lore-graph-relations-option input { margin: 0; }
-    .lore-graph-canvas { position: relative; height: min(58vh, 560px); min-height: 380px; background: radial-gradient(circle at 50% 42%, var(--theme-warning-bg, #fffdf7) 0, var(--theme-warning-bg, #fbf8f0) 52%, var(--surface-warm) 100%); }
-    .lore-graph-details { display: grid; gap: 7px; min-height: 55px; padding: 12px 15px; border-top: 1px solid var(--line-soft); background: var(--surface); color: var(--ink-muted); font: 11px/1.45 Inter, ui-sans-serif, system-ui, sans-serif; }
-    .lore-graph-details strong { color: var(--theme-neutral-text, #302c26); font: 500 16px/1.1 var(--font-display, Georgia, serif); }
-    .lore-graph-details small { color: var(--ink-muted); }
+    .lore-graph-canvas { position: relative; overflow: clip; isolation: isolate; height: min(62vh, 620px); min-height: 380px; background: var(--surface); }
+    .graph-labels { position: absolute; inset: 0; pointer-events: none; transform-origin: top left; z-index: 3; }
+    .graph-person, .graph-labels em { position: absolute; left: 0; top: 0; text-align: center; border: none; background: transparent; color: var(--ink); }
+    .graph-person { display: grid; justify-items: center; gap: 5px; padding: 6px; font: 500 21px/1.16 var(--font-display, Georgia, serif); }
+    .graph-person > span, .graph-person small { max-width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .graph-person small { display: flex; gap: 5px; align-items: center; color: var(--secondary-ink); font: 13px/1.25 system-ui, sans-serif; }
+    .graph-person[aria-pressed=true] { color: var(--link-ink); font-size: 23px; }
+    .graph-person:focus-visible { outline: 2px solid var(--focus-ring-strong); outline-offset: 6px; }
+    .graph-person.faded { opacity: .35; }
+    .graph-labels em { transform: translate(-50%, -50%); background: var(--surface); color: var(--link-ink); padding: 2px 6px; font: italic 17px/1.25 var(--font-display, Georgia, serif); white-space: nowrap; }
+    .lore-graph-details { display: grid; gap: 7px; min-height: 55px; padding: 12px 15px; border-top: 1px solid var(--line); background: var(--surface); color: var(--secondary-ink); font: 14px/1.45 Inter, ui-sans-serif, system-ui, sans-serif; }
+    .lore-graph-details strong { color: var(--ink); font: 500 16px/1.1 var(--font-display, Georgia, serif); }
+    .lore-graph-details small { color: var(--secondary-ink); }
     .lore-graph-details-list { display: flex; flex-wrap: wrap; gap: 5px 10px; margin: 0; padding: 0; list-style: none; }
-    .lore-graph-details-list li { padding: 3px 7px; border-radius: 999px; background: var(--surface-warm); }
-    .lore-graph-map-button { width: fit-content; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); color: var(--ink-muted); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
-    .lore-graph-map-button:hover, .lore-graph-map-button:focus-visible { border-color: var(--accent); color: var(--theme-warning-text, #55351f); outline: none; }
+    .lore-graph-details-list li { padding: 4px 0; overflow-wrap: anywhere; flex: 1 1 280px; }
+    .lore-graph-map-button { width: fit-content; padding: 5px 9px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--secondary-ink); font: 600 13px Inter, ui-sans-serif, system-ui, sans-serif; min-height: var(--control-min-height); cursor: pointer; }
+    .lore-graph-map-button:hover, .lore-graph-map-button:focus-visible { border-color: var(--accent); color: var(--link-ink);  }
     .lore-graph-shell [hidden] { display:none; }
-    .lore-graph-empty { margin: 0; padding: 28px 18px; color: var(--ink-muted); font: 12px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
+    .lore-graph-empty { margin: 0; padding: 28px 18px; color: var(--secondary-ink); font: 12px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
     @media (max-width: 760px) {
       .lore-graph-toolbar { align-items: flex-start; flex-direction: column; }
       .lore-graph-canvas { height: 420px; min-height: 320px; }
@@ -117,57 +103,43 @@ function stablePositions(entities: LoreEntityRef[]): Map<string, { x: number; y:
 }
 
 function separateOverlappingNodes(graph: Core) {
-  const nodes = graph
-    .nodes()
-    .toArray()
-    .sort((left, right) => left.id().localeCompare(right.id()));
-  const gap = 36;
-
-  for (let pass = 0; pass < 32; pass += 1) {
+  // A sweep along x bounds the candidate set without repeatedly measuring
+  // Cytoscape labels or invalidating incident edges during relaxation.
+  const boxes = graph.nodes().map((node) => ({
+    node, ...node.position(), width: node.outerWidth() + 36, height: node.outerHeight() + 36,
+  }));
+  const maxWidth = Math.max(...boxes.map((box) => box.width));
+  for (let pass = 0; pass < 32; pass++) {
+    boxes.sort((a, b) => a.x - b.x);
     let moved = false;
-    for (let firstIndex = 0; firstIndex < nodes.length; firstIndex += 1) {
-      const first = nodes[firstIndex];
-      const firstBox = first.boundingBox();
-      for (let secondIndex = firstIndex + 1; secondIndex < nodes.length; secondIndex += 1) {
-        const second = nodes[secondIndex];
-        const secondBox = second.boundingBox();
-        const overlapX = Math.min(firstBox.x2, secondBox.x2) - Math.max(firstBox.x1, secondBox.x1) + gap;
-        const overlapY = Math.min(firstBox.y2, secondBox.y2) - Math.max(firstBox.y1, secondBox.y1) + gap;
-        if (overlapX <= 0 || overlapY <= 0) continue;
-
-        const firstPosition = first.position();
-        const secondPosition = second.position();
-        const horizontalDirection =
-          secondPosition.x > firstPosition.x || (secondPosition.x === firstPosition.x && secondIndex % 2 === 0)
-            ? 1
-            : -1;
-        const verticalDirection =
-          secondPosition.y > firstPosition.y || (secondPosition.y === firstPosition.y && secondIndex % 2 === 0)
-            ? 1
-            : -1;
-        if (overlapX <= overlapY) {
-          const shift = overlapX / 2;
-          first.position({ x: firstPosition.x - horizontalDirection * shift, y: firstPosition.y });
-          second.position({ x: secondPosition.x + horizontalDirection * shift, y: secondPosition.y });
-        } else {
-          const shift = overlapY / 2;
-          first.position({ x: firstPosition.x, y: firstPosition.y - verticalDirection * shift });
-          second.position({ x: secondPosition.x, y: secondPosition.y + verticalDirection * shift });
-        }
+    for (let i = 0; i < boxes.length; i++) {
+      const a = boxes[i];
+      for (let j = i + 1; j < boxes.length; j++) {
+        const b = boxes[j];
+        if (b.x - a.x >= maxWidth) break;
+        const dx = (a.width + b.width) / 2 - Math.abs(a.x - b.x);
+        const dy = (a.height + b.height) / 2 - Math.abs(a.y - b.y);
+        if (dx < 0.1 || dy < 0.1) continue;
+        const axis = dx < dy ? "x" : "y";
+        const shift = Math.min(dx, dy) / 2 * (a[axis] <= b[axis] ? 1 : -1);
+        a[axis] -= shift;
+        b[axis] += shift;
         moved = true;
       }
     }
     if (!moved) break;
   }
+  graph.batch(() => {
+    for (const { node, x, y } of boxes) node.position({ x, y });
+  });
 }
 
 function graphElements(
   entities: LoreEntityRef[],
   relationships: LoreRelationshipRef[],
   positions: Map<string, { x: number; y: number }>,
-  colorsByType: Map<string, NodeColors>,
+  symmetric: Set<string>,
 ): ElementDefinition[] {
-  const entityIds = new Set(entities.map((entity) => entity.id));
   return [
     ...entities.map((entity) => ({
       group: "nodes" as const,
@@ -177,18 +149,17 @@ function graphElements(
         label: entity.name,
         type: entity.type ?? "",
         typeLabel: displayType(entity.type),
-        ...colorsByType.get(displayType(entity.type))!,
+        width: Math.max(144, Math.min(222, entity.name.length * 10 + 26)),
       },
     })),
-    ...relationships
-      .filter((relationship) => entityIds.has(relationship.sourceId) && entityIds.has(relationship.targetId))
-      .map((relationship) => ({
+    ...relationships.map((relationship) => ({
         group: "edges" as const,
         data: {
           id: relationship.id,
           source: relationship.sourceId,
           target: relationship.targetId,
-          label: get(schemaLabels).relationship(relationship.type),
+          label: verb(relationship.type),
+          symmetric: symmetric.has(relationship.type),
           relationType: relationship.type,
         },
       })),
@@ -221,17 +192,12 @@ function renderSelection(
       const otherId = relationship.sourceId === entity.id ? relationship.targetId : relationship.sourceId;
       const other = entities.get(otherId);
       if (!other || hiddenTypes.has(displayType(other.type))) return null;
-      const relation =
-        relationship.type === "family_parent_of"
-          ? t("Parent")
-          : relationship.type === "family_partner_with"
-            ? t("Partner")
-            : relationship.type === "family_member_of"
-              ? t("House member")
-              : get(schemaLabels).relationship(relationship.type);
-      return relationship.targetId === entity.id
-        ? t("{other} · {relation} · {selected}", { other: other.name, relation, selected: entity.name })
-        : t("{relation} · {other}", { relation, other: other.name });
+      return relationshipDescription(
+        relationship.type,
+        entities.get(relationship.sourceId)!.name,
+        entities.get(relationship.targetId)!.name,
+        get(schemaLabels).relationship(relationship.type),
+      );
     })
     .filter((label): label is string => Boolean(label));
   details.replaceChildren();
@@ -253,7 +219,7 @@ function renderSelection(
   if (connected.length === 0) return;
   const list = document.createElement("ul");
   list.className = "lore-graph-details-list";
-  for (const label of connected.slice(0, 8)) {
+  for (const label of connected) {
     const item = document.createElement("li");
     item.textContent = label;
     list.append(item);
@@ -261,13 +227,12 @@ function renderSelection(
   details.append(list);
 }
 
-function applyNeighborhoodHighlight(graph: Core, node: NodeSingular | null, showLabels = false) {
-  graph.elements().removeClass("faded related hover-related");
+function applyNeighborhoodHighlight(graph: Core, node: NodeSingular | null) {
+  graph.elements().removeClass("faded related");
   if (!node || node.hasClass("type-hidden")) return;
   const neighborhood = node.closedNeighborhood().not(".type-hidden");
   graph.elements().not(".type-hidden").difference(neighborhood).addClass("faded");
   node.connectedEdges().not(".type-hidden").addClass("related");
-  if (showLabels) node.connectedEdges().not(".type-hidden").addClass("hover-related");
 }
 
 function applyGraphVisibility(graph: Core, hiddenTypes: Set<string>, hiddenRelationTypes: Set<string>) {
@@ -282,7 +247,7 @@ function applyGraphVisibility(graph: Core, hiddenTypes: Set<string>, hiddenRelat
       edge.source().hasClass("type-hidden") ||
       edge.target().hasClass("type-hidden");
     edge.toggleClass("type-hidden", hidden);
-    if (hidden) edge.removeClass("related selected hover-related");
+    if (hidden) edge.removeClass("related selected");
   });
 }
 
@@ -317,6 +282,9 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
   let listeners = new AbortController();
   let generation = 0;
   const style = createGraphStyles();
+  const hiddenTypes = new Set<string>();
+  const hiddenRelationTypes = new Set<string>();
+  const knownRelations = new Set<string>();
   const render = async () => {
     const current = ++generation;
     const entityTypes = source.module.schemas.flatMap((schema) =>
@@ -327,17 +295,23 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
         schema.entityTypes.map((entityType) => [entityType.id, source.module.id === "daena.lore" ? loreTypeLabel(get(messages).loreTypes, entityType.id, entityType.name) : entityType.name]),
       ),
     );
+    const loading = performance.now();
     const entities = await source.listEntities(entityTypes);
-    const relationships = (await Promise.all(entities.map((entity) => source.listRelationships(entity.id))))
-      .flat()
-      .filter((relationship, index, all) => all.findIndex((candidate) => candidate.id === relationship.id) === index)
-      .filter(
-        (relationship) =>
-          entities.some((entity) => entity.id === relationship.sourceId) &&
-          entities.some((entity) => entity.id === relationship.targetId),
-      )
-      .sort((left, right) => left.id.localeCompare(right.id));
+    const entityMap = new Map(entities.map((entity) => [entity.id, entity]));
+    const links = new Map<string, LoreRelationshipRef>();
+    const lists = await Promise.all(entities.map((entity) => source.listRelationships(entity.id)));
     if (cancelled || current !== generation) return;
+    performance.measure("graph:load", { start: loading });
+    for (const list of lists) {
+      for (const link of list) {
+        if (entityMap.has(link.sourceId) && entityMap.has(link.targetId)) links.set(link.id, link);
+      }
+    }
+    const relationships = [...links.values()].sort((left, right) => left.id.localeCompare(right.id));
+    const positions = stablePositions(entities);
+    const camera = graph && { zoom: graph.zoom(), pan: { ...graph.pan() } };
+    const selection = graph?.nodes(".selected")[0]?.id();
+    graph?.nodes().forEach((node) => { positions.set(node.id(), { ...node.position() }); });
     listeners.abort();
     listeners = new AbortController();
     graph?.destroy();
@@ -368,10 +342,19 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     const legend = document.createElement("div");
     legend.className = "lore-graph-legend";
     const typeNames = [...new Set(entities.map((entity) => displayType(entity.type)))].sort();
-    const colorsByType = colorsForTypes(typeNames);
-    const hiddenTypes = new Set<string>();
+    const definitions = source.module.schemas.flatMap((schema) => schema.entityTypes);
+    const symmetric = new Set(["family_partner_with", "house_allied_with", "house_rival_of"]);
+    for (const schema of source.module.schemas) {
+      for (const field of schema.fields) {
+        if (field.relationshipType && (field.relationshipDirection === "undirected" || field.relationshipConstraints?.unique === "undirected"))
+          symmetric.add(field.relationshipType);
+      }
+    }
     const relationTypes = [...new Set(relationships.map((relationship) => relationship.type))].sort();
-    const hiddenRelationTypes = defaultHiddenGraphRelations(relationTypes);
+    for (const type of defaultHiddenGraphRelations(relationTypes)) {
+      if (!knownRelations.has(type)) hiddenRelationTypes.add(type);
+    }
+    for (const type of relationTypes) knownRelations.add(type);
     const legendButtons = new Map<string, HTMLButtonElement>();
     for (const type of typeNames) {
       const legendItem = document.createElement("button");
@@ -379,11 +362,11 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       legendItem.className = "lore-graph-legend-item";
       legendItem.setAttribute("aria-pressed", "true");
       legendItem.title = typeNameMap.get(type) ?? get(schemaLabels).type(type);
-      const swatch = document.createElement("span");
-      swatch.className = "lore-graph-legend-swatch";
-      const colors = colorsByType.get(type)!;
-      swatch.style.color = colors.border;
-      swatch.style.background = colors.fill;
+      const swatch = typeIcon(definitions.find((entry) => entry.id === type), source.module.id, listeners.signal);
+      if (hiddenTypes.has(type)) {
+        legendItem.classList.add("is-hidden");
+        legendItem.setAttribute("aria-pressed", "false");
+      }
       const label = document.createElement("span");
       label.textContent = typeNameMap.get(type) ?? get(schemaLabels).type(type);
       legendItem.append(swatch, label);
@@ -467,8 +450,6 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     shell.append(details);
     element.append(shell);
 
-    const entityMap = new Map(entities.map((entity) => [entity.id, entity]));
-    const positions = stablePositions(entities);
     const { default: createCytoscape } = await import("cytoscape");
     if (cancelled || current !== generation) return;
     const layoutOptions = {
@@ -486,9 +467,12 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       gravity: 0.55,
       numIter: 3000,
     };
+    const palette = window.getComputedStyle(element);
+    const color = (token: string) => palette.getPropertyValue("--" + token).trim();
     graph = createCytoscape({
       container: canvas,
-      elements: graphElements(entities, relationships, positions, colorsByType),
+      elements: graphElements(entities, relationships, positions, symmetric),
+      layout: { name: "preset", fit: false },
       minZoom: 0.25,
       maxZoom: 3,
       wheelSensitivity: 0.18,
@@ -496,21 +480,9 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
         {
           selector: "node",
           style: {
-            "background-color": "data(fill)",
-            "border-color": "data(border)",
-            "border-width": 2,
-            color: "data(text)",
-            label: "data(label)",
-            "font-family": "Inter, ui-sans-serif, system-ui, sans-serif",
-            "font-size": 11,
-            "font-weight": 600,
-            "text-wrap": "ellipsis",
-            "text-max-width": "112px",
-            "text-valign": "center",
-            "text-halign": "center",
-            width: "label",
-            height: 34,
-            padding: "10px",
+            "background-opacity": 0,
+            width: "data(width)",
+            height: 78,
             shape: "round-rectangle",
             "overlay-opacity": 0,
           },
@@ -518,41 +490,23 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
         {
           selector: "edge",
           style: {
-            width: 1.6,
-            "line-color": "#c6b9a7",
-            "target-arrow-color": "#c6b9a7",
+            width: 1.5,
+            "line-color": color("control-border"),
+            "target-arrow-color": color("control-border"),
             "target-arrow-shape": "triangle",
             "curve-style": "bezier",
-            label: "",
-            color: "#8d8273",
-            "font-family": "Inter, ui-sans-serif, system-ui, sans-serif",
-            "font-size": 10,
-            "text-wrap": "ellipsis",
-            "text-max-width": "130px",
-            "text-background-color": "#fffefa",
-            "text-background-opacity": 0.9,
-            "text-background-padding": "2px",
-            "text-rotation": "autorotate",
             "overlay-opacity": 0,
           },
         },
-        {
-          selector: "edge.related, edge.selected",
-          style: {
-            label: "",
-            width: 2.4,
-            "line-color": "#a87945",
-            "target-arrow-color": "#a87945",
-            color: "#6f4d2f",
-          },
-        },
-        {
-          selector: "edge.hover-related",
-          style: { label: "data(label)" },
-        },
+        { selector: "edge[?symmetric]", style: { "target-arrow-shape": "none" } },
+        { selector: "edge.related", style: {
+          width: 2, "line-color": color("accent"), "target-arrow-color": color("accent"),
+        } },
         { selector: ".faded", style: { opacity: 0.16 } },
-        { selector: ".hovered", style: { "border-width": 3, "border-color": "#8b5c2e" } },
-        { selector: "node.selected", style: { "border-width": 4, "border-color": "#8b5c2e" } },
+        { selector: "node.selected", style: {
+          "background-color": color("selection-bg"), "background-opacity": 1,
+          "border-width": 2, "border-color": color("link-ink"),
+        } },
         { selector: ".type-hidden", style: { display: "none" } },
       ],
     });
@@ -560,8 +514,12 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     const arrangeGraph = () => {
       if (!graph) return;
       const hasVisibleEdges = graph.edges().not(".type-hidden").length > 0;
+      const placement = performance.now();
       graph.layout({ ...layoutOptions, name: hasVisibleEdges ? "cose" : "grid" }).run();
+      performance.measure("graph:placement", { start: placement });
+      const overlap = performance.now();
       separateOverlappingNodes(graph);
+      performance.measure("graph:overlap", { start: overlap });
       const visible = visibleElements();
       if (visible.length > 0) graph.fit(visible, 72);
     };
@@ -579,14 +537,14 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       }
       for (const input of relationInputs.values()) input.checked = true;
       syncRelationsSummary();
-      syncGraphVisibility(true);
+      syncGraphVisibility();
     };
     const empty = document.createElement("p");
     empty.className = "lore-graph-empty";
     empty.textContent = t("All entity types are hidden.");
     empty.append(" ", resetFilters);
     shell.insertBefore(empty, canvas);
-    const syncGraphVisibility = (relayout = false) => {
+    const syncGraphVisibility = () => {
       if (!graph) return;
       applyGraphVisibility(graph, hiddenTypes, hiddenRelationTypes);
       const count = graph.nodes().not(".type-hidden").length;
@@ -612,14 +570,16 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
         applyNeighborhoodHighlight(graph, selected[0]);
         renderSelection(details, selected[0], entityMap, relationships, source, hiddenRelationTypes, typeNameMap, hiddenTypes);
       }
-      if (relayout) arrangeGraph();
     };
-    syncGraphVisibility(true);
+    if (selection) graph.getElementById(selection).addClass("selected");
+    syncGraphVisibility();
+    if (camera) graph.viewport(camera);
+    else arrangeGraph();
     // Cytoscape sizes itself to the container when it is created and again on resize,
     // but its resize never refits the viewport. The graph can be mounted while the
     // webview is still settling, so keep refitting to the container's final size until
     // the user pans or zooms.
-    let viewportTouched = false;
+    let viewportTouched = !!camera;
     const touchViewport = () => {
       viewportTouched = true;
     };
@@ -665,7 +625,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
         if (input.checked) hiddenRelationTypes.delete(type);
         else hiddenRelationTypes.add(type);
         syncRelationsSummary();
-        syncGraphVisibility(true);
+        syncGraphVisibility();
       };
     }
 
@@ -692,31 +652,27 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       const node = event.target;
       if (node.hasClass("type-hidden")) return;
       node.addClass("hovered");
-      applyNeighborhoodHighlight(graph!, node, true);
+      applyNeighborhoodHighlight(graph!, node);
     });
     graph.on("mouseout", "node", (event) => {
       event.target.removeClass("hovered");
       const selected = graph!.nodes("node.selected").not(".type-hidden");
       applyNeighborhoodHighlight(graph!, selected.length > 0 ? selected[0] : null);
     });
-    bindGraphNavigation(
-      canvas,
-      graph,
-      mac,
-      listeners.signal,
-      (node) => {
-        graph!.elements().removeClass("selected");
-        node.addClass("selected");
-        node.connectedEdges().not(".type-hidden").addClass("selected");
-        renderSelection(details, node, entityMap, relationships, source, hiddenRelationTypes, typeNameMap, hiddenTypes);
-        applyNeighborhoodHighlight(graph!, node);
-      },
-      (entityId) => {
-        void source.openEntityInNewTab(entityId).catch((cause) => {
-          console.warn("World graph entry could not be opened", cause);
-        });
-      },
-    );
+    const inspect = (node: NodeSingular) => {
+      graph!.elements().removeClass("selected");
+      node.addClass("selected");
+      node.connectedEdges().not(".type-hidden").addClass("selected");
+      renderSelection(details, node, entityMap, relationships, source, hiddenRelationTypes, typeNameMap, hiddenTypes);
+      applyNeighborhoodHighlight(graph!, node);
+    };
+    const open = (entityId: string) => {
+      void source.openEntityInNewTab(entityId).catch((cause) => {
+        console.warn("World graph entry could not be opened", cause);
+      });
+    };
+    bindGraphNavigation(canvas, graph, mac, listeners.signal, inspect, open);
+    graphLabels(canvas, graph, legendButtons, inspect, open, listeners.signal);
     graph.on("tap", (event) => {
       if (event.target !== graph) return;
       graph!.elements().removeClass("selected");
@@ -732,10 +688,15 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     error.textContent = message;
     element.replaceChildren(style, error);
   });
+  const resume = () => { if (!document.hidden) void refreshLanguage(); };
+  document.addEventListener("visibilitychange", resume);
+  window.addEventListener("daena:appearance", refreshLanguage);
   void refreshLanguage();
   window.addEventListener("daena:language", refreshLanguage);
   return () => {
     window.removeEventListener("daena:language", refreshLanguage);
+    document.removeEventListener("visibilitychange", resume);
+    window.removeEventListener("daena:appearance", refreshLanguage);
     cancelled = true;
     listeners.abort();
     graph?.destroy();

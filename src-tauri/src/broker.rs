@@ -100,7 +100,7 @@ pub(super) fn open_project_directory(
     )
 }
 
-fn new_project_defaults(host: &PluginHost) -> Vec<(&str, bool)> {
+pub(super) fn new_project_defaults(host: &PluginHost) -> Vec<(&str, bool)> {
     // Leave modules without an override to normal project synchronization.
     host.catalog
         .list()

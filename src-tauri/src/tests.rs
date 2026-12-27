@@ -2062,6 +2062,31 @@ fn restored_plugin_needs_activation_after_installing_the_missing_version() {
 }
 
 #[test]
+fn launcher_example_opens_and_reopens_with_bundled_modules() {
+    let parent = std::env::temp_dir().join(format!("daena-launcher-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&parent).unwrap();
+    let mut host = bundled_plugin_host(new_shared_core()).unwrap();
+    let copy = ProjectStore::create_example_copy(
+        &parent,
+        project_record_collections(&host),
+        &new_project_defaults(&host),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let mut core = CoreService::new();
+        let info = open_project_directory(&mut core, &host, &copy).unwrap();
+        assert_eq!(info.name, "Eldermere");
+        let project = core.project(trusted_shell()).unwrap();
+        sync_project_usage(project, &mut host).unwrap();
+        project.flush_checkpoint("launcher example").unwrap();
+        assert_eq!(project.list_entities().unwrap().len(), 25);
+        assert!(project.is_module_enabled("daena.lore").unwrap());
+        assert_eq!(project.sync_summary().unwrap().state, "clean");
+    }
+    std::fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
 fn new_project_defaults_follow_bundled_manifests() {
     let root =
         std::env::temp_dir().join(format!("daena-manifest-defaults-{}", uuid::Uuid::new_v4()));

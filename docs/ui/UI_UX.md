@@ -203,6 +203,11 @@ its first calendar. The view switcher, global New and manual Guide remain
 available where supported. The start screen hides the list and pane controls
 and skips the automatic tour. Saved pane preferences stay intact.
 
+In empty Lore and Events, the manual Guide offers the same creation action
+as the highlighted button. **Skip guide** or Escape dismisses the hint.
+Longer tours keep their step controls. Guides, Quick Open and Import material
+share a theme backdrop that darkens the surrounding workspace in both modes.
+
 Cancel returns focus to the action. After creation the same action moves
 to the header. Lore and Timeline also offer **All templates**. If the
 template or Maps provider is unavailable, open **Project → Extensions**.
@@ -593,6 +598,10 @@ same lifecycle language. Archive is available from collection and detail.
 Date, era, and participant relationships survive identity edits. The chronology
 view updates after create, archive, restore, or type change. Type chips and
 filters show schema names, not raw type IDs.
+
+In a calendar’s Details, **Add era** opens a name field. **Create era**
+saves the named era linked to that calendar and opens it in Events.
+**Cancel** or Escape in the name field leaves the calendar unchanged.
 
 An event can start and end on the same date. An earlier end blocks creation
 or saving a changed date range until corrected. If a chosen month or year

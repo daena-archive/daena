@@ -5,7 +5,7 @@ export const LORE_GUIDE_ID = "lore";
 const createStep: GuideStep = {
   id: "create",
   title: "Create an entry",
-  body: "Click New. A name and type are enough — person, place, or whatever this world needs.",
+  body: "A name is enough to start. Add details as you write.",
   target: '[data-guide="workspace-new"]',
   waitForTarget: true,
   action: "pause",

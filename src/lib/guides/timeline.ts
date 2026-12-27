@@ -5,7 +5,7 @@ export const TIMELINE_GUIDE_ID = "timeline";
 const createStep: GuideStep = {
   id: "create",
   title: "Create an event",
-  body: "Click New. Date it when you know when it happens.",
+  body: "You can add a date later.",
   target: '[data-guide="workspace-new"]',
   waitForTarget: true,
   action: "pause",

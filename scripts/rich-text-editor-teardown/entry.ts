@@ -59,6 +59,7 @@ export { foldProfile } from "../../src/lib/lore/profileHistory";
 export { evaluateProfile } from "../../src/lib/lore/profile";
 
 export { default as ProfileEventChanges } from "$lib/lore/ProfileEventChanges.svelte";
+export { default as CalendarEditor } from "../../packages/modules/timeline/src/CalendarEditor.svelte";
 export { default as EntityFieldsDialog } from "$lib/shell/EntityFieldsDialog.svelte";
 export { default as RelationshipPicker } from "$lib/RelationshipPicker.svelte";
 export { default as WikiView } from "$lib/lore/WikiView.svelte";

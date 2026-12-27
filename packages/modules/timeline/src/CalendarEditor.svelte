@@ -60,6 +60,9 @@ let helpStyle = $state("");
 let helpHideTimer: ReturnType<typeof setTimeout> | undefined;
 let eras = $state<{ id: UUID; name: string }[]>([]);
 let creatingEra = $state(false);
+let eraName = $state<string | null>(null);
+let eraInput = $state<HTMLInputElement>();
+let addEraButton = $state<HTMLButtonElement>();
 
 const issues = $derived(validateCalendarDefinition(draft, $pluginText));
 const errors = $derived(issues.filter((issue) => issue.level === "error"));
@@ -152,22 +155,35 @@ async function persist() {
   }
 }
 
-async function addEra() {
+async function editEraName(editing: boolean) {
   if (creatingEra) return;
+  eraName = editing ? "" : null;
+  error = "";
+  await tick();
+  (editing ? eraInput : addEraButton)?.focus();
+}
+
+async function addEra() {
+  const name = eraName?.trim();
+  if (!name || creatingEra) return;
+  const token = loadToken;
   creatingEra = true;
   error = "";
   try {
     const created = await context.entities.create({
-      name: "New era",
+      name,
       type: "daena.timeline:era",
       relationships: { calendar: [entityId] },
     });
+    if (token !== loadToken) return;
+    eraName = null;
     eras = [...eras, { id: created.id, name: created.name }].sort((left, right) => left.name.localeCompare(right.name));
     onEraCreated?.(created);
   } catch (cause) {
+    if (token !== loadToken) return;
     error = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    creatingEra = false;
+    if (token === loadToken) creatingEra = false;
   }
 }
 
@@ -299,9 +315,15 @@ function setEpoch(part: "year" | "month" | "day", raw: string) {
 
 $effect(() => {
   void entityId;
+  eraName = null;
+  creatingEra = false;
+  eras = [];
   open = false;
   hideHelp();
   untrack(() => void load());
+  return () => {
+    loadToken++;
+  };
 });
 
 $effect(() => {
@@ -330,10 +352,34 @@ $effect(() => {
   <div class="calendar-era-list">
     <div class="calendar-group-head">
       <h4>{$pluginText("Historical eras")}</h4>
-      <button type="button" disabled={creatingEra} onclick={() => void addEra()}>{$pluginText("Add era")}</button>
+      {#if eraName === null}
+        <button type="button" bind:this={addEraButton} disabled={loading || loadFailed} onclick={() => void editEraName(true)}>
+          {$pluginText("Add era")}
+        </button>
+      {/if}
     </div>
-    {#if eras.length === 0}<p class="calendar-note">{$pluginText("No eras use this calendar yet.")}</p>
-    {:else}
+    {#if eraName !== null}
+      <form class="era-form" onsubmit={(event) => { event.preventDefault(); void addEra(); }}>
+        <label>
+          {$pluginText("Era name")}
+          <input
+            bind:this={eraInput}
+            bind:value={eraName}
+            required
+            disabled={creatingEra}
+            onkeydown={(event) => {
+              if (event.key !== "Escape" || event.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              void editEraName(false);
+            }} />
+        </label>
+        <button type="button" disabled={creatingEra} onclick={() => void editEraName(false)}>{$pluginText("Cancel")}</button>
+        <button type="submit" class="primary" disabled={creatingEra || !eraName.trim()}>{$pluginText("Create era")}</button>
+      </form>
+    {/if}
+    {#if eras.length === 0 && eraName === null}<p class="calendar-note">{$pluginText("No eras use this calendar yet.")}</p>
+    {:else if eras.length}
       <ul>
         {#each eras as era}
           <li>
@@ -770,6 +816,24 @@ $effect(() => {
   gap: 6px;
   margin-top: 4px;
 }
+.era-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.era-form label {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 4px;
+  min-width: 0;
+  color: var(--secondary-ink);
+  font: var(--type-control);
+}
+.era-form input,
+.calendar-summary button {
+  min-height: var(--control-min-height, 36px);
+}
 .calendar-era-list ul {
   display: grid;
   gap: 4px;
@@ -789,7 +853,7 @@ $effect(() => {
 .calendar-summary h4,
 .calendar-modal-body h4 {
   margin: 0;
-  color: var(--theme-neutral-text, #302c26);
+  color: var(--ink);
   font:
     650 12px Inter,
     ui-sans-serif,
@@ -1035,19 +1099,21 @@ $effect(() => {
 .calendar-season {
   grid-template-columns: minmax(0, 1fr);
 }
+.era-form input,
 .calendar-modal input,
 .calendar-modal button,
 .calendar-summary button {
   border: 1px solid var(--line-strong);
   border-radius: 7px;
   background: var(--surface);
-  color: var(--theme-warning-text, #55351f);
+  color: var(--ink);
   font:
     600 11px Inter,
     ui-sans-serif,
     system-ui,
     sans-serif;
 }
+.era-form input,
 .calendar-modal input {
   min-width: 0;
   padding: 6px 8px;
@@ -1057,6 +1123,17 @@ $effect(() => {
   padding: 6px 9px;
   cursor: pointer;
 }
+.era-form input,
+.calendar-summary button {
+  font: var(--type-control);
+  border-color: var(--control-border);
+}
+.era-form .primary {
+  background: var(--action-bg);
+  border-color: var(--action-bg);
+  color: var(--action-ink);
+}
+.calendar-summary button:disabled,
 .calendar-modal button:disabled {
   opacity: 0.45;
   cursor: default;

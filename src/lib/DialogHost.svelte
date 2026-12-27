@@ -160,7 +160,7 @@ function submitPrompt() {
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(37, 37, 31, 0.28);
+  background: var(--modal-scrim);
 }
 .dialog-card {
   width: min(440px, 100%);

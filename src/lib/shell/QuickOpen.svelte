@@ -218,7 +218,7 @@ function handleKeydown(event: KeyboardEvent) {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   padding: min(14vh, 120px) 20px 20px;
-  background: color-mix(in srgb, var(--ink) 34%, transparent);
+  background: var(--modal-scrim);
   backdrop-filter: blur(3px);
 }
 .quick-open {

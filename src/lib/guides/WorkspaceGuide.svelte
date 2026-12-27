@@ -24,6 +24,9 @@ let {
 const step = $derived(steps[Math.min(stepIndex, Math.max(steps.length - 1, 0))]);
 const isFirst = $derived(stepIndex <= 0);
 const isLast = $derived(stepIndex >= steps.length - 1);
+const singleTarget = $derived(steps.length === 1 && step?.waitForTarget && !step.primaryLabel);
+let targetLabel = $state("");
+const showSkip = $derived(steps.length > 1 || (singleTarget ? !!targetLabel : !!step?.primaryLabel && step.action !== "complete"));
 const primaryLabel = $derived(
   step?.waitForTarget ? (step.primaryLabel ?? $ui("Skip this step")) : (step?.primaryLabel ?? (isLast ? $ui("Done") : $ui("Next"))),
 );
@@ -43,6 +46,7 @@ function targetEl(): HTMLElement | null {
 
 function measure() {
   const el = targetEl();
+  targetLabel = singleTarget && el && !el.matches(":disabled") ? el.innerText.trim() : "";
   if (!el) {
     highlight = null;
     card = { top: Math.max(24, window.innerHeight / 2 - 90), left: Math.max(16, window.innerWidth / 2 - 160) };
@@ -74,10 +78,25 @@ async function handlePrimary() {
   await tick();
   if (pausing) return;
   if (finishing) {
+    if (document.activeElement?.closest(".guide-card")) targetEl()?.focus();
     onComplete();
     return;
   }
   onStepIndex(Math.min(stepIndex + 1, steps.length - 1));
+}
+
+function dismiss() {
+  if (document.activeElement?.closest(".guide-card")) targetEl()?.focus();
+  onDismiss();
+}
+
+function activateStep() {
+  if (!singleTarget) return void handlePrimary();
+  const el = targetEl();
+  if (!targetLabel || !el || el.matches(":disabled")) return dismiss();
+  // Use the same click path as the highlighted control, including onDocClick.
+  el.focus();
+  el.click();
 }
 
 function handleBack() {
@@ -85,9 +104,9 @@ function handleBack() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !document.querySelector(":modal")) {
     event.preventDefault();
-    onDismiss();
+    dismiss();
   }
 }
 
@@ -111,12 +130,14 @@ $effect(() => {
   const sizes = new ResizeObserver(measure);
   for (const panel of root.querySelectorAll(".location-view")) sizes.observe(panel);
   void tick().then(measure);
+  window.addEventListener("keydown", handleKeydown);
   window.addEventListener("resize", measure);
   window.addEventListener("scroll", measure, true);
   document.addEventListener("click", onDocClick, true);
   return () => {
     changes.disconnect();
     sizes.disconnect();
+    window.removeEventListener("keydown", handleKeydown);
     window.removeEventListener("resize", measure);
     window.removeEventListener("scroll", measure, true);
     document.removeEventListener("click", onDocClick, true);
@@ -125,8 +146,7 @@ $effect(() => {
 </script>
 
 {#if open && step}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="guide-root" onkeydown={handleKeydown}>
+  <div class="guide-root">
     {#if !highlight}
       <div class="guide-dim"></div>
     {/if}
@@ -147,12 +167,16 @@ $effect(() => {
         <h2 id="workspace-guide-title">{$ui(step.title)}</h2>
         <p>{$ui(step.body)}</p>
         <div class="guide-actions">
-          <button type="button" class="guide-text" onclick={onDismiss}>{$ui("Skip guide")}</button>
+          {#if showSkip}
+            <button type="button" class="guide-text" onclick={dismiss}>{$ui("Skip guide")}</button>
+          {/if}
           <span class="guide-actions-end">
             {#if !isFirst}
               <button type="button" class="guide-secondary" onclick={handleBack}>{$ui("Back")}</button>
             {/if}
-            <button type="button" class="guide-primary" onclick={() => void handlePrimary()}>{$ui(primaryLabel)}</button>
+            <button type="button" class="guide-primary" onclick={activateStep}>
+              {singleTarget ? targetLabel || $ui("Done") : $ui(primaryLabel)}
+            </button>
           </span>
         </div>
       </div>
@@ -170,14 +194,14 @@ $effect(() => {
 .guide-dim {
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--ink) 28%, transparent);
+  background: var(--modal-scrim);
   pointer-events: none;
 }
 .guide-spot {
   position: fixed;
   border: 2px solid var(--accent);
   border-radius: 10px;
-  box-shadow: 0 0 0 9999px color-mix(in srgb, var(--ink) 42%, transparent);
+  box-shadow: 0 0 0 9999px var(--modal-scrim);
   pointer-events: none;
 }
 .guide-card {
@@ -189,7 +213,7 @@ $effect(() => {
   border-radius: 12px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 18%, transparent);
+  box-shadow: var(--shadow-lg);
   pointer-events: auto;
 }
 .guide-kicker {
@@ -206,23 +230,27 @@ $effect(() => {
 }
 .guide-card p {
   margin: 0 0 14px;
-  color: var(--ink-soft);
+  color: var(--secondary-ink);
   font-size: 13px;
   line-height: 1.45;
 }
 .guide-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
 }
 .guide-actions-end {
   display: flex;
+  margin-inline-start: auto;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .guide-card button {
-  min-height: 32px;
-  padding: 0 10px;
+  min-height: var(--control-min-height, 36px);
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
   border-radius: 8px;
   font: 600 12px/1 var(--font-body, system-ui, sans-serif);
   cursor: pointer;
@@ -230,16 +258,16 @@ $effect(() => {
 .guide-text {
   border: 0;
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
 }
 .guide-secondary {
   border: 1px solid var(--line);
   background: transparent;
-  color: var(--ink-soft);
+  color: var(--secondary-ink);
 }
 .guide-primary {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: var(--brass-ink, #2f2619);
+  border: 1px solid var(--action-bg);
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 </style>

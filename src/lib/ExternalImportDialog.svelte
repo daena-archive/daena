@@ -1174,7 +1174,7 @@ onMount(() => {
   z-index: 95;
   inset: 0;
   padding: 18px;
-  background: rgba(37, 37, 31, 0.42);
+  background: var(--modal-scrim);
   display: grid;
   place-items: center;
 }

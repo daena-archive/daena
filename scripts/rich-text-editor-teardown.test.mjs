@@ -552,6 +552,50 @@ await scenario("Return adds a namesake once and cannot toggle it off", async () 
   );
 });
 
+await scenario("Add era waits for a name and creates one link to the source calendar", async () => {
+  const writes = [];
+  let opened;
+  await renderDialog(
+    harness.CalendarEditor,
+    {
+      context: {
+        records: { list: async () => [] },
+        relationships: { list: async () => [] },
+        entities: {
+          create: async (payload) => {
+            writes.push(payload);
+            return { ...payload, id: "sails" };
+          },
+        },
+      },
+      entityId: "coast",
+      onEraCreated: (era) => (opened = era.id),
+    },
+    async (target, click) => {
+      const name = () => target.querySelector(".calendar-era-list input");
+      click("Add era");
+      await wait(0);
+      assert.equal(document.activeElement, name());
+      inputValue(name(), "   ");
+      click("Create era");
+      inputValue(name(), "Winter");
+      click("Cancel");
+      await wait(0);
+      assert.equal(document.activeElement.textContent.trim(), "Add era");
+      assert.deepEqual(writes, []);
+      click("Add era");
+      assert.equal(name().value, "");
+      inputValue(name(), " Age of Sails ");
+      click("Create era");
+      await wait(0);
+      assert.deepEqual(writes, [
+        { name: "Age of Sails", type: "daena.timeline:era", relationships: { calendar: ["coast"] } },
+      ]);
+      assert.equal(opened, "sails");
+    },
+  );
+});
+
 await scenario("Relationship previews are reachable inside the fields dialog and dismiss first", async () => {
   let closed = false;
   const entity = { id: "place", name: "The Glass Coast", entity_type: "daena.lore:place" };

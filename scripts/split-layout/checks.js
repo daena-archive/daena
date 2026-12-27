@@ -464,7 +464,7 @@ async function templateGallery() {
 
 async function projectHome() {
   const icon = { kind: "catalog", id: "person" };
-  const shortcut = { icon, key: "person", label: "New person", description: "Describe a character." };
+  const shortcut = { icon, key: "person", group: "Lore", name: "Person", label: "New person", description: "Describe a character." };
   const creation = { templates: [shortcut], shortcuts: [shortcut], hasTemplates: true, canLinkPerson: true };
   for (const count of [0, 1, 2, 7]) {
     const recents = Array.from({ length: Math.min(6, count) }, (_, i) => ({
@@ -507,6 +507,30 @@ async function projectHome() {
       toggle.click();
       await tick();
       check(toggle.getAttribute("aria-expanded") === "false", "workspace directory closes");
+      if (count !== 7) return;
+
+      get(".customize").click();
+      await tick();
+      fits(".home-editor");
+      fits(".preview");
+      check(box(".preview").top >= box(".home-editor").bottom - 1, "editor stacks above preview");
+      const toggleSection = async (label) => {
+        get(`[role="switch"][aria-label="${label}"]`).click();
+        await tick();
+      };
+      await toggleSection("Continue working");
+      check(pane.querySelectorAll(".recent").length === 6, "recent list absorbs the latest entry");
+      await toggleSection("Show recent activity");
+      check(!pane.querySelector(".recent,.continue"), "master hides both sections");
+      await toggleSection("Show recent activity");
+      check(!pane.querySelector(".continue") && pane.querySelectorAll(".recent").length === 6, "switches restored");
+      const arrow = get('[aria-label="Move Continue working down"]');
+      arrow.click();
+      await tick();
+      check(document.activeElement === arrow, "focus follows a moved row");
+      get(".home-editor footer .quiet-button").click();
+      await tick();
+      check(!!pane.querySelector(".continue") && document.activeElement === get(".customize"), "cancel restores Home");
     });
   }
 }

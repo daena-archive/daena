@@ -88,7 +88,12 @@ const groups = $derived.by(() => {
 });
 
 function name(entry: Destination) {
-  return entry.label?.trim() || resolve(entry)?.label || $ui("Unavailable shortcut");
+  const label = entry.label?.trim() || resolve(entry)?.label;
+  if (label) return label;
+  if (entry.kind === "entry") return $ui("Entry unavailable");
+  if (entry.kind === "workspace") return $ui("Workspace unavailable");
+  if (entry.kind === "template") return $ui("Template unavailable");
+  return $ui("Unavailable shortcut");
 }
 
 function toggle(items: Destination[], target: Destination) {
@@ -124,9 +129,16 @@ function editButton(entry?: Destination) {
 
 function applyButton() {
   if (section.kind !== "buttons" || !destination) return;
-  if (item) Object.assign(item, button);
+  const index = item ? section.items.indexOf(item) : -1;
+  if (index >= 0) section.items[index] = button;
   else section.items.push(button);
   void show("section");
+}
+
+function sectionHint(s: HomeSection) {
+  if (s.kind === "templates") return s.items.length === 1 ? $ui("1 shortcut") : $ui("{0} shortcuts", s.items.length);
+  if (s.kind === "buttons") return s.items.length === 1 ? $ui("1 button") : $ui("{0} buttons", s.items.length);
+  return s.kind === "note" ? $ui("Edit note") : $ui("Edit section");
 }
 
 function shortcut(entry: Destination) {
@@ -181,9 +193,7 @@ function shortcut(entry: Destination) {
             <button type="button" class="edit" class:muted={blocked || !s.visible} onclick={() => edit(s)}>
               {#if s.icon}<EntityIcon icon={{ kind: "catalog", id: s.icon }} size={16} />{:else}<Icon size={16} />{/if}
               <span><strong>{heading(s)}</strong>
-                <small>{blocked ? $ui("Recent activity is off") : s.kind === "templates"
-                  ? $ui("{0} shortcuts", s.items.length) : s.kind === "buttons" ? $ui("{0} buttons", s.items.length)
-                  : s.kind === "note" ? $ui("Edit note") : $ui("Edit section")} <ChevronRight size={11} /></small>
+                <small>{blocked ? $ui("Recent activity is off") : sectionHint(s)} <ChevronRight size={11} /></small>
               </span>
             </button>
             {#snippet action()}{@render switcher(s, heading(s), blocked)}{/snippet}
@@ -313,7 +323,8 @@ function shortcut(entry: Destination) {
               <button type="button" class="edit" onclick={() => section.kind === "buttons" ? editButton(entry) : shortcut(entry)}>
                 {@render glyph(entry, target)}
                 <span><strong>{name(entry)}</strong>
-                  <small>{target ? section.kind === "buttons" ? target.label : $ui("Edit label or icon") : $ui("Destination unavailable")}</small>
+                  <small>{target ? section.kind === "buttons" ? target.label : $ui("Edit label or icon")
+                    : section.kind === "buttons" ? $ui("Change destination") : $ui("Choose templates")}</small>
                 </span>
               </button>
               {#snippet action()}{@render remove(items, index)}{/snippet}

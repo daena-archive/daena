@@ -365,6 +365,30 @@ for (const enabled of [true, false]) {
   store.destroy();
 }
 
+// Home and Quick Open must agree on the workspace for a saved map, including in a split.
+for (const type of ["daena.maps:canvas", "daena.maps:world-map"]) {
+  const { store, state, calls } = createFixture();
+  state.ready = true;
+  state.projectInfo = { root: "/test" };
+  state.manifests.maps = { name: "Maps", schemas: [{ entityTypes: [{ id: type }] }] };
+  state.entityTypes = [type];
+  const map = entity("b", { entity_type: type });
+  state.entities = [map];
+  store.projectHomeOpen = true;
+  state.enabledSections = ["lore"];
+  await store.selectSearchResult(map);
+  assert.equal(store.projectHomeOpen, true);
+  assert.match(calls.at(-1)[1], /Enable Maps/);
+  state.enabledSections = ["lore", "maps"];
+  const destination = store.entryTabIdentity(map.id, true);
+  await store.selectSearchResult(map);
+  await tick();
+  assert.equal(store.section, "maps");
+  assert.equal(store.selected?.id, map.id);
+  assert.equal(store.entryTabIdentity(map.id, false), destination);
+  store.destroy();
+}
+
 // A cold Home or Quick Open result must win over a previous collection page.
 for (const type of ["daena.lore:character", "language"]) {
   const { store, state } = createFixture();

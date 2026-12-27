@@ -2823,7 +2823,7 @@ export class LocationStore {
         .manifestForWorkspaceSection(target)
         ?.schemas.some((schema) => schemaEntityTypeIds(schema).includes(entity.entity_type ?? "")),
     );
-    return owner && owner !== "maps" ? owner : "lore";
+    return owner ?? "lore";
   }
 
   /** Resolve the same view as selectEntity or selectSearchResult without

@@ -359,7 +359,7 @@ $effect(() => {
           >{$ui("Remove from House")}</button>
       {/if}
       <button type="button" class="quiet-button" disabled={busy} onclick={onClose}>{$ui("Cancel")}</button>
-      <button type="button" class="primary-button" disabled={busy || conflict} onclick={() => void save()}>
+      <button type="button" class="primary-button" disabled={busy || conflict || (!isEdit && mode === "link" && !selectedPersonId)} onclick={() => void save()}>
         {busy ? MUTATION_STATUS.working : isEdit ? $ui("Save") : $ui("Add to House")}
       </button>
     </div>

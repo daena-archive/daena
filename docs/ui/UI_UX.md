@@ -318,6 +318,10 @@ schema (`member`, `head`, `consort`, `heir`, `founder`, and `custom`) plus notes
 The default role may be `member`; the author can change it. Removing membership
 deletes only that relationship. The Person remains in Lore.
 
+In **Link existing**, arrow keys move focus. Click a person or press Enter
+to choose them before using **Add to House**. A check marks the choice.
+If everyone on a page is excluded, paging still works.
+
 The House dock provides:
 
 - editable House name and Open full entry;

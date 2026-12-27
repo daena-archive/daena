@@ -303,7 +303,7 @@ $effect(() => {
             id={optionDomId(index)}
             role="option"
             tabindex="-1"
-            aria-selected={isSelected(item.entity.id) || index === activeIndex}
+            aria-selected={isSelected(item.entity.id)}
             class:selected={isSelected(item.entity.id)}
             class:active={index === activeIndex}
             {disabled}
@@ -318,20 +318,20 @@ $effect(() => {
             {#if isSelected(item.entity.id)}<b aria-hidden="true">✓</b>{/if}
           </button>
         {/each}
-        {#if page.total > page.items.length || page.hasMore || page.offset > 0}
-          <div class="async-entity-pager">
-            <button
-              type="button"
-              class="quiet-button"
-              disabled={busy || page.offset === 0}
-              onclick={() => void load(Math.max(0, page.offset - pageSize))}>{$ui("Previous")}</button>
-            <button
-              type="button"
-              class="quiet-button"
-              disabled={busy || (!page.hasMore && page.offset + page.items.length >= page.total)}
-              onclick={() => void load(page.offset + pageSize)}>{$ui("Next")}</button>
-          </div>
-        {/if}
+      {/if}
+      {#if page.hasMore || page.offset > 0}
+        <div class="async-entity-pager">
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={disabled || busy || page.offset === 0}
+            onclick={() => void load(Math.max(0, page.offset - page.limit))}>{$ui("Previous")}</button>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={disabled || busy || !page.hasMore}
+            onclick={() => void load(page.offset + page.limit)}>{$ui("Next")}</button>
+        </div>
       {/if}
     </div>
   {/if}
@@ -348,16 +348,16 @@ $effect(() => {
   align-items: center;
   gap: 7px;
   box-sizing: border-box;
-  min-height: 34px;
+  min-height: 36px;
   padding: 0 9px;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--canvas, var(--surface-muted));
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
 }
 .async-entity-search:focus-within {
-  border-color: var(--accent-soft, var(--accent));
-  box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: 2px;
 }
 .async-entity-search input {
   min-width: 0;
@@ -367,7 +367,7 @@ $effect(() => {
   outline: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 11px;
+  font-size: 13px;
 }
 .async-entity-menu {
   display: grid;
@@ -401,10 +401,15 @@ $effect(() => {
   text-align: left;
   cursor: pointer;
 }
-.async-entity-menu button[role="option"]:hover,
-.async-entity-menu button[role="option"].selected,
-.async-entity-menu button[role="option"].active {
+.async-entity-menu button[role="option"]:hover {
   background: var(--surface-muted);
+}
+.async-entity-picker:focus-within button[role="option"].active {
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: -2px;
+}
+.async-entity-menu button[role="option"].selected {
+  background: var(--selection-bg);
   color: var(--ink);
 }
 .async-entity-menu strong,
@@ -412,27 +417,28 @@ $effect(() => {
   display: block;
 }
 .async-entity-menu strong {
-  font-size: 11px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .async-entity-menu small {
   margin-top: 2px;
-  color: var(--ink-faint);
-  font-size: 9px;
+  color: var(--secondary-ink);
+  font-size: 12px;
 }
 .async-entity-menu button[role="option"] > b {
-  color: var(--accent);
+  color: var(--link-ink);
 }
 .async-entity-hint,
 .async-entity-error {
   margin: 0;
   padding: 10px 8px;
-  color: var(--ink-faint);
-  font-size: 10px;
+  color: var(--secondary-ink);
+  font-size: 12px;
 }
 .async-entity-section {
   padding: 6px 8px 2px;
   color: var(--ink-muted, var(--ink-faint));
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -453,7 +459,7 @@ $effect(() => {
   border-radius: 7px;
   background: var(--surface);
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
 }
 .quiet-button:disabled {

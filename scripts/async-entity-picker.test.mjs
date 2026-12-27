@@ -97,6 +97,14 @@ const filteredLast = toAsyncEntityPage(
 assert.equal(filteredLast.items.length, 1);
 assert.equal(filteredLast.hasMore, false);
 
+const excludedTail = toAsyncEntityPage(
+  { items: [{ id: "drop", name: "Drop" }], total: 21, offset: 20, limit: 20, has_more: false },
+  { excludeIds: ["drop"] },
+);
+assert.equal(excludedTail.items.length, 0);
+assert.equal(excludedTail.offset, 20);
+assert.equal(excludedTail.hasMore, false);
+
 assert.equal(toShellSortField("updatedAt"), "updated_at");
 assert.equal(toShellSortField("relevance"), "relevance");
 assert.equal(toShellSortDirection("desc"), "desc");
@@ -158,6 +166,10 @@ assert.match(picker, /role="combobox"/);
 assert.match(picker, /\$schemaLabels\.type/);
 assert.match(picker, /showTypeLabel/);
 assert.match(picker, /aria-activedescendant/);
+assert.match(picker, /aria-selected=\{isSelected\(item.entity.id\)\}/);
+assert.doesNotMatch(picker, /page\.total/);
+assert.match(picker, /\{\/each\}\s*\{\/if\}\s*\{#if page.hasMore \|\| page.offset > 0\}/);
+assert.match(await read("src/lib/houses/FamilyMembershipDialog.svelte"), /mode === "link" && !selectedPersonId/);
 assert.match(picker, /aria-controls=\{listboxId\}/);
 assert.match(relationship, /AsyncEntityPicker/);
 assert.match(relationship, /excludedEntityTypes/);

@@ -77,17 +77,15 @@ function onKeydown(event: KeyboardEvent) {
     onclick={(event) => event.stopPropagation()}
     onkeydown={onKeydown}>
     <div class="new-form-heading">
-      <div>
-        <span class="panel-kicker">{ENTITY_ACTIONS.editIdentity.toUpperCase()}</span>
-        <strong id="entity-identity-title">{ENTITY_ACTIONS.editIdentity}: {entityName}</strong>
-      </div>
+      <strong id="entity-identity-title">{ENTITY_ACTIONS.editIdentity}: {entityName}</strong>
       <button type="button" class="new-form-close" aria-label={$ui("Close edit dialog")} onclick={onClose} disabled={busy}
         ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
     </div>
-    <p class="dialog-body-copy">{$ui("Change the name and type. The stable ID stays the same, so links and assets follow.")}</p>
+    <p class="dialog-body-copy">{$ui("You can change the name or type. Links and assets stay with this entry.")}</p>
     <label class="create-input-field" for="entity-edit-name"
       ><span>{$ui("Name")}</span><input
         id="entity-edit-name"
+        class="control-field"
         type="text"
         bind:value={name}
         placeholder={$ui("Entity name")}
@@ -95,7 +93,7 @@ function onKeydown(event: KeyboardEvent) {
     <label class="create-input-field" for="entity-edit-type"
       ><span>{$ui("Type")}</span><select
         id="entity-edit-type"
-        class="entity-edit-select"
+        class="control-field"
         bind:value={entityType}
         disabled={busy}
         aria-label={$ui("Entity type")}>
@@ -132,114 +130,69 @@ function onKeydown(event: KeyboardEvent) {
   background: rgba(28, 26, 22, 0.42);
 }
 .dialog {
-  width: min(440px, 100%);
+  width: min(480px, 100%);
+  min-width: 0;
+  overflow-wrap: anywhere;
   max-height: min(90vh, 720px);
   overflow: auto;
-  padding: 18px;
+  padding: 24px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--control-radius);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-lg);
 }
 .new-form-heading {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
-}
-.panel-kicker {
-  display: block;
-  color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
 }
 .new-form-heading strong {
-  display: block;
-  margin-top: 4px;
   color: var(--ink);
-  font: 500 20px/1.2 var(--font-display);
+  font: var(--type-subject);
 }
 .new-form-close {
   display: grid;
-  width: 32px;
-  height: 32px;
+  flex: none;
+  width: var(--control-min-height);
+  height: var(--control-min-height);
   place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
   background: var(--surface);
-  color: var(--ink-soft);
+  color: var(--ink);
   cursor: pointer;
 }
+.new-form-close:enabled:hover { background: var(--selection-bg); }
 .dialog-body-copy {
-  margin: 0 0 14px;
-  color: var(--ink-soft);
-  font-size: 12px;
+  margin: 12px 0 24px;
+  color: var(--secondary-ink);
+  font: var(--type-row);
+  font-weight: 400;
   line-height: 1.5;
 }
 .create-input-field {
   display: grid;
   gap: 6px;
-  margin-bottom: 12px;
-  color: var(--ink-soft);
-  font-size: 11px;
-}
-.create-input-field input,
-.entity-edit-select {
-  box-sizing: border-box;
-  min-height: 36px;
-  padding: 0 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--surface);
   color: var(--ink);
-  font: inherit;
+  font: var(--type-control);
 }
-.entity-edit-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2377766d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  padding-right: 30px;
+.create-input-field + .create-input-field,
+.entity-edit-warning,
+.identity-mutation:not(:empty) { margin-top: 16px; }
+.control-field {
+  background-color: var(--surface);
+  padding-block: 7px;
 }
 .field-hint {
-  color: var(--ink-faint);
-}
-.entity-edit-warning {
-  margin: 0 0 12px;
-}
-.identity-mutation {
-  margin-bottom: 12px;
+  font: var(--type-control);
+  color: var(--secondary-ink);
 }
 .new-form-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 8px;
-}
-.quiet-button,
-.primary-button {
-  min-height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
-  cursor: pointer;
-  font-size: 12px;
-}
-.quiet-button {
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--ink-soft);
-}
-.primary-button {
-  border: 1px solid var(--accent-dark);
-  background: var(--accent-dark);
-  color: var(--on-accent);
-}
-.quiet-button:disabled,
-.primary-button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+  margin-top: 24px;
 }
 </style>

@@ -362,6 +362,7 @@ export class LocationStore {
   loreWikiEntityId = $state<string | null>(null);
   /** Plain: set once the Language section has refreshed its list, so the effect does it once per visit. */
   languageListRefreshed = false;
+  private selectFirstLanguage = false;
 
   // Selection and load.
   selected = $state<Entity | null>(null);
@@ -809,6 +810,13 @@ export class LocationStore {
                 }
                 this.collectionPage = result;
                 for (const entity of result.items) this.ctx.upsertEntityInCache(entity);
+                // Only the first confirmed Language page may supply an initial selection.
+                if (this.section === "language" && this.selectFirstLanguage) {
+                  this.selectFirstLanguage = false;
+                  const first = result.items[0];
+                  if (first && !this.selected && !this.openingSearchResult && !this.restoring && !this.projectHomeOpen)
+                    void this.selectEntity(first, false, false);
+                }
               })
               .catch((cause) => {
                 if (request !== this.collectionRequest) return;
@@ -832,12 +840,8 @@ export class LocationStore {
         }
         if (this.languageListRefreshed) return;
         this.languageListRefreshed = true;
+        this.selectFirstLanguage = !this.openingSearchResult && !this.restoring && !this.selected;
         this.bumpCollectionRefresh();
-        // The previous section's page can still be visible while the Language query runs.
-        const first = this.ctx
-          .collectionResult()
-          .entities.find((entry) => this.ctx.sectionEntityTypes().includes(entry.entity_type ?? ""));
-        if (!this.selected && first && !this.openingSearchResult) void this.selectEntity(first, false, false);
       });
 
       // Keeps the Timeline and Writing tabs on a tab that exists.

@@ -5,30 +5,29 @@ let {
   title,
   message = "",
   workspace = false,
-  showMark = true,
+  choices = false,
   actions,
 }: {
   title: string;
   message?: string;
   workspace?: boolean;
-  showMark?: boolean;
+  choices?: boolean;
   actions?: Snippet;
 } = $props();
 </script>
 
 {#if workspace}
-  <section class="workspace-start" class:choices={!message}>
+  <section class="workspace-start" class:choices>
     <div>
       <h2>{title}</h2>
       {#if message}<p>{message}</p>{/if}
-      {@render actions?.()}
+      <div class="start-actions">{@render actions?.()}</div>
     </div>
   </section>
 {:else}
   <div class="entity-empty" role="status">
-    {#if showMark}<span class="empty-mark" aria-hidden="true">✦</span>{/if}
     <strong>{title}</strong>
-    <p>{message}</p>
+    {#if message}<p>{message}</p>{/if}
     {@render actions?.()}
   </div>
 {/if}
@@ -37,20 +36,11 @@ let {
 .entity-empty {
   display: grid;
   justify-items: center;
-  gap: 8px;
-  padding: 28px 18px;
-  color: var(--ink-faint);
+  gap: 12px;
+  padding: 36px 16px;
+  color: var(--secondary-ink);
   text-align: center;
-}
-.empty-mark {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--surface-muted);
-  color: var(--accent-dark);
-  font-size: 18px;
+  overflow-wrap: anywhere;
 }
 .entity-empty strong {
   color: var(--ink);
@@ -59,11 +49,11 @@ let {
 .entity-empty p {
   max-width: 36ch;
   margin: 0;
-  font-size: 11px;
-  line-height: 1.5;
+  font: var(--type-row);
+  font-weight: 400;
 }
 .workspace-start {
-  padding: clamp(40px, 11cqi, 116px) 40px 48px;
+  padding: clamp(40px, 9cqi, 96px) 40px 48px;
   border-top: 1px solid var(--line);
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -72,28 +62,31 @@ let {
   max-width: 580px;
   margin-inline: auto;
 }
-.workspace-start.choices {
-  padding-top: clamp(32px, 9cqi, 96px);
-}
-.choices > div {
-  max-width: 610px;
-}
 .workspace-start h2 {
   margin: 0;
-  font: var(--type-project);
-  font-size: 2.125rem;
+  font: var(--type-subject);
 }
 .workspace-start p {
   max-width: 500px;
-  margin: 20px 0 28px;
+  margin: 16px 0 0;
   font: var(--type-article);
+}
+.start-actions {
+  margin-top: 24px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.start-actions :global(button) { max-width: 100%; }
+.start-actions :global(svg) { flex: none; }
+.choices .start-actions {
+  display: block;
+  margin-top: 32px;
 }
 @container workbench (max-width: 760px) {
   .workspace-start {
     padding-inline: 20px;
-  }
-  .workspace-start h2 {
-    font: var(--type-subject);
   }
 }
 </style>

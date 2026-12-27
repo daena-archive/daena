@@ -1235,6 +1235,12 @@ function selectedCreateOption() {
 }
 function defaultCreateOption(options: CreateOption[], loc: LocationStore = focusedLocation()) {
   const moduleId = workspaceModuleId(loc.section);
+  if (loc.section === "language" || (loc.section === "timeline" && loc.timelineView === "events")) {
+    const type = loc.section === "language" ? "language" : "event";
+    return options.find(({ module, template }) =>
+      module.id === moduleId && (template.entityType === type || template.entityType === moduleId + ":" + type),
+    ) ?? null;
+  }
   const tabTypes =
     loc.section === "timeline" || loc.section === "writing"
       ? (activeCollectionTab(loc.section, loc)?.entityTypes ?? [])
@@ -1442,6 +1448,7 @@ function languageShownFor(loc: LocationStore) {
   return (
     ready &&
     loc.section === "language" &&
+    !!loc.selected &&
     loc.workbenchPaneVisibility.content &&
     !loc.projectHomeOpen &&
     !loc.showSettings &&
@@ -2315,6 +2322,8 @@ function inactiveTabPresentation(tab: ShellTab) {
 }
 
 function contextualTemplateLabel(loc: LocationStore) {
+  if (loc.section === "houses")
+    return createOptionKeyForEntityType(HOUSE_TYPE) ? $ui("house") : null;
   const option = defaultCreateOption(createOptions(), loc);
   return option ? templateActionName(option) : null;
 }
@@ -4158,7 +4167,7 @@ function openContextualCreate(event?: MouseEvent) {
   }
   const option = defaultCreateOption(options);
   if (!option) {
-    error = "No template is available for this workspace. Check Project → Extensions.";
+    error = $ui("No template is available for this workspace. Check Project → Extensions.");
     return;
   }
   openFocusedCreate(option.key);
@@ -4550,7 +4559,8 @@ $effect(() => {
     if (document.activeElement !== document.body && document.activeElement !== pending.previous) return;
     const rows = loc.collectionListElement?.querySelectorAll<HTMLElement>("[data-collection-id]");
     const row = rows?.[Math.min(pending.index, rows.length - 1)];
-    (row ?? loc.collectionPaneElement?.querySelector("input"))?.focus();
+    const start = document.getElementById(panelId(activeGroup(shellTabs)))?.querySelector<HTMLElement>(".workspace-start button:enabled");
+    (row ?? loc.collectionPaneElement?.querySelector("input") ?? start)?.focus();
   });
 });
 
@@ -4597,8 +4607,7 @@ async function archiveEntity(
     } else if (
       loc === focusedLocation() &&
       loc.section === section &&
-      loc.layout.collection &&
-      loc.collectionPaneElement
+      (loc.layout.collection || !loc.selected)
     ) {
       archiveFocus = { tab: activeTab(shellTabs).id, index, previous: document.activeElement };
     } else {
@@ -6362,6 +6371,10 @@ function locationActions(loc: LocationStore) {
       sectionLabel: () => sectionLabel(loc),
       createLabel: () => createLabel(loc),
       contextualTemplateLabel: () => contextualTemplateLabel(loc),
+      contextualNameOnly: () => {
+        const option = defaultCreateOption(createOptions(), loc);
+        return !!option && !option.template.requiredFields?.length;
+      },
       canLinkPersonFromWriting,
       entityTypeLabel,
       isMac,
@@ -7128,7 +7141,7 @@ function panelId(group: ShellTabGroup) {
   </div>
   {#if ready}
     <EntityHoverCard {entities} isMac={isMac()} onOpen={openHoveredEntity} />
-    {#if !loc.projectHomeOpen && loc.section !== "maps" && !(loc.section === "writing" && collectionIsEmpty(loc))}
+    {#if !loc.projectHomeOpen && loc.section !== "maps" && (!collectionIsEmpty(loc) || !!loc.selected)}
       <button
         class="mobile-create-button"
         aria-label={$messages.workspace.newNamed(createLabel())}

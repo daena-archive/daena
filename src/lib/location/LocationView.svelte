@@ -397,6 +397,7 @@ interface Props {
     sectionLabel: () => string;
     createLabel: () => string;
     contextualTemplateLabel: () => string | null;
+    contextualNameOnly: () => boolean;
     canLinkPersonFromWriting: () => boolean;
     entityTypeLabel: (entityType: string | null) => string;
     isMac: () => boolean;
@@ -491,18 +492,43 @@ function mapConflictDetail(detail: unknown): { path?: string } {
 
 let searching = $derived(Boolean(loc.collectionQuery.textSearch.trim()));
 let noMatches = $derived(searching && !loc.collectionLoading && !loc.collectionError && !loc.collectionPage.total);
-let firstEntry = $derived(
+const workspaceStart = $derived(
   !loc.selected &&
+    !loc.selectedLoading &&
+    !loc.selectedLoadError &&
+    !loc.mapSurfaceOpen &&
+    !loc.documentConflict &&
     !searching &&
     !loc.collectionQuery.excludedTypes.length &&
     !loc.collectionLoading &&
     !loc.collectionError &&
     workspace.collectionIsEmpty(),
 );
-const writingStart = $derived(firstEntry && loc.section === "writing" &&
-  (loc.writingView === "manuscripts" || loc.writingView === "reference"));
-const mapStart = $derived(firstEntry && loc.section === "maps" && !loc.mapSurfaceOpen);
-const workspaceStart = $derived(writingStart || mapStart);
+const startCopy = $derived.by(() => {
+  if (loc.section === "lore") return {
+    title: $ui("Start your lore library"),
+    message: workspace.contextualNameOnly()
+      ? $ui("A name is enough to start. Add details as you write.")
+      : $ui("Create an entry for a character, place or idea in your world."),
+  };
+  if (loc.section === "houses") return {
+    title: $ui("Create a house"),
+    message: $ui("Name the house, then add members and choose a head."),
+  };
+  if (loc.section === "language") return {
+    title: $ui("Start a language"),
+    message: $ui("Give it a name, then add words and describe its sounds."),
+  };
+  if (loc.section === "timeline" && loc.timelineView === "calendars") return {
+    title: $ui("Create a calendar"),
+    message: $ui("Define how your world counts days, months and years."),
+  };
+  if (loc.section === "timeline" && loc.timelineView === "events") return {
+    title: $ui("Add an event"),
+    message: $ui("Name a moment in your story. You can set its date later."),
+  };
+  return { title: $messages.workspace.empty(collectionLabel()), message: $messages.workspace.startCollection(workspace.createLabel()) };
+});
 const mapCreationUnavailable = $derived.by(() => {
   if (projectDiagnostics.length) return $ui("Review the portable files before creating a map.");
   return loc.ctx.mapsNavigationItem() ? "" : $ui("The Maps plugin view is not available");
@@ -618,20 +644,6 @@ function collectionRowSubtitle(entity: Entity) {
     if (path && path !== entity.name) return path;
   }
   return workspace.entityTypeLabel(entity.entity_type);
-}
-
-function workspaceHeadingKicker() {
-  return loc.section === "lore"
-    ? undefined
-    : loc.section === "timeline"
-      ? $ui("CHRONOLOGY")
-      : loc.section === "maps"
-        ? $ui("MAP ATLAS")
-        : loc.section === "houses"
-          ? $ui("HOUSES")
-          : loc.section === "language"
-            ? $ui("LANGUAGE WORKSHOP")
-            : $ui("DRAFTING DESK");
 }
 
 function workspaceHeadingDescription() {
@@ -1233,44 +1245,29 @@ function observePanel(panel: HTMLElement) {
             </div>
           {/if}
         </div>
-      {:else if loc.section === "writing" && loc.writingView === "manuscripts"}
-        <div class="heading-create-group" role="group" aria-label={$ui("Create")}>
-          <button
-            class="primary-button"
-            type="button"
-            aria-label={$messages.workspace.newNamed(workspace.createLabel())}
-            onclick={navigation.openContextualCreate}
-            ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
-              ><Plus size={14} strokeWidth={1.8} /></span>
-            {ENTITY_ACTIONS.new}
-            {workspace.createLabel()}</button>
-          {#if loc.selected && isManuscriptType(loc.selected.entity_type)}
-            <button
-              class="quiet-button"
-              type="button"
-              aria-label={ENTITY_ACTIONS.newInManuscript}
-              onclick={navigation.openNewManuscriptInSelected}>{ENTITY_ACTIONS.newInManuscript}</button>
-          {/if}
-        </div>
-      {:else if loc.section === "houses"}
-        <div class="heading-create-group" role="group" aria-label={$ui("Create")}>
-          <button
-            class="primary-button"
-            type="button"
-            aria-label={ENTITY_ACTIONS.newHouse}
-            onclick={navigation.openNewHouse}>{ENTITY_ACTIONS.newHouse}</button>
-        </div>
       {:else}
-        <button
-          class="primary-button"
-          type="button"
-          data-guide="workspace-new"
-          aria-label={$messages.workspace.newNamed(workspace.createLabel())}
-          onclick={navigation.openContextualCreate}
-          ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
-            ><Plus size={14} strokeWidth={1.8} /></span>
-          {ENTITY_ACTIONS.new}
-          {workspace.createLabel()}</button>
+        {#if !workspace.contextualTemplateLabel()}
+          <button type="button" class="quiet-button" data-guide="workspace-new"
+            onclick={() => void navigation.openProjectCenterTab("extensions")}>{$messages.workspace.openExtensions}</button>
+        {:else if loc.section === "houses"}
+          <button type="button" class="primary-button" onclick={(event) => {
+            event.currentTarget.focus();
+            navigation.openNewHouse();
+          }}>
+            <Plus size={16} strokeWidth={1.8} aria-hidden="true" />
+            {ENTITY_ACTIONS.newHouse}
+          </button>
+        {:else}
+          <button class="primary-button" type="button" data-guide="workspace-new" onclick={navigation.openContextualCreate}>
+            <Plus size={16} strokeWidth={1.8} aria-hidden="true" />
+            {$messages.workspace.newNamed(workspace.createLabel())}
+          </button>
+          {#if loc.section === "writing" && loc.writingView === "manuscripts" && loc.selected && isManuscriptType(loc.selected.entity_type)}
+            <button type="button" class="quiet-button" onclick={navigation.openNewManuscriptInSelected}>
+              {ENTITY_ACTIONS.newInManuscript}
+            </button>
+          {/if}
+        {/if}
         {#if loc.section === "lore" || loc.section === "timeline"}
           <button type="button" class="quiet-button" onclick={navigation.toggleCreateForm}>{$ui("All templates")}</button>
         {/if}
@@ -1320,12 +1317,11 @@ function observePanel(panel: HTMLElement) {
         </div>
       {/snippet}
       <WorkspaceHeader
-        kicker={workspaceStart ? undefined : workspaceHeadingKicker()}
         title={workspace.sectionLabel()}
         description={workspaceStart ? "" : workspaceHeadingDescription()}
         nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
         layout={workspaceStart ? undefined : workbenchPaneToggles}
-        actions={firstEntry ? undefined : workspaceHeaderActions}
+        actions={workspaceStart ? undefined : workspaceHeaderActions}
         onGuide={loc.section === "lore"
           ? () => (loc.loreGuideHint += 1)
           : loc.section === "timeline"
@@ -1337,21 +1333,27 @@ function observePanel(panel: HTMLElement) {
             ? $ui("Show timeline guide")
             : $ui("Show guide")} />
     {/if}
-    {#if writingStart}
+    {#if workspaceStart && loc.section === "writing" && (loc.writingView === "manuscripts" || loc.writingView === "reference")}
       <WritingStart
         reference={loc.writingView === "reference"}
         template={workspace.contextualTemplateLabel()}
         canLinkPerson={workspace.canLinkPersonFromWriting()}
         onCreate={navigation.openContextualCreate}
         onExtensions={() => void navigation.openProjectCenterTab("extensions")} />
-    {:else if mapStart}
-      <EntityEmptyState workspace title={$ui("Create a map")}>
+    {:else if workspaceStart && loc.section === "maps"}
+      <EntityEmptyState workspace choices title={$ui("Create a map")}>
         {#snippet actions()}
           <MapCreationOptions
             unavailable={mapCreationUnavailable}
             onChoose={(provider) => void loc.createMap(provider)} />
         {/snippet}
       </EntityEmptyState>
+    {:else if workspaceStart}
+      <EntityEmptyState
+        workspace
+        title={startCopy.title}
+        message={workspace.contextualTemplateLabel() ? startCopy.message : $ui("No template is available for this workspace. Check Project → Extensions.")}
+        actions={workspaceHeaderActions} />
     {:else}
     <section
       class:lore-library={loc.section === "lore"}
@@ -1459,7 +1461,7 @@ function observePanel(panel: HTMLElement) {
               loc.searchIndex + 1,
               loc.collectionPage.items.length,
             )}
-          {:else if searching && !loc.collectionLoading && !loc.collectionPage.total}{$ui("No matches.")}{/if}
+          {:else if noMatches}{$ui("No matches.")}{/if}
         </div>
       {/snippet}
       {#snippet collectionRow(entity: Entity, grouped: boolean)}
@@ -1511,7 +1513,7 @@ function observePanel(panel: HTMLElement) {
       {/snippet}
       {#snippet collectionItems()}
         {#if !noMatches && (selectedTypeHidden || outsideResults || (!loc.collectionLoading && workspace.collectionIsEmpty() && loc.collectionQuery.excludedTypes.length))}
-          <div class="filter-notice">
+          <div class="filter-notice" role="status">
             {#if selectedTypeHidden}{$ui("The selected type is filtered out.")}
             {:else if outsideResults}{$ui("The open entry is outside these results.")}
             {:else}{$ui("No entries match these filters.")}{/if}
@@ -1534,7 +1536,6 @@ function observePanel(panel: HTMLElement) {
             {$messages.workspace.loading(collectionLabel())}
           </div>{:else if noMatches}
           <EntityEmptyState
-            showMark={loc.section !== "writing" && loc.section !== "maps"}
             title={$messages.workspace.noMatches(collectionLabel())}
             message={$ui("Try a different name or clear the search.")}>
             {#snippet actions()}
@@ -1549,10 +1550,7 @@ function observePanel(panel: HTMLElement) {
           </EntityEmptyState>
         {:else if !loc.collectionError && workspace.collectionIsEmpty() && !loc.collectionQuery.excludedTypes.length}
           {#if loc.section !== "maps"}
-            <EntityEmptyState
-              title={$messages.workspace.empty(collectionLabel())}
-              message={$messages.workspace.startCollection(workspace.createLabel())}
-              actions={firstEntry ? workspaceHeaderActions : undefined} />
+            <EntityEmptyState title={$messages.workspace.empty(collectionLabel())} />
           {/if}
         {:else if workspace.manuscriptStructureMode()}
           {#if loc.manuscriptOutlineTruncated}<p class="collection-loading" role="status">

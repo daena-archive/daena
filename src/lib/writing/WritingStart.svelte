@@ -54,16 +54,9 @@ const message = $derived.by(() => {
 </EntityEmptyState>
 
 <style>
-button {
-  min-height: max(40px, var(--control-min-height));
-  padding-inline: 14px;
-  max-width: 100%;
-}
-button :global(svg) {
-  flex: none;
-}
 aside {
-  margin-top: clamp(32px, 6cqi, 64px);
+  flex: 0 0 100%;
+  margin-top: 24px;
   padding-top: 20px;
   border-top: 1px solid var(--line);
   font: var(--type-row);

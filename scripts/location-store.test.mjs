@@ -2252,15 +2252,23 @@ for (const section of ["language", "lore"]) {
   flushSync();
   assert.equal(store.writingView, "reference", "a tab that exists is kept");
 
-  // The Language list is refreshed once per visit and opens the first entry.
+  // The Language list is refreshed once per visit and opens only a confirmed result.
+  timers.clear();
+  const languages = deferred();
+  store.ctx.project.queryEntities = () => languages.promise;
+  store.projectHomeOpen = false;
   state.ready = true;
   state.projectInfo = { root: "/project" };
-  state.collectionEntities = [entity("a")];
+  state.collectionEntities = [entity("b")];
   const epoch = store.collectionRefreshEpoch;
   store.section = "language";
   flushSync();
   assert.equal(store.collectionRefreshEpoch, epoch + 1, "arriving in Language refreshes the list");
   assert.equal(store.languageListRefreshed, true);
+  assert.equal(store.selected, null, "a stale page cannot mount the Language editor");
+  fireTimers();
+  languages.resolve({ ...emptyEntityPage(), items: [entity("a")], total: 1 });
+  await tick();
   await tick();
   assert.equal(store.selected?.id, "a", "the first language opens when none is selected");
   store.bumpCollectionRefresh();

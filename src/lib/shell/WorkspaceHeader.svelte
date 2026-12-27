@@ -2,7 +2,6 @@
 import type { Snippet } from "svelte";
 
 let {
-  kicker,
   title,
   description,
   nav,
@@ -11,7 +10,6 @@ let {
   onGuide,
   guideLabel = "Show guide",
 }: {
-  kicker?: string;
   title: string;
   description: string;
   nav?: Snippet;
@@ -26,7 +24,6 @@ const descriptionId = $props.id();
 
 <header class="workspace-heading" aria-describedby={description ? descriptionId : undefined}>
   <div class="heading-title">
-    {#if kicker}<span class="overline">{kicker}</span>{/if}
     <h1 title={description || undefined}>{title}</h1>
     {#if description}<p id={descriptionId} class="visually-hidden">{description}</p>{/if}
   </div>
@@ -52,11 +49,9 @@ const descriptionId = $props.id();
   flex-wrap: wrap;
   align-items: center;
   gap: 10px 16px;
-  padding: 14px 40px 12px;
-}
-.workspace-heading:not(:has(.heading-actions)) {
   min-height: 58px;
-  padding-block: 8px;
+  box-sizing: border-box;
+  padding: 8px 40px;
 }
 .heading-title {
   display: flex;
@@ -73,13 +68,6 @@ const descriptionId = $props.id();
 .heading-spacer {
   flex: 1 1 auto;
 }
-.overline {
-  display: block;
-  color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.18em;
-}
 .workspace-heading h1 {
   margin: 3px 0 0;
   overflow: hidden;
@@ -92,7 +80,7 @@ const descriptionId = $props.id();
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   margin-left: auto;
 }
 .workspace-guide-button {
@@ -103,7 +91,7 @@ const descriptionId = $props.id();
   height: var(--control-min-height);
   padding: 0;
   border: 1px solid var(--control-border);
-  border-radius: 50%;
+  border-radius: var(--control-radius);
   background: transparent;
   color: var(--secondary-ink);
   font-size: 14px;
@@ -115,10 +103,8 @@ const descriptionId = $props.id();
   background: var(--surface-muted);
   color: var(--ink);
 }
-.heading-actions :global(.heading-create-group) {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
+.heading-actions :global(.primary-button svg) {
+  flex: none;
 }
 .visually-hidden {
   position: absolute;
@@ -142,9 +128,6 @@ const descriptionId = $props.id();
   .workspace-heading {
     padding: 8px 17px;
     gap: 7px 10px;
-  }
-  .overline {
-    display: none;
   }
   .workspace-heading h1 {
     font-size: 19px;

@@ -116,7 +116,6 @@ p {
   font: var(--type-row);
 }
 .choices {
-  margin-top: 32px;
   border-top: 1px solid var(--line);
 }
 .choices .map-provider-row {

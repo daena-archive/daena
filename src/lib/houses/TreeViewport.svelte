@@ -2,10 +2,20 @@
 import { useStore, useSvelteFlow } from "@xyflow/svelte";
 import { untrack } from "svelte";
 
-let { selectedPersonId }: { selectedPersonId: string | null } = $props();
+let { selectedPersonId, clipped = $bindable(false) }: { selectedPersonId: string | null; clipped?: boolean } = $props();
 const store = useStore();
 const flow = useSvelteFlow();
 let previous: { width: number; height: number } | undefined;
+
+$effect(() => {
+  const { width, height, viewport, nodes } = store;
+  if (!width || !height || !nodes.length) return;
+  const { x, y, zoom } = viewport;
+  const bounds = flow.getNodesBounds(nodes);
+  clipped = bounds.x * zoom + x < -1 || bounds.y * zoom + y < -1 ||
+    (bounds.x + bounds.width) * zoom + x > width + 1 ||
+    (bounds.y + bounds.height) * zoom + y > height + 1;
+});
 
 // Flow retains the top-left corner on resize. Keep the same center and
 // zoom instead, panning only as far as needed to keep the selection visible.

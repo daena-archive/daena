@@ -1,4 +1,5 @@
 <script lang="ts">
+import PersonLinkMode from "./PersonLinkMode.svelte";
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
 import type { EntitySummary, ModuleContext, UUID } from "../../../packages/module-api/src/index";
@@ -56,6 +57,7 @@ let {
 } = $props();
 
 let mode = $state<"link" | "create">("link");
+let chosen = $state<EntitySummary | null>(null);
 let saving = $state(false);
 let error = $state("");
 let name = $state("");
@@ -274,25 +276,38 @@ $effect(() => {
       </div>
     {:else}
       {#if !otherPerson}
-        <div class="tabs">
-          <button type="button" class="quiet-button" aria-pressed={mode === "link"} onclick={() => (mode = "link")}
-            >{$ui("Link existing")}</button>
-          <button type="button" class="quiet-button" aria-pressed={mode === "create"} onclick={() => (mode = "create")}
-            >{$ui("Create person")}</button>
-        </div>
+        <PersonLinkMode bind:mode disabled={saving} />
+        {#if mode === "link"}
+          <AsyncEntityPicker
+            search={searchPeople}
+            entityTypes={[PERSON_TYPE]}
+            excludeIds={excluded}
+            pageSize={20}
+            dropdown={false}
+            disabled={saving}
+            placeholder={$ui("Search people")}
+            ariaLabel={$ui("Search people")}
+            emptyMessage={$ui("No matching people.")}
+            selectedIds={chosen ? [chosen.id] : []}
+            onSelect={(entity) => (chosen = toSummary(entity))} />
+          {#if chosen}<p class="hint">{$ui("Selected:")} <strong>{chosen.name}</strong></p>{/if}
+        {:else}
+          <label>{$ui("Name")} <input bind:value={name} /></label>
+          <p class="hint">{$ui("Creates a Lore person, then links them. Dates and portraits are added in Lore.")}</p>
+        {/if}
       {/if}
       {#if role !== "partner"}
         <label> {$ui("Parent type")} <select bind:value={parentKind}>
-            {#each PARENT_KINDS as kind}<option value={kind}>{$ui(kind)}</option>{/each}
+            {#each PARENT_KINDS as kind}<option value={kind}>{$ui(kind).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
           </select>
         </label>
       {:else}
         <label> {$ui("Partnership type")} <select bind:value={partnerKind}>
-            {#each PARTNER_KINDS as kind}<option value={kind}>{$ui(kind)}</option>{/each}
+            {#each PARTNER_KINDS as kind}<option value={kind}>{$ui(kind).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
           </select>
         </label>
         <label> {$ui("Status")} <select bind:value={partnerStatus}>
-            {#each PARTNER_STATUSES as status}<option value={status}>{$ui(status)}</option>{/each}
+            {#each PARTNER_STATUSES as status}<option value={status}>{$ui(status).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
           </select>
         </label>
       {/if}
@@ -308,20 +323,10 @@ $effect(() => {
         <button type="button" class="primary-button" disabled={saving} onclick={() => void linkPerson(otherPerson)}
           >{$ui("Save partnership")}</button>
       {:else if mode === "link"}
-        <AsyncEntityPicker
-          search={searchPeople}
-          entityTypes={[PERSON_TYPE]}
-          excludeIds={excluded}
-          pageSize={20}
-          dropdown={false}
-          disabled={saving}
-          placeholder={$ui("Search people")}
-          ariaLabel={$ui("Search people")}
-          emptyMessage={$ui("No matching people.")}
-          onSelect={(entity) => void linkPerson(toSummary(entity))} />
+        <button type="button" class="primary-button" disabled={saving || !chosen} onclick={() => chosen && void linkPerson(chosen)}>
+          {role === "parent" ? $ui("Link parent") : role === "child" ? $ui("Link child") : $ui("Link partner")}
+        </button>
       {:else}
-        <label>{$ui("Name")} <input bind:value={name} /></label>
-        <p class="hint">{$ui("Creates a Lore person, then links them. Dates and portraits are added in Lore.")}</p>
         <button
           type="button"
           class="primary-button"
@@ -341,7 +346,7 @@ $effect(() => {
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(37, 37, 31, 0.28);
+  background: var(--modal-scrim);
 }
 .card {
   width: min(440px, 100%);
@@ -392,7 +397,6 @@ $effect(() => {
   background: var(--theme-warning-bg, #ebe6dd);
   color: var(--ink);
 }
-.tabs,
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -465,8 +469,8 @@ textarea:focus-visible {
   color: var(--ink-soft, var(--ink));
 }
 .primary-button {
-  background: var(--accent-dark, var(--accent));
-  border-color: transparent;
-  color: #fff;
+  background: var(--action-bg);
+  border-color: var(--action-bg);
+  color: var(--action-ink);
 }
 </style>

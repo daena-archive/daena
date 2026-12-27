@@ -185,7 +185,7 @@ $effect(() => {
     <div>
       <span class="overline">{$ui("TREE")}</span>
       <h1>{$ui("Choose a root")}</h1>
-      <p>{$ui("Open a person neighborhood, or the kinship tree of a house.")}</p>
+      <p>{$ui("Choose a person to see their relatives or a house to see its members.")}</p>
     </div>
     <div class="landing-create" role="group" aria-label={$ui("Create")}>
       <button type="button" class="primary-button" onclick={() => (onNewPerson ? onNewPerson() : undefined)}
@@ -203,22 +203,24 @@ $effect(() => {
           <strong id="landing-people-title">{peopleTotal === 1 ? $ui("{0} person", 1) : $ui("{0} people", peopleTotal)}</strong>
         </div>
       </div>
-      <label class="search-field">
-        <span class="input-wrap">
-          <span class="input-icon" aria-hidden="true"><Search size={14} strokeWidth={1.8} /></span>
-          <input
-            type="search"
-            bind:value={peopleQuery}
-            placeholder={$ui("Search people")}
-            role="combobox"
-            aria-expanded="true"
-            aria-autocomplete="list"
-            aria-controls={peopleListId}
-            aria-activedescendant={peopleActiveIndex >= 0 ? `${peopleListId}-option-${peopleActiveIndex}` : undefined}
-            aria-label={$ui("Search people")}
-            onkeydown={onPeopleSearchKeydown} />
-        </span>
-      </label>
+      {#if peopleTotal || peopleQuery || peopleError}
+        <label class="search-field">
+          <span class="input-wrap">
+            <span class="input-icon" aria-hidden="true"><Search size={14} strokeWidth={1.8} /></span>
+            <input
+              type="search"
+              bind:value={peopleQuery}
+              placeholder={$ui("Search people")}
+              role="combobox"
+              aria-expanded="true"
+              aria-autocomplete="list"
+              aria-controls={peopleListId}
+              aria-activedescendant={peopleActiveIndex >= 0 ? `${peopleListId}-option-${peopleActiveIndex}` : undefined}
+              aria-label={$ui("Search people")}
+              onkeydown={onPeopleSearchKeydown} />
+          </span>
+        </label>
+      {/if}
       <div class="panel-list" id={peopleListId} role="listbox" aria-label={$ui("People")}>
         {#if peopleError}<p class="error" role="alert">{$nativeErrorText(peopleError)}</p>{/if}
         {#if peopleBusy && people.length === 0}<p class="hint">{$ui("Loading people…")}</p>
@@ -270,22 +272,24 @@ $effect(() => {
           <strong id="landing-houses-title">{housesTotal === 1 ? $ui("{0} house", 1) : $ui("{0} houses", housesTotal)}</strong>
         </div>
       </div>
-      <label class="search-field">
-        <span class="input-wrap">
-          <span class="input-icon" aria-hidden="true"><Search size={14} strokeWidth={1.8} /></span>
-          <input
-            type="search"
-            bind:value={housesQuery}
-            placeholder={$ui("Search houses")}
-            role="combobox"
-            aria-expanded="true"
-            aria-autocomplete="list"
-            aria-controls={housesListId}
-            aria-activedescendant={housesActiveIndex >= 0 ? `${housesListId}-option-${housesActiveIndex}` : undefined}
-            aria-label={$ui("Search houses")}
-            onkeydown={onHousesSearchKeydown} />
-        </span>
-      </label>
+      {#if housesTotal || housesQuery || housesError}
+        <label class="search-field">
+          <span class="input-wrap">
+            <span class="input-icon" aria-hidden="true"><Search size={14} strokeWidth={1.8} /></span>
+            <input
+              type="search"
+              bind:value={housesQuery}
+              placeholder={$ui("Search houses")}
+              role="combobox"
+              aria-expanded="true"
+              aria-autocomplete="list"
+              aria-controls={housesListId}
+              aria-activedescendant={housesActiveIndex >= 0 ? `${housesListId}-option-${housesActiveIndex}` : undefined}
+              aria-label={$ui("Search houses")}
+              onkeydown={onHousesSearchKeydown} />
+          </span>
+        </label>
+      {/if}
       <div class="panel-list" id={housesListId} role="listbox" aria-label={$ui("Houses")}>
         {#if housesError}<p class="error" role="alert">{$nativeErrorText(housesError)}</p>{/if}
         {#if housesBusy && houses.length === 0}

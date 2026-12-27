@@ -1328,7 +1328,7 @@ function applyRelationshipDelete(id: string) {
         <WorkbenchState
           kind="empty"
           title={$ui("This house has no members")}
-          message={$ui("Add an existing person or create one here. Membership stays in Lore; removing a member does not archive or delete them.")}>
+          message={$ui("Add an existing person or create one here.")}>
           {#snippet actions()}
             <button type="button" class="quiet-button" onclick={() => (addHouseMemberOpen = "link")}
               >{$ui("Add existing")}</button>

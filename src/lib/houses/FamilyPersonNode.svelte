@@ -136,14 +136,15 @@ const cardAriaLabel = $derived.by(() => {
     </div>
     <div class="copy">
       <strong>{person.name}</strong>
+      {#if data.roleBadge}<em class="role-badge">{data.roleBadge}</em>{/if}
       {#if showSecondary && (lifeSpan(person) || person.secondaryLabel)}
         <span>{[lifeSpan(person), person.secondaryLabel].filter(Boolean).join(" · ")}</span>
       {/if}
-      {#if data.houses?.length}
+      {#if data.houses?.length && !data.roleBadge}
         <span class="house">{data.houses[0]}{data.houses.length > 1 ? ` +${data.houses.length - 1}` : ""}</span>
       {/if}
-      {#if data.roleBadge}<em class="role-badge">{data.roleBadge}</em>{/if}
     </div>
+    <span class="card-description">{cardAriaLabel}</span>
     {#if hasBranchChips}
       <div class="branches" role="group" aria-label={$ui("Hidden relatives")} aria-roledescription={$ui("Branch controls")}>
         {#each BRANCH_DIRECTIONS as direction (direction)}
@@ -220,7 +221,30 @@ const cardAriaLabel = $derived.by(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.copy strong { font: 500 18px/1.15 var(--font-display); }
+.copy strong {
+  display: -webkit-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  font: 600 15px/1.2 var(--font-display, system-ui);
+}
+.card-description { display: none; }
+.card:focus-visible .card-description {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 7px);
+  inset-inline: 0;
+  display: block;
+  padding: 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+  font: 13px/1.4 system-ui, sans-serif;
+}
 .copy span { color: var(--secondary-ink); font: 12px/1.25 system-ui, sans-serif; }
 .copy .house { color: var(--link-ink); }
 .role-badge { color: var(--ink); font: 600 13px/1.25 system-ui, sans-serif; }

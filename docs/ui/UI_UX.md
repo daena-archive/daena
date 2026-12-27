@@ -337,6 +337,12 @@ In **Link existing**, arrow keys move focus. Click a person or press Enter
 to choose them before using **Add to House**. A check marks the choice.
 If everyone on a page is excluded, paging still works.
 
+Choosing a parent, partner or child also requires confirmation with the
+corresponding Link button. Notes belong to the relationship. An empty
+house keeps its first membership actions in the center. The dock adds
+member tools after the first link. Each root list offers search once it
+has candidates. A failed search keeps its query available.
+
 The House dock provides:
 
 - editable House name and Open full entry;
@@ -349,6 +355,10 @@ The House dock provides:
 - Archive House.
 
 Archive House leaves its People intact. Roles identify leadership positions.
+
+Automatic Fit limits magnification on sparse trees. Manual zoom remains
+available. Focus a card for its full description. The minimap appears
+when enabled and part of a multi-node tree is outside the viewport.
 
 ### Tree scope
 

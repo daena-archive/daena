@@ -105,6 +105,7 @@ const miniMapNode = $derived(miniMapTokens["ink-muted"]);
 const miniMapNodeStroke = $derived(colorMode === "dark" ? miniMapTokens.line : miniMapTokens["line-strong"]);
 // Fit and the minimap need the same graph on the first mounted frame.
 let nodes = $derived.by(flowNodes);
+let clipped = $state(false);
 let edges = $derived.by(flowEdges);
 let canvasEl = $state<HTMLElement | null>(null);
 const activePersonId = $derived(selectedPersonId ?? rootId);
@@ -330,7 +331,7 @@ function onCanvasKeydown(event: KeyboardEvent) {
       {edgeTypes}
       {fitView}
       {colorMode}
-      fitViewOptions={{ duration: reducedMotion ? 0 : 420, padding: 0.18 }}
+      fitViewOptions={{ duration: reducedMotion ? 0 : 420, padding: 0.18, maxZoom: nodes.length <= 3 ? 1.15 : 2 }}
       initialViewport={initialViewport ?? undefined}
       nodesDraggable={false}
       nodesConnectable={false}
@@ -366,9 +367,9 @@ function onCanvasKeydown(event: KeyboardEvent) {
         onSelectPerson(null);
         onSelectRelationship(null);
       }}>
-      <TreeViewport {selectedPersonId} />
-      <Controls showLock={false} position="top-right" />
-      {#if showMinimap}
+      <TreeViewport {selectedPersonId} bind:clipped />
+      <Controls showLock={false} showFitView={false} position="top-right" />
+      {#if showMinimap && clipped && nodes.length > 1}
         <MiniMap
           position="bottom-left"
           pannable

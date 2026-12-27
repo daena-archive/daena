@@ -1,4 +1,5 @@
 <script lang="ts">
+import PersonLinkMode from "./PersonLinkMode.svelte";
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
 import type { ModuleContext } from "../../../packages/module-api/src/index";
@@ -277,12 +278,7 @@ $effect(() => {
     </header>
 
     {#if !isEdit}
-      <div class="tabs">
-        <button type="button" class="quiet-button" aria-pressed={mode === "link"} onclick={() => (mode = "link")}
-          >{$ui("Link existing")}</button>
-        <button type="button" class="quiet-button" aria-pressed={mode === "create"} onclick={() => (mode = "create")}
-          >{$ui("Create person")}</button>
-      </div>
+      <PersonLinkMode bind:mode disabled={busy} />
       {#if mode === "link"}
         <AsyncEntityPicker
           search={searchPeople}
@@ -353,6 +349,7 @@ $effect(() => {
           >{MUTATION_STATUS_MESSAGES.conflictReviewDraft}</button>
       </div>
     {/if}
+    {#if isEdit}<p class="hint">{ENTITY_ACTION_CONFIRM.removeMembershipMessage}</p>{/if}
     <div class="actions">
       {#if isEdit}
         <button type="button" class="danger-button" disabled={busy} onclick={() => void removeMembership()}
@@ -374,7 +371,7 @@ $effect(() => {
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(37, 37, 31, 0.28);
+  background: var(--modal-scrim);
 }
 .card {
   width: min(440px, 100%);
@@ -429,15 +426,11 @@ $effect(() => {
   opacity: 0.5;
   cursor: not-allowed;
 }
-.tabs,
 .actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-}
-.tabs {
-  justify-content: space-between;
 }
 .actions {
   justify-content: flex-end;
@@ -519,19 +512,14 @@ $effect(() => {
   background: var(--surface);
   color: var(--ink-soft, var(--ink));
 }
-.quiet-button[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  color: var(--ink);
-}
 .quiet-button.ghost {
   border-color: transparent;
   background: transparent;
 }
 .primary-button {
-  background: var(--accent-dark, var(--accent));
-  border-color: transparent;
-  color: #fff;
+  background: var(--action-bg);
+  border-color: var(--action-bg);
+  color: var(--action-ink);
 }
 .danger-button {
   border-color: var(--theme-danger-border, #e2c4bb);

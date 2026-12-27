@@ -2,7 +2,7 @@
 import { ui } from "$lib/i18n/ui";
 import type { ModuleContext } from "../../../packages/module-api/src/index";
 import { Archive, ExternalLink, Pencil, Plus, Search, UserPlus, X } from "@lucide/svelte";
-import { ENTITY_ACTIONS, ENTITY_ACTION_CONFIRM } from "$lib/entity-lifecycle/vocabulary.ts";
+import { ENTITY_ACTIONS } from "$lib/entity-lifecycle/vocabulary.ts";
 import { archiveConfirmOptions } from "$lib/entity-lifecycle/archive.ts";
 import { confirmDialog } from "$lib/dialogs.svelte";
 import { formatMembershipRole, type HouseMemberRecord } from "./model.ts";
@@ -122,55 +122,54 @@ async function archiveHouse() {
     </button>
   </div>
 
-  <div class="member-toolbar">
-    <label class="search-field">
-      <span class="input-icon" aria-hidden="true"><Search size={13} strokeWidth={1.8} /></span>
-      <input type="search" bind:value={memberQuery} placeholder={$ui("Search members")} aria-label={$ui("Search members")} />
-    </label>
-    <label class="filter-field">
-      <span class="sr-only">{$ui("Filter by role")}</span>
-      <select bind:value={roleFilter} aria-label={$ui("Filter by role")}>
-        {#each roleOptions as role}
-          <option value={role}>{role === "all" ? $ui("All roles") : formatMembershipRole(role)}</option>
+  {#if members.length}
+    <div class="member-toolbar">
+      <label class="search-field">
+        <span class="input-icon" aria-hidden="true"><Search size={13} strokeWidth={1.8} /></span>
+        <input type="search" bind:value={memberQuery} placeholder={$ui("Search members")} aria-label={$ui("Search members")} />
+      </label>
+      <label class="filter-field">
+        <span class="sr-only">{$ui("Filter by role")}</span>
+        <select bind:value={roleFilter} aria-label={$ui("Filter by role")}>
+          {#each roleOptions as role}
+            <option value={role}>{role === "all" ? $ui("All roles") : formatMembershipRole(role)}</option>
+          {/each}
+        </select>
+      </label>
+    </div>
+
+    <div class="member-actions" role="group" aria-label={$ui("Membership actions")}>
+      <button type="button" class="quiet-button" disabled={busy} onclick={() => (membershipDialog = "add")}>
+        <Plus size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Add existing")} </button>
+      <button type="button" class="quiet-button" disabled={busy} onclick={() => (membershipDialog = "create")}>
+        <UserPlus size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Create person")} </button>
+    </div>
+
+    {#if visibleMembers.length === 0}
+      <p class="hint">{$ui("No members match this filter.")}</p>
+    {:else}
+      <ul class="member-list">
+        {#each visibleMembers as member (member.id)}
+          <li>
+            <button type="button" class="member-main" onclick={() => onOpenPerson(member.personId)}>
+              <strong>{member.personName}</strong>
+              <small>{formatMembershipRole(member.role, member.customLabel)}</small>
+              {#if member.notes}<span class="notes">{member.notes}</span>{/if}
+            </button>
+            <button
+              type="button"
+              class="icon-button"
+              onclick={() => (membershipDialog = member)}
+              aria-label={$ui("Edit membership for {0}", member.personName)}
+              ><Pencil size={14} strokeWidth={1.8} aria-hidden="true" /></button>
+          </li>
         {/each}
-      </select>
-    </label>
-  </div>
+      </ul>
+    {/if}
 
-  <div class="member-actions" role="group" aria-label={$ui("Membership actions")}>
-    <button type="button" class="quiet-button" disabled={busy} onclick={() => (membershipDialog = "add")}>
-      <Plus size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Add existing")} </button>
-    <button type="button" class="quiet-button" disabled={busy} onclick={() => (membershipDialog = "create")}>
-      <UserPlus size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Create person")} </button>
-  </div>
-
-  {#if busy && members.length === 0}
+  {:else if busy}
     <p class="hint">{$ui("Loading members…")}</p>
-  {:else if members.length === 0}
-    <p class="hint">{$ui("No members yet. Add an existing person or create one to start this house tree.")}</p>
-  {:else if visibleMembers.length === 0}
-    <p class="hint">{$ui("No members match this filter.")}</p>
-  {:else}
-    <ul class="member-list">
-      {#each visibleMembers as member (member.id)}
-        <li>
-          <button type="button" class="member-main" onclick={() => onOpenPerson(member.personId)}>
-            <strong>{member.personName}</strong>
-            <small>{formatMembershipRole(member.role, member.customLabel)}</small>
-            {#if member.notes}<span class="notes">{member.notes}</span>{/if}
-          </button>
-          <button
-            type="button"
-            class="icon-button"
-            onclick={() => (membershipDialog = member)}
-            aria-label={$ui("Edit membership for {0}", member.personName)}
-            ><Pencil size={14} strokeWidth={1.8} aria-hidden="true" /></button>
-        </li>
-      {/each}
-    </ul>
   {/if}
-
-  <p class="footnote">{ENTITY_ACTION_CONFIRM.removeMembershipMessage}</p>
 </aside>
 
 {#if membershipDialog}
@@ -372,17 +371,11 @@ async function archiveHouse() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.hint,
-.footnote {
+.hint {
   margin: 0;
   color: var(--ink-muted);
   font-size: 12px;
   line-height: 1.4;
-}
-.footnote {
-  font-size: 11px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line-soft, var(--line));
 }
 .sr-only {
   position: absolute;

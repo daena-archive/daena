@@ -6127,5 +6127,10 @@
   "{days} day": "1年{days}日",
   "{days} days": "1年{days}日",
   "Show chart": "チャートを表示",
-  "Filters": "絞り込み"
+  "Filters": "絞り込み",
+  "Choose a person to see their relatives or a house to see its members.": "人物を選ぶと親族が、家を選ぶと所属する人物が表示されます。",
+  "Add an existing person or create one here.": "既存の人物を追加するか、新しい人物を作成します。",
+  "Link parent": "親を関連付ける",
+  "Link child": "子を関連付ける",
+  "Link partner": "パートナーを関連付ける"
 }

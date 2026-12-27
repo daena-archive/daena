@@ -54,8 +54,12 @@ tables or isolated ownership systems.
 
 ### Map canvases
 
-Both **Create map** menus offer **New canvas** and **Generate physical
-world**. Choose **New canvas** to draw, [import files](#canvas-imports) or
+An empty Maps library offers **New canvas** and **Generate physical world**
+directly. Once a map exists, find both actions under **Create map** above
+the list and notes. If the Maps view is unavailable or portable files need
+review, creation stays disabled with the reason shown.
+
+Choose **New canvas** to draw, [import files](#canvas-imports) or
 place existing maps. **Draw a map** opens a 640 × 420 map ready to draw a
 polygon on its first unlocked layer. **Draw frame** lets you drag a custom
 rectangle, name the new map on the board and choose **Edit map**.

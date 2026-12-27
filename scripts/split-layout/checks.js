@@ -18,6 +18,7 @@ import GlobalToolbar from "$lib/shell/GlobalToolbar.svelte";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
 import TemplateGallery from "$lib/shell/TemplateGallery.svelte";
 import WritingStart from "$lib/writing/WritingStart.svelte";
+import MapCreationOptions from "$lib/maps/MapCreationOptions.svelte";
 import Guide from "$lib/guides/WorkspaceGuide.svelte";
 import { timelineGuideSteps } from "$lib/guides/timeline.ts";
 import "$lib/shell/controls.css";
@@ -499,6 +500,30 @@ async function run() {
       get("button").click();
       check(action === (template ? "create" : "extensions"), "empty writing action");
     });
+  }
+  for (const menu of [false, true]) {
+    for (const unavailable of ["", "The Maps plugin view is not available"]) {
+      const chosen = [];
+      await test(MapCreationOptions, { menu, unavailable, onChoose: (value) => chosen.push(value) }, async () => {
+        const buttons = pane.querySelectorAll("[data-map-create]");
+        check(buttons.length === 2, "both map providers offered");
+        chosen.length = 0;
+        for (const button of buttons) {
+          fits(`[data-map-create="${button.dataset.mapCreate}"]`);
+          const help = document.getElementById(button.getAttribute("aria-describedby").split(" ")[0]);
+          if (menu) {
+            button.parentElement.querySelector(".map-help").focus();
+            await tick();
+          }
+          check(help.getBoundingClientRect().height > 0, "map option description");
+          if (menu) check(help.getBoundingClientRect().top >= box('[role="menu"]').bottom, "map help covers choices");
+          check(button.disabled === !!unavailable, "map availability");
+          button.click();
+        }
+        check(chosen.join() === (unavailable ? "" : "canvas,physical"), "map provider dispatch");
+        if (unavailable) check(get('[role="status"]').innerText === unavailable, "missing map provider reason");
+      });
+    }
   }
   await test(SandboxView, { pluginId: "daena.writing", instanceId: "writing", title: "Manuscript" }, async (width) => {
     const child = get(".sandbox-view-container");

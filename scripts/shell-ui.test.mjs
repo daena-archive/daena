@@ -9,6 +9,8 @@ const read = (path) => readFile(resolve(root, path), "utf8");
 
 const componentPaths = [
   "src/lib/location/LocationView.svelte",
+  "src/lib/maps/MapCreationOptions.svelte",
+  "src/lib/writing/WritingStart.svelte",
   "src/lib/ProjectCenter.svelte",
   "src/lib/SettingsView.svelte",
   "src/lib/GitSettingsPanel.svelte",
@@ -65,16 +67,14 @@ for (const input of choices) assert.match(input, /class="choice-input"/);
 assert.doesNotMatch(locationView, /\.collection-search\s+input\s*\{/, "search styles must exclude filter choices");
 assert.match(locationView, /WikiView\s+refreshEpoch=\{loc.collectionRefreshEpoch\}/);
 assert.match(locationView, /projectionSandboxOpen\("lore"\)\s*\?\s*loc.collectionRefreshEpoch/);
-assert.equal(locationView.match(/@render mapCreationOptions\(\)/g)?.length, 2);
-assert.match(
-  locationView,
-  /Help for New canvas[\s\S]*?aria-describedby=\{canvasHelpId\}[\s\S]*?id=\{canvasHelpId\}[\s\S]*?editable GeoJSON/,
-);
-assert.match(locationView, /loc.createMap\("physical"\)/);
-assert.doesNotMatch(locationView, /Import (vector|image) map|loc.createMap\("(vector|image)"\)/);
-assert.match(locationView, /empty-map-provider-menu \.map-help-tooltip\s*\{[^}]*position:\s*static/);
-assert.match(locationView, /empty-map-provider-menu \.map-help:hover \+ \.map-help-tooltip/);
-assert.match(locationView, /empty-map-provider-menu \.map-help:focus \+ \.map-help-tooltip/);
+const mapChoices = await read("src/lib/maps/MapCreationOptions.svelte");
+assert.equal(locationView.match(/<MapCreationOptions/g)?.length, 2, "empty library and header share map choices");
+assert.match(locationView, /loc\.createMap\(provider\)/);
+assert.match(mapChoices, /provider: "canvas"[\s\S]*?editable GeoJSON/);
+assert.match(mapChoices, /provider: "physical"[\s\S]*?Generate continents/);
+assert.match(mapChoices, /aria-describedby=\{description\}/);
+assert.match(mapChoices, /disabled=\{!!unavailable\}/);
+assert.doesNotMatch(locationView, /Import (vector|image) map|loc\.createMap\("(vector|image)"\)/);
 for (const component of [
   "SettingsView",
   "ProjectCenter",

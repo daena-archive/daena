@@ -146,7 +146,7 @@ The contextual action names the type it creates.
 | Language       | Language template via the shared dialog                 |
 | Houses         | House template                                          |
 | Houses / Tree  | **New person** and **New house** on Tree landing        |
-| Maps           | Provider-specific create menu (not a template mutation) |
+| Maps           | New canvas or Generate physical world                   |
 
 After creation, route to the owning workspace, select the new entity, and keep
 the previous location in the active tab’s history.
@@ -535,7 +535,9 @@ and Grammar record deletion is record management, not entity archive.
 
 ### Maps
 
-Create map stays provider-specific. Existing map rows still expose Edit identity
+An empty Maps library shows both [creation choices](../maps/MAPS.md#map-canvases)
+directly. **Create map** keeps them available above a populated collection.
+Existing map rows still expose Edit identity
 and Archive when the map is not in a blocking save or conflict state. Identity
 changes do not replace provider IDs, map entity IDs, assets, or projections.
 Archive requires editor flush or recovery and removes the map from active

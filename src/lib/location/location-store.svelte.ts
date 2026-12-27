@@ -633,7 +633,7 @@ export class LocationStore {
   // Map editor session. The project-wide saved-map list stays on the page.
   mapsEditorMode = $state<"vector" | "physical" | "canvas">("vector");
   mapsVectorStart = $state<"import" | "geojson">("geojson");
-  mapProviderMenuOpen = $state<"header" | "empty" | null>(null);
+  mapProviderMenuOpen = $state<"header" | null>(null);
   mapsEditorKey = $state("welcome");
   mapReloadCounter = $state(0);
   mapSaveStates = $state<Record<string, { status: string; detail: unknown }>>({});

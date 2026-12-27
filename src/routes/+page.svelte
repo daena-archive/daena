@@ -7087,13 +7087,16 @@ function panelId(group: ShellTabGroup) {
           ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
       </div>{/if}
   </div>
-  {#if ready}<EntityHoverCard {entities} isMac={isMac()} onOpen={openHoveredEntity} />
-    <button
-      class="mobile-create-button"
-      aria-label={$messages.workspace.newNamed(createLabel())}
-      aria-expanded={showCreateForm}
-      onclick={openContextualCreate}><Plus size={18} strokeWidth={1.8} aria-hidden="true" /></button
-    >{/if}
+  {#if ready}
+    <EntityHoverCard {entities} isMac={isMac()} onOpen={openHoveredEntity} />
+    {#if !loc.projectHomeOpen && loc.section !== "maps" && !(loc.section === "writing" && collectionIsEmpty(loc))}
+      <button
+        class="mobile-create-button"
+        aria-label={$messages.workspace.newNamed(createLabel())}
+        aria-expanded={showCreateForm}
+        onclick={openContextualCreate}><Plus size={18} strokeWidth={1.8} aria-hidden="true" /></button>
+    {/if}
+  {/if}
 </main>
 {#if loc.metadataDialog}
   {@const dialog = loc.metadataDialog}

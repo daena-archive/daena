@@ -353,6 +353,8 @@ function workspaceStyle() {
   assert.match(onMount, /runShellShortcut\("create"\)/);
 }
 
+// Opening a map temporarily takes the full pane even with a saved list-only layout.
+const shellEditorGuard = "(loc.mapSurfaceOpen || loc.workbenchPaneVisibility.content) && !loc.writingEntrySelected";
 // The webview's notices sit above its slot in normal flow, and the shell's own copies are left out while it shows.
 {
   assert.match(
@@ -364,7 +366,7 @@ function workspaceStyle() {
   const slot = betweenIn(
     locationView,
     "{:else if writingWebviewShown}",
-    "{:else if loc.workbenchPaneVisibility.content && !loc.writingEntrySelected}",
+    `{:else if ${shellEditorGuard}}`,
   );
   assert.match(slot, /class="writing-content"/);
   assert.match(
@@ -410,7 +412,7 @@ function workspaceStyle() {
   const branches = [...chain.matchAll(/\{:else if ([^}]+)\}/g)].map((match) => match[1]);
   assert.deepEqual(
     branches,
-    ["writingWebviewShown", "loc.workbenchPaneVisibility.content && !loc.writingEntrySelected"],
+    ["writingWebviewShown", shellEditorGuard],
     "the shell editor branch excludes webview-handled Writing entries",
   );
   // The shell editor (RichTextEditor and the content pane body) renders only inside that last branch.
@@ -418,7 +420,7 @@ function workspaceStyle() {
   assert.equal(locationView.match(/<RichTextEditor\b/g)?.length, 1, "one shell RichTextEditor");
   assert.ok(
     locationView.indexOf("<RichTextEditor") >
-      locationView.indexOf("{:else if loc.workbenchPaneVisibility.content && !loc.writingEntrySelected}"),
+      locationView.indexOf(`{:else if ${shellEditorGuard}}`),
     "the shell RichTextEditor sits behind the guard",
   );
   assert.equal(locationView.match(/\{#snippet contentPaneBody\(\)\}/g)?.length, 1);

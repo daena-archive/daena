@@ -69,6 +69,7 @@ import SandboxView from "$lib/plugins/SandboxView.svelte";
 import { type WebviewInstanceRef, type WebviewMountPlan } from "$lib/plugins/webview-pool";
 import ExtensionsPanel from "$lib/plugins/ExtensionsPanel.svelte";
 import type { ExtensionActions } from "$lib/plugins/extensions";
+import MapCreationOptions from "$lib/maps/MapCreationOptions.svelte";
 import MapCanvas from "$lib/maps/canvas/MapCanvas.svelte";
 import NativeVectorMapEditor from "$lib/maps/native-vector/NativeVectorMapEditor.svelte";
 import PhysicalMapEditor from "$lib/maps/physical/PhysicalMapEditor.svelte";
@@ -476,8 +477,6 @@ let {
 }: Props = $props();
 
 /** The icon each projection sandbox shows in its topbar. The table itself lives with the location store. */
-const canvasHelpId = $props.id();
-const physicalHelpId = canvasHelpId + "-physical";
 let profileChanges = $state<ReturnType<typeof ProfileEventChanges>>();
 const PROJECTION_ICONS: Record<ProjectionSandboxKey, typeof Network> = { lore: Network, timeline: CalendarRange };
 
@@ -503,6 +502,24 @@ let firstEntry = $derived(
 );
 const writingStart = $derived(firstEntry && loc.section === "writing" &&
   (loc.writingView === "manuscripts" || loc.writingView === "reference"));
+const mapStart = $derived(firstEntry && loc.section === "maps" && !loc.mapSurfaceOpen);
+const workspaceStart = $derived(writingStart || mapStart);
+const mapCreationUnavailable = $derived.by(() => {
+  if (projectDiagnostics.length) return $ui("Review the portable files before creating a map.");
+  return loc.ctx.mapsNavigationItem() ? "" : $ui("The Maps plugin view is not available");
+});
+let mapMenuButton = $state<HTMLButtonElement | null>(null);
+
+async function closeMapEditor() {
+  const provider = loc.mapsEditorMode;
+  if (!(await loc.leavePluginView())) return;
+  await tick();
+  if (!focused) return;
+  const panel = document.getElementById(panelId);
+  const source = panel?.querySelector<HTMLButtonElement>(`[data-map-create="${provider}"]`);
+  (source ?? mapMenuButton)?.focus();
+}
+
 let searchFocused = $state(false);
 let activeMatch = $derived(searchFocused ? loc.searchMatch : null);
 let selectedTypeHidden = $derived(
@@ -740,7 +757,10 @@ function handlePaneKey(event: KeyboardEvent) {
     }
     return;
   }
-  if (loc.filterOpen) {
+  if (loc.mapProviderMenuOpen) {
+    loc.mapProviderMenuOpen = null;
+    mapMenuButton?.focus();
+  } else if (loc.filterOpen) {
     loc.filterOpen = false;
     loc.collectionPaneElement?.querySelector<HTMLElement>(".filter-toggle")?.focus();
   } else if (loc.layoutMenuOpen) {
@@ -1190,12 +1210,18 @@ function observePanel(panel: HTMLElement) {
             class="primary-button"
             type="button"
             aria-haspopup="menu"
+            bind:this={mapMenuButton}
             aria-expanded={loc.mapProviderMenuOpen === "header"}
             onclick={() => (loc.mapProviderMenuOpen = loc.mapProviderMenuOpen === "header" ? null : "header")}
             >{$ui("Create map")}</button>
-          {#if loc.mapProviderMenuOpen === "header"}<div class="map-provider-menu" role="menu">
-              {@render mapCreationOptions()}
-            </div>{/if}
+          {#if loc.mapProviderMenuOpen === "header"}
+            <div class="map-provider-menu">
+              <MapCreationOptions
+                menu
+                unavailable={mapCreationUnavailable}
+                onChoose={(provider) => void loc.createMap(provider)} />
+            </div>
+          {/if}
         </div>
       {:else if loc.section === "writing" && loc.writingView === "manuscripts"}
         <div class="heading-create-group" role="group" aria-label={$ui("Create")}>
@@ -1284,11 +1310,11 @@ function observePanel(panel: HTMLElement) {
         </div>
       {/snippet}
       <WorkspaceHeader
-        kicker={writingStart ? undefined : workspaceHeadingKicker()}
+        kicker={workspaceStart ? undefined : workspaceHeadingKicker()}
         title={workspace.sectionLabel()}
-        description={writingStart ? "" : workspaceHeadingDescription()}
+        description={workspaceStart ? "" : workspaceHeadingDescription()}
         nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
-        layout={writingStart ? undefined : workbenchPaneToggles}
+        layout={workspaceStart ? undefined : workbenchPaneToggles}
         actions={firstEntry ? undefined : workspaceHeaderActions}
         onGuide={loc.section === "lore"
           ? () => (loc.loreGuideHint += 1)
@@ -1308,6 +1334,14 @@ function observePanel(panel: HTMLElement) {
         canLinkPerson={workspace.canLinkPersonFromWriting()}
         onCreate={navigation.openContextualCreate}
         onExtensions={() => void navigation.openProjectCenterTab("extensions")} />
+    {:else if mapStart}
+      <EntityEmptyState workspace title={$ui("Create a map")}>
+        {#snippet actions()}
+          <MapCreationOptions
+            unavailable={mapCreationUnavailable}
+            onChoose={(provider) => void loc.createMap(provider)} />
+        {/snippet}
+      </EntityEmptyState>
     {:else}
     <section
       class:lore-library={loc.section === "lore"}
@@ -1490,7 +1524,7 @@ function observePanel(panel: HTMLElement) {
             {$messages.workspace.loading(collectionLabel())}
           </div>{:else if noMatches}
           <EntityEmptyState
-            showMark={loc.section !== "writing"}
+            showMark={loc.section !== "writing" && loc.section !== "maps"}
             title={$messages.workspace.noMatches(collectionLabel())}
             message={$ui("Try a different name or clear the search.")}>
             {#snippet actions()}
@@ -1504,34 +1538,13 @@ function observePanel(panel: HTMLElement) {
             {/snippet}
           </EntityEmptyState>
         {:else if !loc.collectionError && workspace.collectionIsEmpty() && !loc.collectionQuery.excludedTypes.length}
-          {#if loc.section === "maps"}
-            <EntityEmptyState
-              title={$ui("No maps yet.")}
-              message={$ui("Create a map through an installed map integration.")}>
-              {#snippet actions()}
-                <div class="empty-create-actions">
-                  <button
-                    class="empty-create"
-                    type="button"
-                    aria-haspopup="menu"
-                    aria-expanded={loc.mapProviderMenuOpen === "empty"}
-                    onclick={() => (loc.mapProviderMenuOpen = loc.mapProviderMenuOpen === "empty" ? null : "empty")}
-                    ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
-                      ><Plus size={16} strokeWidth={1.8} aria-hidden="true" /></span> {$ui("Create map")}</button>
-                  {#if loc.mapProviderMenuOpen === "empty"}<div
-                      class="map-provider-menu empty-map-provider-menu"
-                      role="menu">
-                      {@render mapCreationOptions()}
-                    </div>{/if}
-                </div>
-              {/snippet}
-            </EntityEmptyState>
-          {:else}
+          {#if loc.section !== "maps"}
             <EntityEmptyState
               title={$messages.workspace.empty(collectionLabel())}
               message={$messages.workspace.startCollection(workspace.createLabel())}
               actions={firstEntry ? workspaceHeaderActions : undefined} />
-          {/if}{:else if workspace.manuscriptStructureMode()}
+          {/if}
+        {:else if workspace.manuscriptStructureMode()}
           {#if loc.manuscriptOutlineTruncated}<p class="collection-loading" role="status">
               {$ui("Outline includes the first {0} manuscripts.", MANUSCRIPT_OUTLINE_CAP)}
             </p>{/if}
@@ -1731,7 +1744,7 @@ function observePanel(panel: HTMLElement) {
             </div>
           {/key}
         </div>
-      {:else if loc.workbenchPaneVisibility.content && !loc.writingEntrySelected}
+      {:else if (loc.mapSurfaceOpen || loc.workbenchPaneVisibility.content) && !loc.writingEntrySelected}
         <!-- A manuscript or reference page never gets the shell editor: it is the webview's, or nothing (see `writingEntrySelected`). -->
         {#snippet contentPaneBody()}
           {#if loc.section === "maps" && loc.sandboxView?.renderer === "maps" && loc.sandboxView.view}
@@ -1775,7 +1788,7 @@ function observePanel(panel: HTMLElement) {
                       {focused}
                       session={loc.vectorSession}
                       canvas={loc.selected?.entity_type === "daena.maps:canvas" ? loc.selected : null}
-                      onback={() => void loc.leavePluginView()}
+                      onback={closeMapEditor}
                       onfullscreen={(enabled) => (loc.editorFullscreen = enabled)}
                       onopen={(id) => void loc.openMapEntityFromLink(id)}
                       onchanged={(entityId) => void loc.ctx.refreshAfterEntityMutation({ entityId })}
@@ -1810,9 +1823,7 @@ function observePanel(panel: HTMLElement) {
                         loc.mapsEditorMode = "vector";
                         await loc.loadSelectedState(map);
                       }}
-                      oncancel={() => {
-                        void loc.leavePluginView();
-                      }} />
+                      oncancel={closeMapEditor} />
                   {/key}
                 {:else if loc.mapsEditorMode === "vector"}
                   {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
@@ -2625,34 +2636,6 @@ function observePanel(panel: HTMLElement) {
     {/if}
   {/if}
 </div>
-
-{#snippet mapCreationOptions()}
-  <div class="map-provider-row">
-    <button type="button" role="menuitem" aria-describedby={canvasHelpId} onclick={() => void loc.createMap("canvas")}
-      >{$ui("New canvas")}</button>
-    <span class="map-help-wrapper">
-      <button type="button" class="map-help" aria-label={$ui("Help for New canvas")} aria-describedby={canvasHelpId}>?</button>
-      <span id={canvasHelpId} class="map-help-tooltip" role="tooltip"
-        >{$ui("Draw maps, import images or editable GeoJSON, or place existing maps together on a canvas.")}</span>
-    </span>
-  </div>
-  <div class="map-provider-row">
-    <button
-      type="button"
-      role="menuitem"
-      aria-describedby={physicalHelpId}
-      onclick={() => void loc.createMap("physical")}>{$ui("Generate physical world")}</button>
-    <span class="map-help-wrapper">
-      <button
-        type="button"
-        class="map-help"
-        aria-label={$ui("Help for Generate physical world")}
-        aria-describedby={physicalHelpId}>?</button>
-      <span id={physicalHelpId} class="map-help-tooltip" role="tooltip"
-        >{$ui("Generate continents, oceans, climate and hazards. Copy parts of the base world to an editable layer to change them.")}</span>
-    </span>
-  </div>
-{/snippet}
 
 <style>
 .location-view {
@@ -4298,26 +4281,6 @@ function observePanel(panel: HTMLElement) {
 .host-view-back {
   margin: 24px 40px 0;
 }
-.empty-create {
-  padding: 9px 11px;
-  border: 1px solid var(--theme-warning-border, #d8c3a5);
-  border-radius: 8px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.empty-create-actions {
-  position: relative;
-  display: grid;
-  gap: 8px;
-  width: max-content;
-  max-width: 100%;
-}
-.empty-create-actions .empty-create {
-  width: 100%;
-}
 .map-provider-create {
   position: relative;
 }
@@ -4328,155 +4291,14 @@ function observePanel(panel: HTMLElement) {
   right: 0;
   display: grid;
   width: max-content;
-  min-width: 220px;
-  max-width: min(320px, calc(100vw - 48px));
+  min-width: min(240px, 88cqi);
+  max-width: min(320px, 88cqi);
   padding: 5px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
   box-shadow: var(--shadow-lg);
 }
-.map-provider-menu button {
-  border: 0;
-  border-radius: 5px;
-  padding: 8px 9px;
-  background: transparent;
-  color: var(--ink);
-  text-align: left;
-  font: inherit;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.map-provider-menu button:hover,
-.map-provider-menu button:focus-visible {
-  background: var(--surface-muted);
-}
-.map-provider-menu button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.map-provider-menu button:disabled:hover {
-  background: transparent;
-}
-.map-provider-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.map-provider-row [role="menuitem"] {
-  flex: 1;
-  display: flex;
-  align-items: center;
-}
-.map-help {
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
-  color: #f4f1ea;
-  font:
-    700 12px/1 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-  line-height: 1;
-  text-align: center;
-  cursor: help;
-}
-.map-help:hover,
-.map-help:focus-visible {
-  border-color: rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
-}
-.map-help-wrapper {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-.map-help-tooltip {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 240px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--ink);
-  color: var(--surface);
-  font: 400 11px/1.4 var(--font-body, system-ui, sans-serif);
-  box-shadow: 0 8px 20px rgba(38, 42, 33, 0.18);
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(4px);
-  transition:
-    opacity 0.15s ease,
-    transform 0.15s ease,
-    visibility 0.15s;
-  z-index: 3;
-  pointer-events: none;
-}
-.map-help-tooltip::after {
-  content: "";
-  position: absolute;
-  top: -5px;
-  right: 6px;
-  width: 10px;
-  height: 10px;
-  background: var(--ink);
-  transform: rotate(45deg);
-}
-.map-help-wrapper:hover .map-help-tooltip,
-.map-help:focus-visible + .map-help-tooltip,
-.map-help:focus + .map-help-tooltip {
-  opacity: 1;
-  visibility: visible;
-  transform: translateY(0);
-  pointer-events: auto;
-}
-.empty-map-provider-menu {
-  z-index: 30;
-  top: auto;
-  bottom: calc(100% + 6px);
-  right: auto;
-  left: 50%;
-  width: 240px;
-  transform: translateX(-50%);
-}
-/* Keep help inside the empty collection's scroll viewport. */
-.empty-map-provider-menu .map-provider-row {
-  flex-wrap: wrap;
-}
-.empty-map-provider-menu .map-help-wrapper {
-  display: contents;
-}
-.empty-map-provider-menu .map-help-tooltip {
-  display: none;
-  position: static;
-  /* Grow upward so revealing help never moves the pointer off the button. */
-  order: -1;
-  flex: 0 0 100%;
-  width: auto;
-  white-space: normal;
-  text-align: left;
-}
-.empty-map-provider-menu .map-help-tooltip::after {
-  display: none;
-}
-.empty-map-provider-menu .map-help:hover + .map-help-tooltip,
-.empty-map-provider-menu .map-help:focus + .map-help-tooltip {
-  display: block;
-  opacity: 1;
-  visibility: visible;
-}
-.empty-create:hover {
-  background: var(--warning-line);
-}
-
 .muted-note {
   color: var(--ink-faint);
   font-size: 10px;

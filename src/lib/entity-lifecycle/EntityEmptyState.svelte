@@ -17,7 +17,7 @@ let {
 </script>
 
 {#if workspace}
-  <section class="workspace-start">
+  <section class="workspace-start" class:choices={!message}>
     <div>
       <h2>{title}</h2>
       {#if message}<p>{message}</p>{/if}
@@ -71,6 +71,12 @@ let {
 .workspace-start > div {
   max-width: 580px;
   margin-inline: auto;
+}
+.workspace-start.choices {
+  padding-top: clamp(32px, 9cqi, 96px);
+}
+.choices > div {
+  max-width: 610px;
 }
 .workspace-start h2 {
   margin: 0;

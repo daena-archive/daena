@@ -1,9 +1,10 @@
 import { getContext, setContext, type Snippet } from "svelte";
-import type { BranchDirection } from "./model.ts";
+import type { BranchDirection, PositionedNode } from "./model.ts";
 
 const KEY = Symbol("tree-canvas-host");
 
 export type TreeCanvasHost = {
+  cards: readonly PositionedNode[];
   avatar?: Snippet<[string, string]>;
   onSelectPerson: (id: string | null) => void;
   onMakeRoot: (id: string) => void;

@@ -1,6 +1,7 @@
 <script lang="ts">
 import { ui } from "$lib/i18n/ui";
-import { BaseEdge, EdgeLabel, getSmoothStepPath, getStraightPath, Position } from "@xyflow/svelte";
+import { familyPath } from "./familyPath.ts";
+import { BaseEdge, EdgeLabel, Position } from "@xyflow/svelte";
 import { formatCalendarDate } from "$lib/date";
 import type { ParentKind, PartnerKind } from "./model";
 import { getTreeCanvasHost } from "./treeCanvasHost.ts";
@@ -12,7 +13,8 @@ let {
   targetX,
   targetY,
   sourcePosition,
-  targetPosition,
+  source,
+  target,
   selected = false,
   data,
 }: {
@@ -22,7 +24,8 @@ let {
   targetX: number;
   targetY: number;
   sourcePosition: Position;
-  targetPosition: Position;
+  source: string;
+  target: string;
   selected?: boolean;
   data?: {
     role: string;
@@ -57,7 +60,7 @@ const caption = $derived.by(() => {
   return label;
 });
 const shortLabel = $derived.by(() => {
-  const raw = data?.label?.trim() || (partner ? "Partner" : "Parent");
+  const raw = data?.label?.trim() || (partner ? $ui("Partner") : $ui("Parent"));
   return raw.length > 18 ? raw.slice(0, 18) + "…" : raw;
 });
 const dash = $derived.by(() => {
@@ -90,19 +93,11 @@ const markerKind = $derived.by(() => {
       return null;
   }
 });
-const [path, labelX, labelY] = $derived(
-  partner || sideways
-    ? getStraightPath({ sourceX, sourceY, targetX, targetY })
-    : getSmoothStepPath({
-        sourceX,
-        sourceY,
-        targetX,
-        targetY,
-        sourcePosition,
-        targetPosition,
-        borderRadius: 6,
-      }),
-);
+const points = $derived(familyPath([sourceX, sourceY], [targetX, targetY], sideways, host.cards, source, target));
+const path = $derived("M " + points.map(([x, y]) => x + " " + y).join(" L "));
+const middle = $derived(points.length / 2);
+const labelX = $derived((points[middle - 1][0] + points[middle][0]) / 2);
+const labelY = $derived((points[middle - 1][1] + points[middle][1]) / 2);
 </script>
 
 {#if partner}
@@ -195,14 +190,14 @@ const [path, labelX, labelY] = $derived(
   border-radius: 999px;
   background: var(--surface);
   color: var(--ink-soft, var(--ink));
-  font: 700 9px/1 var(--font-body, Inter, ui-sans-serif, system-ui, sans-serif);
+  font: 600 12px/1.25 var(--font-body, Inter, ui-sans-serif, system-ui, sans-serif);
   box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06));
   pointer-events: none;
   white-space: nowrap;
 }
 .edge-pill.selected {
   border-color: var(--accent);
-  color: var(--on-accent);
-  background: var(--accent-dark);
+  color: var(--action-ink);
+  background: var(--action-bg);
 }
 </style>

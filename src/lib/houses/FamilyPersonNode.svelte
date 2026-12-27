@@ -7,7 +7,9 @@ import { getTreeCanvasHost } from "./treeCanvasHost.ts";
 
 let {
   data,
+  selected = false,
 }: {
+  selected?: boolean;
   data: {
     person?: FamilyPerson;
     isRoot: boolean;
@@ -102,13 +104,18 @@ const cardAriaLabel = $derived.by(() => {
       Boolean(data.expanded?.children) ||
       Boolean(data.expanded?.siblings) ||
       Boolean(data.expanded?.partners));
-  return hasBranches ? $ui("{0}. Tab for branch controls", person.name) : person.name;
+  const description = [person.name, lifeSpan(person), person.secondaryLabel, ...data.houses ?? [], data.roleBadge]
+    .filter(Boolean).join(" · ");
+  return hasBranches ? $ui("{0}. Tab for branch controls", description) : description;
 });
 </script>
 
 {#if person}
   <div
     class="card"
+    title={cardAriaLabel}
+    class:selected
+    aria-pressed={selected}
     class:is-root={data.isRoot}
     class:is-dimmed={data.dimmed}
     data-person-id={person.id}
@@ -125,16 +132,17 @@ const cardAriaLabel = $derived.by(() => {
       {#if host.avatar}
         {@render host.avatar(person.id, person.name)}
       {/if}
+      {#if data.isRoot}<em class="root-badge">{$ui("Root")}</em>{/if}
     </div>
     <div class="copy">
       <strong>{person.name}</strong>
-      {#if showSecondary && lifeSpan(person)}<span class="lifespan">{lifeSpan(person)}</span>{/if}
-      {#if showSecondary && person.secondaryLabel}<span class="secondary">{person.secondaryLabel}</span>{/if}
+      {#if showSecondary && (lifeSpan(person) || person.secondaryLabel)}
+        <span>{[lifeSpan(person), person.secondaryLabel].filter(Boolean).join(" · ")}</span>
+      {/if}
       {#if data.houses?.length}
         <span class="house">{data.houses[0]}{data.houses.length > 1 ? ` +${data.houses.length - 1}` : ""}</span>
       {/if}
       {#if data.roleBadge}<em class="role-badge">{data.roleBadge}</em>{/if}
-      {#if data.isRoot}<em class="root-badge">{$ui("Root")}</em>{/if}
     </div>
     {#if hasBranchChips}
       <div class="branches" role="group" aria-label={$ui("Hidden relatives")} aria-roledescription={$ui("Branch controls")}>
@@ -170,37 +178,22 @@ const cardAriaLabel = $derived.by(() => {
   width: 100%;
   height: 100%;
   overflow: visible;
-  padding: 9px 10px 22px 9px;
+  padding: 7px 10px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 5px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.04));
   transition:
     border-color 140ms ease,
     box-shadow 140ms ease,
     transform 140ms ease;
 }
-.card:hover {
-  border-color: var(--line-strong);
-  box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.06));
-}
-.card:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.card.is-root {
-  border-color: var(--accent);
-  border-width: 1.5px;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-}
-.card.is-dimmed {
-  opacity: 0.62;
-  filter: saturate(0.85);
-}
-.card.is-dimmed:hover {
-  opacity: 0.78;
-}
+.card:hover { border-color: var(--control-border); }
+.card:focus-visible { outline: 2px solid var(--focus-ring-strong); outline-offset: 4px; }
+.card.is-root { border-color: var(--link-ink); }
+.card.is-dimmed { border-style: dashed; background: var(--canvas); }
+.card.is-dimmed .avatar-wrap { filter: grayscale(1); }
+.card.selected { box-shadow: inset 4px 0 var(--link-ink); background: var(--selection-bg); }
 .avatar-wrap {
   display: grid;
   place-items: center;
@@ -222,56 +215,26 @@ const cardAriaLabel = $derived.by(() => {
   min-width: 0;
   align-content: center;
 }
-.copy strong {
+.copy strong, .copy span, .role-badge {
   overflow: hidden;
-  color: var(--ink);
-  font: 600 13px/1.2 var(--font-body, Inter, ui-sans-serif, system-ui, sans-serif);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  letter-spacing: -0.01em;
-}
-.copy span {
-  overflow: hidden;
-  color: var(--ink-muted);
-  font: 11px/1.25 var(--font-body, Inter, ui-sans-serif, system-ui, sans-serif);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.copy span.lifespan {
-  color: var(--ink-soft, var(--ink-muted));
-  font-size: 10px;
-}
-.copy span.secondary {
-  color: var(--ink-muted);
-  font-style: italic;
-}
-.copy span.house {
-  color: var(--theme-success-text, var(--accent-dark, #2f4e35));
-  font-weight: 700;
-  font-size: 10px;
-}
-.root-badge,
-.role-badge {
-  display: inline-flex;
-  align-self: start;
-  margin-top: 2px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--accent-dark, #2f4e35);
-  color: var(--on-accent);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
-}
-.role-badge {
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+.copy strong { font: 500 18px/1.15 var(--font-display); }
+.copy span { color: var(--secondary-ink); font: 12px/1.25 system-ui, sans-serif; }
+.copy .house { color: var(--link-ink); }
+.role-badge { color: var(--ink); font: 600 13px/1.25 system-ui, sans-serif; }
+.root-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 5px;
+  color: var(--link-ink);
+  font: 600 12px/1.2 system-ui, sans-serif;
 }
 .branches {
   position: absolute;
   right: 6px;
-  bottom: 5px;
+  top: calc(100% + 3px);
   left: 6px;
   z-index: 2;
   display: flex;
@@ -284,15 +247,16 @@ const cardAriaLabel = $derived.by(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 18px;
+  min-height: 26px;
   padding: 1px 6px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface);
   color: var(--ink-soft, var(--ink));
-  font: 600 9px/1.2 var(--font-body, Inter, ui-sans-serif, system-ui, sans-serif);
+  font: 600 12px/1.2 var(--font-body, Inter, ui-sans-serif, system-ui, sans-serif);
   pointer-events: auto;
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }

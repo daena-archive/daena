@@ -3,6 +3,14 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { compile } from "svelte/compiler";
 
+const { familyPath } = await import("../src/lib/houses/familyPath.ts");
+const blocker = { id: "other", x: 40, y: 40, width: 220, height: 92 };
+const horizontal = familyPath([0, 80], [300, 80], true, [blocker], "a", "b");
+assert.ok(horizontal[2][1] < 40 || horizontal[2][1] > 132);
+const vertical = familyPath([80, 0], [80, 180], false, [blocker], "a", "b");
+assert.ok(vertical[2][0] < 40 || vertical[2][0] > 260);
+assert.deepEqual(vertical.at(-1), [80, 180]);
+
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
 

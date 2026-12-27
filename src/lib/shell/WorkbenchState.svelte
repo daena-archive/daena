@@ -3,7 +3,7 @@ import type { Snippet } from "svelte";
 
 interface Props {
   kind: "empty" | "loading" | "error" | "conflict";
-  title: string;
+  title?: string;
   message: string;
   compact?: boolean;
   actions?: Snippet;
@@ -18,10 +18,12 @@ let { kind, title, message, compact = false, actions }: Props = $props();
   role={kind === "error" || kind === "conflict" ? "alert" : "status"}
   aria-live={kind === "loading" ? "polite" : undefined}
   aria-busy={kind === "loading"}>
-  <span class:state-spinner={kind === "loading"} class="state-mark" aria-hidden="true"
-    >{kind === "empty" ? "✦" : kind === "error" ? "!" : kind === "conflict" ? "↯" : ""}</span>
+  {#if kind !== "empty"}
+    <span class:state-spinner={kind === "loading"} class="state-mark" aria-hidden="true"
+      >{kind === "error" ? "!" : kind === "conflict" ? "↯" : ""}</span>
+  {/if}
   <div>
-    <strong>{title}</strong>
+    {#if title}<strong>{title}</strong>{/if}
     <p>{message}</p>
   </div>
   {#if actions}<div class="state-actions">{@render actions()}</div>{/if}
@@ -73,6 +75,11 @@ let { kind, title, message, compact = false, actions }: Props = $props();
   margin: 7px 0 0;
   font-size: 11px;
   line-height: 1.55;
+}
+.state-empty p {
+  color: var(--secondary-ink);
+  font: var(--type-row);
+  font-weight: 400;
 }
 .state-actions {
   display: flex;

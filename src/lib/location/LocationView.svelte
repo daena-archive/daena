@@ -491,9 +491,10 @@ function mapConflictDetail(detail: unknown): { path?: string } {
 }
 
 let searching = $derived(Boolean(loc.collectionQuery.textSearch.trim()));
-let noMatches = $derived(searching && !loc.collectionLoading && !loc.collectionError && !loc.collectionPage.total);
+let noMatches = $derived(searching && loc.collectionConfirmed && !loc.collectionPage.total);
 const workspaceStart = $derived(
-  !loc.selected &&
+  loc.collectionConfirmed &&
+    !loc.selected &&
     !loc.selectedLoading &&
     !loc.selectedLoadError &&
     !loc.mapSurfaceOpen &&
@@ -673,31 +674,6 @@ function collectionLabel() {
   if (!tab) return $ui("entries");
   if (tab.id === "reference") return $ui("reference pages");
   return tab.label.toLowerCase();
-}
-
-function collectionKicker() {
-  if (loc.section === "lore") return undefined;
-  if (loc.section === "maps") return $ui("MAPS");
-  if (loc.section === "houses") return $ui("HOUSES");
-  if (loc.section === "language") return $ui("LANGUAGES");
-  const tab = workspace.activeCollectionTab();
-  if (loc.section === "timeline" && (tab?.id === "events" || !tab)) return $ui("TIMELINE");
-  if (!tab) return $ui("ENTRIES");
-  if (tab.id === "reference") return $ui("REFERENCE PAGES");
-  return tab.label.toUpperCase();
-}
-
-function emptyEditorKicker() {
-  if (loc.section === "lore") return $messages.workspace.loreEntry;
-  if (loc.section === "maps") return $ui("MAP");
-  if (loc.section === "houses") return $ui("HOUSE");
-  const tab = workspace.activeCollectionTab();
-  if (!tab) return $ui("ENTRY");
-  if (tab.id === "events") return $ui("TIMELINE EVENT");
-  if (tab.id === "calendars") return $ui("CALENDAR");
-  if (tab.id === "manuscripts") return $ui("MANUSCRIPT");
-  if (tab.id === "reference") return $ui("REFERENCE PAGE");
-  return tab.label.toUpperCase();
 }
 
 let layoutButton = $state<HTMLButtonElement>();
@@ -1346,6 +1322,12 @@ function observePanel(panel: HTMLElement) {
           <MapCreationOptions
             unavailable={mapCreationUnavailable}
             onChoose={(provider) => void loc.createMap(provider)} />
+          {#if mapCreationUnavailable && !projectDiagnostics.length}
+            <button
+              class="quiet-button"
+              type="button"
+              onclick={() => void navigation.openProjectCenterTab("extensions")}>{$messages.workspace.openExtensions}</button>
+          {/if}
         {/snippet}
       </EntityEmptyState>
     {:else if workspaceStart}
@@ -1356,7 +1338,6 @@ function observePanel(panel: HTMLElement) {
         actions={workspaceHeaderActions} />
     {:else}
     <section
-      class:lore-library={loc.section === "lore"}
       class:map-surface-expanded={loc.mapSurfaceOpen}
       class:language-surface={languagePaneShown}
       class:writing-surface={writingWebviewShown}
@@ -1465,10 +1446,11 @@ function observePanel(panel: HTMLElement) {
         </div>
       {/snippet}
       {#snippet collectionRow(entity: Entity, grouped: boolean)}
-        {@const member = grouped && loc.section === "lore"}
-        {@const subtitle = member ? rowContext[entity.id] : collectionRowSubtitle(entity)}
+        {@const subtitle = grouped && loc.section !== "houses"
+          ? rowContext[entity.id]
+          : collectionRowSubtitle(entity)}
         <div
-          class:group-member={member}
+          class:group-member={grouped}
           class:selected={loc.selected?.id === entity.id}
           class:search-match={activeMatch?.id === entity.id}
           class="collection-item">
@@ -1484,14 +1466,14 @@ function observePanel(panel: HTMLElement) {
             onmousedown={(event) => {
               if (event.button === 1) event.preventDefault();
             }}>
-            {#if !member}
+            {#if !grouped}
               {@const rowIcon = workspace.iconForEntityType(entity.entity_type)}
               <EntityGlyph
                 icon={rowIcon.icon}
                 iconColor={rowIcon.iconColor}
                 pluginId={rowIcon.pluginId}
                 size={16}
-                box={loc.section === "lore" ? 24 : 40} />
+                box={24} />
             {/if}
             <span class="item-copy">
               <strong>{entity.name}</strong>
@@ -1512,7 +1494,7 @@ function observePanel(panel: HTMLElement) {
         </div>
       {/snippet}
       {#snippet collectionItems()}
-        {#if !noMatches && (selectedTypeHidden || outsideResults || (!loc.collectionLoading && workspace.collectionIsEmpty() && loc.collectionQuery.excludedTypes.length))}
+        {#if !noMatches && (selectedTypeHidden || outsideResults || (loc.collectionConfirmed && workspace.collectionIsEmpty() && loc.collectionQuery.excludedTypes.length))}
           <div class="filter-notice" role="status">
             {#if selectedTypeHidden}{$ui("The selected type is filtered out.")}
             {:else if outsideResults}{$ui("The open entry is outside these results.")}
@@ -1579,6 +1561,7 @@ function observePanel(panel: HTMLElement) {
                 type="button"
                 class="collection-item-main"
                 data-collection-id={entity.id}
+                aria-current={loc.selected?.id === entity.id ? "true" : undefined}
                 onclick={(event) => void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
                 onauxclick={(event) => {
                   if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
@@ -1591,8 +1574,11 @@ function observePanel(panel: HTMLElement) {
                   iconColor={rowIcon.iconColor}
                   pluginId={rowIcon.pluginId}
                   size={16}
-                  box={40} /><span class="item-copy"
-                  ><strong>{entity.name}</strong><small>{outlineRoleLabel(node, hasParent)}</small></span>
+                  box={24} />
+                <span class="item-copy">
+                  <strong>{entity.name}</strong>
+                  {#if hasParent || node.children.length}<small>{outlineRoleLabel(node, hasParent)}</small>{/if}
+                </span>
               </button>
               <EntityRowActions
                 {focused}
@@ -1636,7 +1622,7 @@ function observePanel(panel: HTMLElement) {
                   iconColor={groupIcon.iconColor}
                   pluginId={groupIcon.pluginId}
                   size={16}
-                  box={22} /><strong>{group.label}</strong><small>{group.count}</small></button>
+                  box={24} /><strong>{group.label}</strong><small>{group.count}</small></button>
               {#if loc.expandedGroups.has(group.type)}
                 {#each group.entities as entity (entity.id)}
                   {@render collectionRow(entity, true)}
@@ -1670,7 +1656,6 @@ function observePanel(panel: HTMLElement) {
         {/if}
       {/snippet}
       <CollectionPane
-        kicker={collectionKicker()}
         count={collectionHeadingCount()}
         label={collectionLabel()}
         singularLabel={loc.section === "lore" ? $ui("entry") : workspace.createLabel()}
@@ -1881,10 +1866,7 @@ function observePanel(panel: HTMLElement) {
           {:else}
             <div class="editor-header">
               <div class="editor-title">
-                <span class="panel-kicker"
-                  >{loc.selected
-                    ? workspace.entityTypeLabel(loc.selected.entity_type)
-                    : emptyEditorKicker()}</span>
+                {#if loc.selected}<span class="panel-kicker">{workspace.entityTypeLabel(loc.selected.entity_type)}</span>{/if}
                 <div class="editor-title-row">
                   <h2
                     ondblclick={() => {
@@ -2159,18 +2141,9 @@ function observePanel(panel: HTMLElement) {
             {:else}
               <WorkbenchState
                 kind="empty"
-                title={loc.section === "maps"
-                  ? $ui("Your map notes are waiting.")
-                  : loc.section === "writing"
-                    ? loc.writingView === "manuscripts"
-                      ? $ui("Your draft is waiting.")
-                      : loc.writingView === "reference"
-                        ? $ui("Your reference desk is waiting.")
-                        : $messages.workspace.canvasWaiting
-                    : $messages.workspace.canvasWaiting}
                 message={loc.section === "maps"
-                  ? $ui("Select a map from the atlas, or create one with a map integration.")
-                  : $messages.workspace.selectOrCreate} />
+                  ? $ui("Select a map from the list to open it and read its notes.")
+                  : $ui("Select an entry from the list to open it.")} />
             {/if}
           {/if}
         {/snippet}
@@ -2855,11 +2828,9 @@ function observePanel(panel: HTMLElement) {
   padding: 8px 40px;
   border-bottom: 1px solid var(--line);
 }
-.lore-library {
+.workspace-grid {
   --pane-radius: 4px;
   --pane-shadow: none;
-}
-.workspace-grid {
   display: grid;
   position: relative;
   gap: 4px;
@@ -3725,10 +3696,11 @@ function observePanel(panel: HTMLElement) {
   clip-path: inset(50%);
 }
 .filter-notice {
-  font-size: 12px;
-  color: var(--ink-soft);
+  font: var(--type-control);
+  color: var(--secondary-ink);
 }
 .filter-notice button {
+  min-height: var(--control-min-height);
   border: 0;
   padding: 4px;
   background: transparent;
@@ -3861,7 +3833,7 @@ function observePanel(panel: HTMLElement) {
   cursor: pointer;
 }
 .sort-dir-toggle:hover {
-  background: var(--theme-warning-bg, #f0ece5);
+  background: var(--selection-bg);
 }
 .collection-group-header {
   min-width: 0;
@@ -3881,11 +3853,11 @@ function observePanel(panel: HTMLElement) {
   cursor: pointer;
 }
 .collection-group-header:hover {
-  background: var(--theme-warning-bg, #f8f5ef);
+  background: var(--canvas);
   border-radius: 6px;
 }
 .collection-group-header :global(.entity-glyph) {
-  flex: 0 0 22px;
+  flex: 0 0 24px;
 }
 .collection-group-header strong {
   overflow-wrap: anywhere;
@@ -3911,21 +3883,17 @@ function observePanel(panel: HTMLElement) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 6px;
+  gap: 2px;
 }
 .collection-group + .collection-group {
   margin-top: 6px;
-}
-.workspace-grid:not(.lore-library) .collection-group .collection-item {
-  margin-inline-start: 6px;
-  width: auto;
 }
 .collection-loading,
 .collection-error {
   margin: 10px 4px;
   padding: 10px 12px;
-  color: var(--ink-faint);
-  font-size: 11px;
+  color: var(--secondary-ink);
+  font: var(--type-control);
 }
 .collection-error {
   border: 1px solid var(--theme-danger-border, #ecd7d0);
@@ -3940,8 +3908,8 @@ function observePanel(panel: HTMLElement) {
   gap: 8px;
   padding: 9px 10px 10px;
   border-top: 1px solid var(--line);
-  color: var(--ink-faint);
-  font-size: 10px;
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
   text-align: center;
 }
 .collection-pagination button {
@@ -3955,7 +3923,7 @@ function observePanel(panel: HTMLElement) {
   cursor: pointer;
 }
 .collection-pagination button:hover:not(:disabled) {
-  border-color: var(--theme-warning-border, #d8c3a5);
+  border-color: var(--control-border);
   color: var(--ink);
 }
 .collection-pagination button:disabled {
@@ -3968,6 +3936,7 @@ function observePanel(panel: HTMLElement) {
   gap: 4px;
   min-width: 0;
   min-height: var(--row-min-height);
+  padding-inline-start: min(30%, calc(var(--outline-depth, 0) * 16px));
   border-radius: 4px;
   color: var(--ink);
 }
@@ -4004,77 +3973,33 @@ function observePanel(panel: HTMLElement) {
   color: var(--secondary-ink);
   font: var(--type-secondary);
 }
-.lore-library .collection-group {
-  gap: 2px;
-}
-.lore-library .collection-group-header:hover,
-.lore-library .collection-item:hover {
+.collection-item:hover {
   background: var(--canvas);
 }
-.lore-library .collection-item :global(.entity-glyph) {
+.collection-item :global(.entity-glyph) {
   flex: 0 0 24px;
 }
-.lore-library .group-member {
+.group-member {
   margin-inline-start: 8px;
 }
 .group-member .collection-item-main {
   padding-inline-start: 28px;
 }
-.lore-library .collection-item.selected {
+.collection-item.selected {
   background: var(--selection-bg);
   color: var(--link-ink);
   box-shadow: inset 3px 0 currentColor;
 }
-.lore-library .collection-item.selected strong {
+.collection-item.selected strong {
   font-weight: 700;
 }
-.lore-library .collection-item.selected small {
+.collection-item.selected small {
   color: var(--ink);
 }
 @media (forced-colors: active) {
-  .lore-library .collection-item.selected {
+  .collection-item.selected {
     border-inline-start: 3px solid Highlight;
   }
-}
-/* Keep outline indentation and type badges in the other collections. */
-.workspace-grid:not(.lore-library) .collection-item {
-  min-height: 58px;
-  padding: 4px 6px 4px calc(4px + var(--outline-depth, 0) * 16px);
-  border: 1px solid var(--theme-warning-border);
-  border-radius: 9px;
-  background: var(--surface);
-}
-.workspace-grid:not(.lore-library) .collection-item:hover {
-  box-shadow: var(--shadow-sm);
-}
-.workspace-grid:not(.lore-library) .collection-item.selected {
-  box-shadow: inset 3px 0 var(--accent);
-}
-.workspace-grid:not(.lore-library) .collection-item :global(.entity-glyph) {
-  flex: 0 0 40px;
-}
-.workspace-grid:not(.lore-library) .item-copy {
-  gap: 4px;
-  overflow: hidden;
-}
-.workspace-grid:not(.lore-library) .item-copy strong {
-  overflow: hidden;
-  font: 700 13px/1.15 var(--font-body);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.workspace-grid:not(.lore-library) .item-copy small {
-  width: max-content;
-  max-width: 220px;
-  padding: 3px 6px;
-  border-radius: 4px;
-  background: var(--theme-warning-bg);
-  color: var(--ink-faint);
-  font-size: 10px;
-  line-height: 1;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  white-space: nowrap;
 }
 .outline-toggle,
 .outline-toggle-spacer {
@@ -4089,12 +4014,12 @@ function observePanel(panel: HTMLElement) {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--secondary-ink);
   cursor: pointer;
 }
 .outline-toggle:hover,
 .outline-toggle:focus-visible {
-  color: var(--accent);
+  color: var(--link-ink);
   background: var(--canvas);
 }
 .primary-button,

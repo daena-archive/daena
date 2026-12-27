@@ -1931,6 +1931,11 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   );
   assert.equal(store.collectionLoading, false);
 
+  assert.equal(store.collectionConfirmed, true);
+  store.setCollectionSearch("");
+  assert.equal(store.collectionConfirmed, false, "clearing search invalidates results before the next render");
+  store.setCollectionSearch("annie");
+
   // A scope change resets the page index; a plain page change does not.
   store.collectionQuery.page = 2;
   flushSync();
@@ -2050,6 +2055,26 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   assert.deepEqual(visible(), [true, true, true]);
   assert.equal(storage.get(workbenchLayoutStorageKey("lore")), before);
   assert.equal(flushes(), afterSelection, "changing presentation does not request a save");
+  store.destroy();
+}
+
+// A saved editor-only split must not strand a filtered or failed collection.
+for (const section of ["language", "maps"]) {
+  const { store } = createFixture();
+  store.section = section;
+  flushSync();
+  store.setPanelWidth(1181);
+  store.workbenchPaneVisibility = { collection: false, content: true, inspector: false };
+  store.setCollectionSearch("missing");
+  assert.equal(store.layout.collection, true);
+  store.setCollectionSearch("");
+  store.collectionQuery.excludedTypes = ["hidden"];
+  assert.equal(store.layout.collection, true);
+  store.clearCollectionFilters();
+  store.collectionError = "Unavailable";
+  assert.equal(store.layout.collection, true);
+  store.collectionError = "";
+  assert.equal(store.layout.collection, false, "recovery leaves the saved split intact");
   store.destroy();
 }
 

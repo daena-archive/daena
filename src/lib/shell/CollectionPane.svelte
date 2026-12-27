@@ -5,7 +5,6 @@ import type { Snippet } from "svelte";
 import type { CollectionViewMode } from "$lib/modules/workspace";
 
 interface Props {
-  kicker?: string;
   count: number;
   label: string;
   singularLabel: string;
@@ -23,7 +22,6 @@ interface Props {
 }
 
 let {
-  kicker,
   count,
   label,
   singularLabel,
@@ -44,13 +42,11 @@ let {
 <aside
   bind:this={element}
   class:hidden
-  class:count-only={!kicker}
   class:allow-overflow={allowOverflow}
   class="collection-panel panel-surface"
   aria-label={$messages.workspace.collection(label)}>
   <div class="panel-heading">
     <div>
-      {#if kicker}<span class="panel-kicker">{kicker}</span>{/if}
       <strong>{$messages.workspace.count(count, singularLabel, label)}</strong>
     </div>
     <div class="view-mode-toggle">
@@ -82,9 +78,9 @@ let {
   flex-direction: column;
   overflow: clip;
   border: 1px solid var(--line);
-  border-radius: var(--pane-radius, 12px);
+  border-radius: var(--pane-radius, 4px);
   background: var(--surface);
-  box-shadow: var(--pane-shadow, var(--shadow-sm));
+  box-shadow: var(--pane-shadow, none);
 }
 /* Empty-state create menus extend past the pane; don't clip them. */
 .collection-panel.allow-overflow,
@@ -98,32 +94,17 @@ let {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 18px 17px 12px;
-}
-.panel-heading > div {
-  min-width: 0;
-}
-.panel-heading strong {
-  display: block;
-  margin-top: 5px;
-  font: 500 28px var(--font-display);
-}
-.count-only .panel-heading {
-  padding: 12px 12px 8px 16px;
+  padding: 14px 12px 8px 16px;
   flex-wrap: wrap;
   gap: 4px;
 }
-.count-only .panel-heading strong {
-  margin: 0;
+.panel-heading > div { min-width: 0; }
+.panel-heading strong {
+  display: block;
+  overflow-wrap: anywhere;
   font: var(--type-row);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-.count-only .collection-list {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
-  padding-inline: 8px;
 }
 .view-mode-toggle {
   display: flex;
@@ -157,9 +138,10 @@ let {
   min-height: 0;
   flex: 1;
   align-content: start;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
   overflow-y: auto;
-  padding: 4px 12px 14px;
+  padding: 4px 8px 14px;
 }
 .collection-list.allow-overflow,
 .collection-list:has(:global(.entity-empty)) {
@@ -169,13 +151,10 @@ let {
   .collection-panel {
     width: 100%;
     min-height: auto;
-    border-radius: var(--pane-radius, 11px);
+    border-radius: var(--pane-radius, 4px);
   }
   .collection-list {
     -webkit-overflow-scrolling: touch;
-  }
-  .panel-heading strong {
-    font-size: 24px;
   }
 }
 </style>

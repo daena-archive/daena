@@ -463,6 +463,27 @@ export class LocationStore {
   collectionQueryRestoring = false;
   /** Plain: the last scope the scope effect saw. */
   collectionScopeKey = "";
+  // Effects run after render. A cleared search or changed tab must not briefly
+  // display the previous query's empty result as a fresh collection.
+  private confirmedScope = $state<string | null>(null);
+  private readonly currentCollectionScope = $derived.by(() => {
+    const entityTypes = collectionEntityTypes({
+      entityTypes: new Set(this.ctx.sectionEntityTypes()),
+      tabEntityTypes: this.ctx.activeTabEntityTypes(),
+    });
+    return JSON.stringify([
+      this.ctx.projectInfo?.root,
+      this.section,
+      entityTypes,
+      this.collectionQuery.textSearch.trim(),
+      this.collectionQuery.sortField,
+      this.collectionQuery.sortDir,
+      this.collectionQuery.pageSize,
+      this.collectionQuery.excludedTypes,
+    ]);
+  });
+  readonly collectionConfirmed = $derived(this.confirmedScope === this.currentCollectionScope);
+
   // A workbench keeps the same query while visiting other sections. History
   // restores a new query with its own explicit scroll and page instead.
   private beforeSearch = new WeakMap<CollectionQuery, { scope: string; page: number; scrollTop: number }>();
@@ -524,7 +545,11 @@ export class LocationStore {
     }
     const panel = this.openPanel;
     const browsing = this.layoutMode === "browse" || !prefs.content;
-    const needsList = !this.selected && (compact || (this.section !== "maps" && this.section !== "language"));
+    const recoverList =
+      !prefs.collection &&
+      Boolean(this.collectionError || this.collectionQuery.textSearch.trim() || this.collectionQuery.excludedTypes.length);
+    const needsList =
+      !this.selected && (compact || recoverList || (this.section !== "maps" && this.section !== "language"));
     const listOnly = !panel && (browsing || needsList);
     const covered = panel ? compact || browsing : listOnly;
     const normal = !panel && !listOnly && !this.layoutMode;
@@ -731,19 +756,7 @@ export class LocationStore {
 
       // Resets the page when the collection's scope (section, types, search, sort, size) changes.
       $effect(() => {
-        const entityTypes = collectionEntityTypes({
-          entityTypes: new Set(this.ctx.sectionEntityTypes()),
-          tabEntityTypes: this.ctx.activeTabEntityTypes(),
-        });
-        const scopeKey = JSON.stringify([
-          this.section,
-          entityTypes,
-          this.collectionQuery.textSearch.trim(),
-          this.collectionQuery.sortField,
-          this.collectionQuery.sortDir,
-          this.collectionQuery.pageSize,
-          this.collectionQuery.excludedTypes,
-        ]);
+        const scopeKey = this.currentCollectionScope;
         if (this.collectionScopeKey && this.collectionScopeKey !== scopeKey && !this.collectionQueryRestoring) {
           this.collectionPage = emptyEntityPage();
           const previous = this.beforeSearch.get(this.collectionQuery);
@@ -772,7 +785,9 @@ export class LocationStore {
         const excludedEntityTypes = [...this.collectionQuery.excludedTypes];
         const sortField = this.collectionQuery.sortField;
         const sortDirection = this.collectionQuery.sortDir;
+        const scope = this.currentCollectionScope;
         const request = ++this.collectionRequest;
+        this.confirmedScope = null;
         this.searchIndex = 0;
         this.collectionError = "";
         const structureOutline =
@@ -809,6 +824,7 @@ export class LocationStore {
                   return;
                 }
                 this.collectionPage = result;
+                this.confirmedScope = scope;
                 for (const entity of result.items) this.ctx.upsertEntityInCache(entity);
                 // Only the first confirmed Language page may supply an initial selection.
                 if (this.section === "language" && this.selectFirstLanguage) {
@@ -948,7 +964,9 @@ export class LocationStore {
           this.manuscriptOutlineLoading = false;
           return;
         }
+        const scope = this.currentCollectionScope;
         if (entityTypes.length === 0) {
+          this.confirmedScope = scope;
           this.manuscriptOutline = [];
           this.manuscriptOutlineEntities = [];
           this.manuscriptOutlineTruncated = false;
@@ -984,6 +1002,7 @@ export class LocationStore {
             this.manuscriptOutlineEntities = items;
             this.manuscriptOutlineTruncated = truncated;
             this.manuscriptOutline = roots;
+            this.confirmedScope = scope;
             for (const entity of items) this.ctx.upsertEntityInCache(entity);
           } catch (cause) {
             if (request !== this.manuscriptOutlineRequest) return;

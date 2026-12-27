@@ -78,6 +78,8 @@ struct ProjectGrantsFile {
 struct ProjectGrantEntry {
     plugin_id: String,
     grants: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    withheld: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,7 +329,10 @@ fn hex_digest(bytes: &[u8]) -> String {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct GrantStore {
     #[serde(default, with = "grant_store_format")]
-    grants: BTreeMap<(String, String), BTreeSet<String>>,
+    grants: CapabilityGrants,
+    // Project-local only. Legacy application-wide grants have no opt-out history.
+    #[serde(skip)]
+    withheld: CapabilityGrants,
 }
 
 mod grant_store_format {
@@ -428,6 +433,8 @@ impl GrantStore {
     }
 
     pub fn clear_project(&mut self, project_id: &str) {
+        self.withheld
+            .retain(|(project, _), _| project != project_id);
         self.grants
             .retain(|(entry_project, _), _| entry_project != project_id);
     }
@@ -1888,15 +1895,29 @@ impl PluginHost {
         let entry = self
             .runtime_entry(project_id, plugin_id)
             .ok_or_else(|| HostError("plugin is not installed".into()))?;
-        self.grants
-            .set(project_id, plugin_id, &entry.manifest.capabilities, granted)?;
+        let requested = &entry.manifest.capabilities;
+        let previous = self.grants.clone();
+        self.grants.set(project_id, plugin_id, requested, granted)?;
+        if entry.package_root.as_os_str().is_empty() && entry.manifest.publisher == "daena-archive"
+        {
+            let key = (project_id.to_owned(), plugin_id.to_owned());
+            let allowed = &self.grants.grants[&key];
+            let withheld = self.grants.withheld.entry(key).or_default();
+            for capability in requested {
+                if allowed.contains(capability) {
+                    withheld.remove(capability);
+                } else {
+                    withheld.insert(capability.clone());
+                }
+            }
+        }
         self.persist_project_grants(project_id)
+            .inspect_err(|_| self.grants = previous)
     }
 
     /// First-party bundled modules default to enabled without a consent dialog.
-    /// Keep grants aligned with the current packaged manifest so newly declared
-    /// capabilities (for example Lore `record.read:self`) are not stuck on an
-    /// older persisted subset.
+    /// New declarations follow the bundled defaults, but a saved opt-out must
+    /// survive bootstrap, trusted module calls and subsequent manifest updates.
     pub fn ensure_first_party_bundled_grants(
         &mut self,
         project_id: &str,
@@ -1914,16 +1935,20 @@ impl PluginHost {
         if entry.manifest.capabilities.is_empty() {
             return Ok(());
         }
-        let declared = entry
+        let key = (project_id.to_owned(), plugin_id.to_owned());
+        let withheld = self.grants.withheld.get(&key);
+        let defaults = entry
             .manifest
             .capabilities
             .iter()
+            .filter(|capability| !withheld.is_some_and(|set| set.contains(*capability)))
             .cloned()
             .collect::<BTreeSet<_>>();
-        if self.grants.get(project_id, plugin_id) == declared {
+        if self.grants.get(project_id, plugin_id) == defaults {
             return Ok(());
         }
-        self.grant_capabilities(project_id, plugin_id, declared)
+        self.grants.insert_loaded(project_id, plugin_id, defaults);
+        self.persist_project_grants(project_id)
     }
 
     /// Bind an open project to its machine-local grants file, migrating any
@@ -1945,6 +1970,12 @@ impl PluginHost {
         if grants_path.is_file() {
             let file = Self::read_project_grants_file(&grants_path)?;
             for entry in file.grants {
+                if !entry.withheld.is_empty() {
+                    self.grants.withheld.insert(
+                        (project_id.to_owned(), entry.plugin_id.clone()),
+                        entry.withheld,
+                    );
+                }
                 self.grants
                     .insert_loaded(project_id, &entry.plugin_id, entry.grants);
             }
@@ -1959,7 +1990,7 @@ impl PluginHost {
             self.grants
                 .insert_loaded(project_id, plugin_id, grants.clone());
         }
-        self.write_project_grants_file(&grants_path, &migrated)?;
+        self.persist_project_grants(project_id)?;
         self.persist_state()?;
         Ok(())
     }
@@ -1977,7 +2008,7 @@ impl PluginHost {
                 (plugin_id, grants)
             })
             .collect::<Vec<_>>();
-        self.write_project_grants_file(path, &entries)
+        self.write_project_grants_file(project_id, path, &entries)
     }
 
     fn read_project_grants_file(path: &Path) -> Result<ProjectGrantsFile, HostError> {
@@ -1995,6 +2026,7 @@ impl PluginHost {
 
     fn write_project_grants_file(
         &self,
+        project_id: &str,
         path: &Path,
         entries: &[(String, BTreeSet<String>)],
     ) -> Result<(), HostError> {
@@ -2005,6 +2037,12 @@ impl PluginHost {
                 .map(|(plugin_id, grants)| ProjectGrantEntry {
                     plugin_id: plugin_id.clone(),
                     grants: grants.clone(),
+                    withheld: self
+                        .grants
+                        .withheld
+                        .get(&(project_id.to_owned(), plugin_id.clone()))
+                        .cloned()
+                        .unwrap_or_default(),
                 })
                 .collect(),
         };

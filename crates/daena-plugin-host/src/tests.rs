@@ -364,6 +364,34 @@ fn first_party_bundled_bootstrap_grants_declared_capabilities() {
 }
 
 #[test]
+fn first_party_bundled_grants_keep_explicit_map_opt_out_after_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let open = || {
+        let mut host = PluginHost::new();
+        host.register_bundled_json(include_str!("../../../packages/modules/lore/manifest.json"))
+            .unwrap();
+        host.bind_project_grants(directory.path(), "project").unwrap();
+        host
+    };
+    let bootstrap = |host: &mut PluginHost| {
+        host.bootstrap("daena.lore", "project", "plugin:daena.lore")
+            .unwrap()
+            .grants
+    };
+    let mut host = open();
+    let all = bootstrap(&mut host);
+    let mut limited = all.clone();
+    assert!(limited.remove("service.call:daena.maps/navigation"));
+    for expected in [limited, BTreeSet::new(), all] {
+        host.grant_capabilities("project", "daena.lore", expected.clone())
+            .unwrap();
+        assert_eq!(bootstrap(&mut host), expected);
+        host = open();
+        assert_eq!(bootstrap(&mut host), expected);
+    }
+}
+
+#[test]
 fn first_party_bundled_grants_pick_up_new_manifest_capabilities() {
     let directory = tempfile::tempdir().unwrap();
     let project_root = directory.path().join("project");

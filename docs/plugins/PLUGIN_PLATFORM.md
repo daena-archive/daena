@@ -167,6 +167,17 @@ Capabilities are host-defined identifiers with documented payload and resource
 scopes. A manifest requests capabilities. Enabling an extension records
 the user's grants for that project, and the Rust broker enforces them.
 
+Bundled Daena modules receive their declared permissions by default.
+Clearing a permission in **Project → Extensions** keeps it off when a view
+opens again or the project reopens. For example, disabling Lore’s map
+navigation hides **Show on map** even if a character has a saved location.
+Newly declared bundled permissions still receive the default. Earlier local
+grant files contain no record of explicit exclusions, so the host continues
+to treat missing entries in those files as older defaults. Exclusions stay
+in the machine-local grants file and do not travel with portable project
+files. Older hosts that reject unknown fields cannot read this local file
+while it contains exclusions.
+
 The initial capability vocabulary is:
 
 | Capability                           | Scope and meaning                                                                                                       |

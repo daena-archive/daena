@@ -188,9 +188,9 @@ async function add(field: ProfileComponent) {
       {/each}
     {/if}
     {#if !filtered.length}<p>{$ui("No matching presets")}</p>{/if}
+    <ProfileDefaultPicker {preferences} {ondefault} {presets} {entityType} {entityTypeOptions} {selected} />
   </aside>
   <section aria-label={$ui("Starting values")} bind:this={panel}>
-    <ProfileDefaultPicker {preferences} {ondefault} {presets} {entityType} {entityTypeOptions} {selected} />
     {#if selected === undefined}
       <h4>{$ui("Choose a starting point")}</h4>
       <p>{$ui("Select a preset to preview its fields and starting values, or start blank to define your own.")}</p>

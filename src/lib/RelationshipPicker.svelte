@@ -1,4 +1,5 @@
 <script lang="ts">
+import { schemaLabels } from "$lib/i18n/manifest-copy";
 import { ui } from "$lib/i18n/ui";
 import { tick, type Snippet } from "svelte";
 import { Plus, X } from "@lucide/svelte";
@@ -208,7 +209,10 @@ $effect(() => {
       {pageSize}
       {placeholder}
       ariaLabel={label}
-      emptyMessage={$ui("No matching entities.")}
+      emptyLibraryMessage={entityTypes?.length === 1
+        ? $ui("No entries of type “{0}” yet.", $schemaLabels.type(entityTypes[0]))
+        : $ui("No eligible entries yet.")}
+      emptyMessage={$ui("No matching entries.")}
       excludeIds={selectedIds}
       onSelect={add} />
     {#if canCreate}

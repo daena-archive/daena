@@ -1,4 +1,5 @@
 <script lang="ts">
+import "$lib/shell/dialog-controls.css";
 import { ui } from "$lib/i18n/ui";
 import { tick } from "svelte";
 import { X } from "@lucide/svelte";
@@ -92,16 +93,15 @@ function trapFocus(event: KeyboardEvent) {
 {#if open}
   <div class="table-dialog-backdrop" role="presentation" onclick={onCancel}>
     <div
-      class="table-dialog"
+      class="table-dialog form-dialog"
       role="dialog"
       aria-modal="true"
       aria-labelledby="table-dialog-title"
       tabindex="-1"
       onclick={(event) => event.stopPropagation()}
       onkeydown={handleKeydown}>
-      <header>
+      <header class="form-heading">
         <div>
-          <span class="panel-kicker">{$ui("TABLE")}</span>
           <h2 id="table-dialog-title">{$ui("Insert table")}</h2>
         </div>
         <button type="button" aria-label={$ui("Close table dialog")} onclick={onCancel}
@@ -126,7 +126,7 @@ function trapFocus(event: KeyboardEvent) {
       </div>
       <p class="table-hint">{$ui("Tables always include a header row so they stay portable as Markdown.")}</p>
 
-      <footer>
+      <footer class="form-actions">
         <button type="button" class="quiet" onclick={onCancel}>{$ui("Cancel")}</button>
         <button type="button" class="primary" onclick={submit}>{$ui("Insert table")}</button>
       </footer>
@@ -142,51 +142,17 @@ function trapFocus(event: KeyboardEvent) {
   display: grid;
   place-items: center;
   padding: 18px;
-  background: rgba(37, 37, 31, 0.28);
+  background: var(--modal-scrim);
 }
 .table-dialog {
   width: min(360px, 100%);
   display: grid;
   gap: 14px;
   padding: 20px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 12px;
   background: var(--surface);
   box-shadow: 0 24px 64px rgba(38, 42, 33, 0.24);
-}
-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.panel-kicker {
-  display: block;
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-h2 {
-  margin: 3px 0 0;
-  color: var(--ink);
-  font: 700 18px/1.2 var(--font-display, Georgia, serif);
-}
-header button {
-  width: 30px;
-  height: 30px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-soft);
-  cursor: pointer;
-}
-header button:hover,
-header button:focus-visible {
-  background: var(--surface-muted);
-  color: var(--ink);
-  outline: 0;
 }
 .table-size-grid {
   display: grid;
@@ -198,63 +164,26 @@ header button:focus-visible {
   gap: 6px;
 }
 .table-field span {
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  color: var(--secondary-ink);
+  font: var(--type-control);
 }
 .table-field input {
   width: 100%;
   height: 38px;
   padding: 0 10px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 8px;
   background: var(--canvas);
   color: var(--ink);
   font: 500 14px/1.2 var(--font-body, system-ui, sans-serif);
 }
 .table-field input:focus {
-  outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  outline: 2px solid var(--focus-ring-strong);
   outline-offset: 1px;
 }
 .table-hint {
   margin: 0;
   color: var(--ink-faint);
   font: 12px/1.4 var(--font-body, system-ui, sans-serif);
-}
-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 2px;
-}
-footer button {
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  font: 600 13px/1 var(--font-body, system-ui, sans-serif);
-  cursor: pointer;
-}
-footer .quiet {
-  background: transparent;
-  color: var(--ink-soft);
-}
-footer .quiet:hover,
-footer .quiet:focus-visible {
-  background: var(--surface-muted);
-  color: var(--ink);
-  outline: 0;
-}
-footer .primary {
-  border-color: transparent;
-  background: var(--accent);
-  color: var(--accent-ink, #fff);
-}
-footer .primary:hover,
-footer .primary:focus-visible {
-  filter: brightness(0.96);
-  outline: 0;
 }
 </style>

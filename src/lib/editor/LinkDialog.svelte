@@ -1,4 +1,5 @@
 <script lang="ts">
+import "$lib/shell/dialog-controls.css";
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
 import { tick } from "svelte";
@@ -109,16 +110,15 @@ function trapFocus(event: KeyboardEvent) {
 {#if open}
   <div class="link-dialog-backdrop" role="presentation" onclick={onCancel}>
     <div
-      class="link-dialog"
+      class="link-dialog form-dialog"
       role="dialog"
       aria-modal="true"
       aria-labelledby="link-dialog-title"
       tabindex="-1"
       onclick={(event) => event.stopPropagation()}
       onkeydown={handleKeydown}>
-      <header>
+      <header class="form-heading">
         <div>
-          <span class="panel-kicker">{$ui("LINK")}</span>
           <h2 id="link-dialog-title">{initialUrl ? $ui("Edit link") : $ui("Insert link")}</h2>
         </div>
         <button type="button" aria-label={$ui("Close link dialog")} onclick={onCancel}
@@ -160,7 +160,7 @@ function trapFocus(event: KeyboardEvent) {
       {/if}
       {#if urlError}<p id="link-url-error" class="link-error" role="alert">{$nativeErrorText(urlError)}</p>{/if}
 
-      <footer>
+      <footer class="form-actions">
         {#if initialUrl && onRemove}
           <button type="button" class="quiet danger" onclick={onRemove}>{$ui("Remove link")}</button>
           <span style="flex:1"></span>
@@ -186,66 +186,29 @@ function trapFocus(event: KeyboardEvent) {
   display: grid;
   place-items: center;
   padding: 18px;
-  background: rgba(37, 37, 31, 0.28);
+  background: var(--modal-scrim);
 }
 .link-dialog {
   width: min(440px, 100%);
   display: grid;
   gap: 14px;
   padding: 20px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 12px;
   background: var(--surface);
   box-shadow: 0 24px 64px rgba(38, 42, 33, 0.24);
-}
-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.panel-kicker {
-  display: block;
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-h2 {
-  margin: 3px 0 0;
-  color: var(--ink);
-  font: 700 18px/1.2 var(--font-display, Georgia, serif);
-}
-header button {
-  width: 30px;
-  height: 30px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-soft);
-  cursor: pointer;
-}
-header button:hover,
-header button:focus-visible {
-  background: var(--surface-muted);
-  color: var(--ink);
-  outline: 0;
 }
 .link-preview {
   display: grid;
   gap: 6px;
   padding: 10px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 8px;
   background: var(--canvas);
 }
 .link-preview span {
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  color: var(--secondary-ink);
+  font: var(--type-control);
 }
 .link-preview p {
   margin: 0;
@@ -259,17 +222,14 @@ header button:focus-visible {
   gap: 6px;
 }
 .link-field span {
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  color: var(--secondary-ink);
+  font: var(--type-control);
 }
 .link-field input {
   width: 100%;
   height: 38px;
   padding: 0 10px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 7px;
   background: var(--canvas);
   color: var(--ink);
@@ -287,45 +247,5 @@ header button:focus-visible {
   margin: -6px 0 0;
   color: var(--theme-danger-text, #9b4538);
   font: 500 11px/1.4 var(--font-body, system-ui, sans-serif);
-}
-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 2px;
-}
-footer button {
-  min-height: 34px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 7px;
-  font: 700 12px/1 var(--font-body, system-ui, sans-serif);
-  cursor: pointer;
-}
-footer .quiet {
-  background: transparent;
-  color: var(--ink-soft);
-}
-footer .quiet:hover,
-footer .quiet:focus-visible {
-  background: var(--surface-muted);
-  color: var(--ink);
-  outline: 0;
-}
-footer .quiet.danger {
-  color: var(--danger);
-}
-footer .quiet.danger:hover {
-  background: var(--theme-danger-bg, #fdf0ed);
-  color: var(--theme-danger-text, #8a3a2f);
-}
-footer .primary {
-  background: var(--accent-dark);
-  color: white;
-}
-footer .primary:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 </style>

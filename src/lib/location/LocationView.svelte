@@ -2401,9 +2401,7 @@ function observePanel(panel: HTMLElement) {
         {/snippet}
         {#snippet fieldsRelationships()}
           <div class="fields-tab">
-            {#if inspector.otherRelationshipDefinitions().length === 0}<p class="inspector-group-empty">
-                {$messages.inspector.noRelationships}
-              </p>{:else}{#snippet inspectorRelationshipField(definition: FieldDefinition)}<section
+            {#snippet inspectorRelationshipField(definition: FieldDefinition)}<section
                   class="inspector-section inspector-section-plain relationship-field-section">
                   <RelationshipPicker
                     field={definition}
@@ -2476,7 +2474,7 @@ function observePanel(panel: HTMLElement) {
                       definition,
                     )}{/each}
                 </InspectorSection>
-              {/each}{/if}
+              {/each}
           </div>
         {/snippet}
         {#snippet fieldsProfile()}
@@ -2541,6 +2539,10 @@ function observePanel(panel: HTMLElement) {
         {/snippet}
         {#snippet fieldsBacklinks()}
           <div class="fields-tab">
+            <div class="section-title">
+              <h3>{$messages.inspector.backlinks}</h3>
+              <span>{inspector.backlinkRelationships().length}</span>
+            </div>
             {#if inspector.backlinkRelationships().length === 0}<p class="inspector-group-empty">
                 {$messages.inspector.noBacklinks}
               </p>{:else}<div class="relationship-detail-list backlink-list" aria-label={$messages.inspector.backlinks}>
@@ -2567,10 +2569,9 @@ function observePanel(panel: HTMLElement) {
               aria-label={$ui("Maps contribution")}>
               <div class="section-title">
                 <h3>{$messages.inspector.maps}</h3>
-                <span>{loc.mapLocations.length}</span>
+                <span>{loc.mapLocations.filter((item) => item.resolution !== "unresolved").length}</span>
               </div>
-              {#if loc.mapLocations.length === 0}<small>{$ui("No map links yet.")}</small
-                >{:else}{#each loc.mapLocations as location (location.id)}<div class="map-location-row">
+              {#if loc.mapLocations.length === 0}<p class="inspector-group-empty">{$ui("No map links yet.")}</p>{:else}{#each loc.mapLocations as location (location.id)}<div class="map-location-row">
                     <div>
                       <strong>{location.label || location.role}</strong><small
                         >{location.role} · {location.mapName ||
@@ -3322,15 +3323,13 @@ function observePanel(panel: HTMLElement) {
 }
 .fields-tab .inspector-group-empty {
   margin: 12px 0;
-  padding: 14px;
-  border: 1px dashed var(--line);
-  border-radius: 10px;
-  background: var(--canvas);
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.6;
-  text-align: center;
+  color: var(--secondary-ink);
+  font: var(--type-row);
+  text-align: start;
 }
+.fields-tab .section-title { padding: 8px 0; }
+.fields-tab .section-title h3 { font: var(--type-control); text-transform: none; letter-spacing: normal; }
+.fields-tab .section-title span { color: var(--secondary-ink); font: var(--type-secondary); }
 @container workbench (max-width: 640px) {
   .fields-tab {
     max-width: none;
@@ -3548,11 +3547,6 @@ function observePanel(panel: HTMLElement) {
   border-radius: 6px;
   background: var(--theme-warning-bg, #ede9e0);
   color: var(--accent);
-}
-.map-contribution > small {
-  display: block;
-  color: var(--ink-faint);
-  font-size: 10px;
 }
 .map-location-row {
   display: grid;

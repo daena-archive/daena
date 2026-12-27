@@ -6140,5 +6140,11 @@
   "Inside {0}": "{0} 内",
   "Change": "変更",
   "Remove parent": "親を解除",
-  "Year or year and month are enough. Time needs a full date.": "年のみ、または年月だけでも指定できます。時刻の入力には年月日が必要です。"
+  "Year or year and month are enough. Time needs a full date.": "年のみ、または年月だけでも指定できます。時刻の入力には年月日が必要です。",
+  "Manage attachments": "添付ファイルを管理",
+  "No entries of type “{0}” yet.": "「{0}」の項目はまだありません。",
+  "No eligible entries yet.": "選択できる項目はまだありません。",
+  "Use Details beside Edit to change properties. More details opens relationships, assets, and other sections.": "編集の横にある「詳細」でプロパティを変更し、「その他の詳細」で関係やアセットを開けます。",
+  "A Profile tracks traits and how they change over time.": "プロフィールでは特徴とその変化を記録できます。",
+  "Field ID": "項目 ID"
 }

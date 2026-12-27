@@ -53,9 +53,9 @@ async function apply(id: string) {
 </script>
 
 {#if type}
-  <div class="preference">
+  <details class="preference">
+    <summary>{$ui("Project default")}</summary>
     <div class="row">
-      <strong>{$ui("Project default")}</strong>
       {#if manage && entityTypeOptions.length}
         <select
           aria-label={$ui("Default entity type")}
@@ -104,13 +104,15 @@ async function apply(id: string) {
       {#if error}<span role="alert">{error}</span>{/if}
       <small>{$ui("Applies to future setups in this project. Open drafts stay unchanged.")}</small>
     {/if}
-  </div>
+  </details>
 {/if}
 
 <style>
+summary { cursor: pointer; font: var(--type-control); color: var(--link-ink); }
+.preference[open] summary { margin-bottom: 10px; }
 .preference {
   flex-shrink: 0;
-  display: grid;
+  display: block;
   gap: 7px;
   min-width: 0;
   background: var(--surface-muted);
@@ -126,9 +128,6 @@ async function apply(id: string) {
   align-items: center;
   gap: 6px;
   min-width: 0;
-}
-strong {
-  color: var(--ink);
 }
 button,
 select {

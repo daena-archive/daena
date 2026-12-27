@@ -1,0 +1,54 @@
+/* Shared framing for short editor, identity, relationship and confirmation dialogs. */
+.form-dialog .form-heading,
+.form-dialog .form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.form-dialog .form-heading { justify-content: space-between; }
+.form-dialog .form-heading :is(h2, strong) {
+  margin: 0;
+  color: var(--ink);
+  font: var(--type-section, 600 20px/1.3 system-ui);
+  overflow-wrap: anywhere;
+}
+.form-dialog .form-heading > button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--control-min-height, 36px);
+  height: var(--control-min-height, 36px);
+  padding: 0;
+  color: var(--secondary-ink);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius, 6px);
+  cursor: pointer;
+}
+.form-dialog .form-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.form-dialog .form-actions button {
+  min-height: var(--control-min-height, 36px);
+  padding: 6px 14px;
+  font: var(--type-control);
+  border-radius: var(--control-radius, 6px);
+  cursor: pointer;
+}
+.form-dialog .form-actions :is(.quiet, .quiet-button, .dialog-cancel):not(.discard) {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--control-border);
+}
+.form-dialog .form-actions :is(.primary, .primary-button, .dialog-confirm):not(.dialog-danger) {
+  background: var(--action-bg);
+  border: 1px solid var(--action-bg);
+  color: var(--action-ink);
+}
+.form-dialog .form-actions .quiet.danger { color: var(--danger); border-color: var(--danger-line); }
+.form-dialog .form-heading > button:enabled:hover,
+.form-dialog .form-actions :is(.quiet, .quiet-button, .dialog-cancel):enabled:hover { background: var(--surface-muted); }
+.form-dialog .form-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.form-dialog button:focus-visible { outline: 2px solid var(--focus-ring-strong); outline-offset: 2px; }

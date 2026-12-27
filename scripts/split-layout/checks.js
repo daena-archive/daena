@@ -184,8 +184,11 @@ async function profileSetup() {
     flushSync(() =>
       [...pane.querySelectorAll(".preset-card")].find((b) => b.textContent.includes("D&D Character")).click(),
     );
+    check(!get(".setup .preference").open, "default should be a separate action");
+    get(".setup .preference summary").click();
     fits('[aria-label="Default preset for Person"]');
     check(box('[aria-label="Default preset for Person"]').height >= 30, "short preset menu");
+    get(".setup .preference summary").click();
     check(box('[aria-label="Strength"]').width > 40, "Score too narrow");
     click("Start blank");
     click("Add field");

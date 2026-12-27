@@ -137,7 +137,7 @@ assert.match(uiUx, /collection-only/);
 assert.match(uiUx, /src\/lib\/entity-lifecycle/);
 assert.match(uiUx, /## Details/);
 assert.match(uiUx, /Open \*\*Details\*\* beside \*\*Article\*\* and \*\*Edit\*\*/);
-assert.match(uiUx, /\*\*Edit fields\*\* opens a modal/);
+assert.match(uiUx, /\*\*More details\*\* opens a modal/);
 assert.match(uiUx, /Wiki infobox links use the same module grouping/);
 assert.match(uiUx, /grouped by the module that defines them/);
 assert.match(uiUx, /New in this manuscript/);

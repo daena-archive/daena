@@ -6121,9 +6121,10 @@ function locationActions(loc: LocationStore) {
   }
   function entityFieldsTabs(): EntityFieldsTab[] {
     const labels = $messages.inspector;
-    const tabs: EntityFieldsTab[] = [
-      { id: "relationships", label: labels.relationships, count: relationshipLinkCount() },
-    ];
+    const tabs: EntityFieldsTab[] = [];
+    if (otherRelationshipDefinitions().length) {
+      tabs.push({ id: "relationships", label: labels.relationships, count: relationshipLinkCount() });
+    }
     if (
       loc.selected &&
       (canEditLoreProfile(loc.selected.entity_type) || isTimelineEventEntity(loc.selected.entity_type))

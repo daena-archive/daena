@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ui } from "$lib/i18n/ui";
 import { messages } from "$lib/i18n";
 import type { Snippet } from "svelte";
 import type { EntityFieldsTab, EntityFieldsTabId } from "./entityFields";
@@ -73,7 +74,7 @@ let {
     onclick={(event) => {
       event.currentTarget.focus();
       onOpenTab();
-    }}>{$messages.inspector.editFields}</button>
+    }}>{chips[0]?.id === "assets" ? $ui("Manage attachments") : $ui("More details")}</button>
 </div>
 
 <style>
@@ -114,17 +115,24 @@ let {
   cursor: wait;
 }
 .overview-more {
+  container: details-links / inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 10px 16px 16px;
 }
 .chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 6px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 8px;
+}
+@container details-links (max-width: 270px) {
+  .chips { grid-template-columns: 1fr; }
 }
 .chip {
+  justify-content: space-between;
+  text-align: start;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;

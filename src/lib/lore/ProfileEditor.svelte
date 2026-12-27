@@ -87,6 +87,7 @@ let names = $state.raw(new Map<string, string>());
 let presets = $state.raw<LoadedProfilePreset[]>([]);
 let preferences = $state.raw<ProfileDefaults | null>(null);
 let setup = $state<ProfileSetup>();
+let opener = $state<HTMLButtonElement>();
 let manager = $state<"save" | "manage" | null>(null);
 let dialog = $state<HTMLElement>();
 let body = $state<HTMLElement>();
@@ -284,6 +285,10 @@ async function changeDefault(type: string, id: string, library: LoadedProfilePre
 }
 $effect(() => {
   if (open && !manager) dialog?.focus();
+  if (!open && opener) {
+    opener.focus();
+    opener = undefined;
+  }
 });
 
 async function create(sheet: ProfileDocument) {
@@ -492,9 +497,12 @@ async function removeProfile() {
         profilePresetLabel(stored.value.presetOrigin, presets) || $ui("Profile"),
         stored.value.components.length,
       )}
-    </p>{/if}
+    </p>
+  {:else}
+    <p>{$ui("A Profile tracks traits and how they change over time.")}</p>
+  {/if}
   {#if error && !open}<p role="alert">{$nativeErrorText(error)}</p>{/if}
-  <button class="primary-button inspector" type="button" onclick={() => (open = true)}
+  <button class="primary-button inspector" type="button" onclick={(event) => { opener = event.currentTarget; open = true; }}
     >{stored ? $ui("Edit Profile") : $ui("Add Profile")}</button>
 {/if}
 

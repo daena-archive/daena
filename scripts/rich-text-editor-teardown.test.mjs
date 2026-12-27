@@ -317,7 +317,8 @@ await scenario("both endpoints, custom parent label and intentional date excepti
         onSave: (data) => saved.push(data),
       },
       async (target, click) => {
-        const heading = target.querySelector("h2").textContent;
+        assert.match(target.querySelector("h2").textContent, /^Edit /);
+        const heading = target.querySelector(".relationship-summary").textContent;
         assert.ok(heading.includes(parent) && heading.indexOf(parent) < heading.indexOf("Cato Reed"));
         assert.match(target.textContent, /earlier than/);
         for (const label of ["", "   ", "Foster"]) {

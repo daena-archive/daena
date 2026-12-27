@@ -1,4 +1,5 @@
 <script lang="ts">
+import "$lib/shell/dialog-controls.css";
 import { manifestText, schemaLabels } from "$lib/i18n/manifest-copy";
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
@@ -249,19 +250,22 @@ onMount(() => {
 <div class="relationship-metadata-backdrop" role="presentation" onclick={() => { if (!saving) onClose(); }}>
   <div
     bind:this={dialogElement}
-    class="relationship-metadata-dialog"
+    class="relationship-metadata-dialog form-dialog"
     role="dialog"
     tabindex="-1"
     aria-modal="true"
     aria-labelledby={titleId()}
+    aria-describedby={titleId() + "-endpoints"}
     onclick={(event) => event.stopPropagation()}
     onkeydown={(event) => event.stopPropagation()}>
-    <header class="relationship-metadata-header">
+    <header class="relationship-metadata-header form-heading">
       <div>
-        <span class="relationship-metadata-kicker">{$ui("Relationship details")}</span>
-        <h2 id={titleId()}>
+        <h2 id={titleId()}>{$ui("Edit {0}", definition?.label
+          ? $manifestText(pluginId, "field", definition.key, definition.label)
+          : $schemaLabels.relationship(relationship.relationship_type))}</h2>
+        <p class="relationship-summary" id={titleId() + "-endpoints"}>
           {relationshipDescription(relationship.relationship_type, sourceName(), targetName(), $schemaLabels.relationship(relationship.relationship_type))}
-        </h2>
+        </p>
       </div>
       <button
         type="button"
@@ -275,7 +279,7 @@ onMount(() => {
         <strong>{$ui("No configurable properties for this relationship type")}</strong>
         <p>{$ui("The relationship target is")} <b>{targetName()}</b>{$ui(". Its metadata is managed outside this module.")}</p>
       </div>
-      <footer class="relationship-metadata-actions">
+      <footer class="relationship-metadata-actions form-actions">
         <button type="button" class="primary-button" onclick={onClose}>{$ui("Close")}</button>
       </footer>
     {:else}
@@ -378,7 +382,7 @@ onMount(() => {
             {$ui("The end date is earlier than the start date. Save only if this is intentional.")}
           </p>{/if}
         {#if saveError}<p class="relationship-metadata-error" role="alert">{$nativeErrorText(saveError)}</p>{/if}
-        <footer class="relationship-metadata-actions">
+        <footer class="relationship-metadata-actions form-actions">
           <button type="button" class="quiet-button" disabled={saving} onclick={onClose}>{$ui("Cancel")}</button>
           <button type="submit" class="primary-button" disabled={saving}
             >{saving ? $ui("Saving…") : $ui("Save details")}</button>
@@ -417,7 +421,7 @@ onMount(() => {
   justify-content: space-between;
   gap: 12px;
 }
-.relationship-metadata-kicker, small { font: var(--type-control); color: var(--secondary-ink); }
+.relationship-summary, small { font: var(--type-control); color: var(--secondary-ink); }
 h2 { margin: 6px 0 0; font: var(--type-subject); overflow-wrap: anywhere; }
 .relationship-metadata-close, .date-empty {
   display: inline-flex;

@@ -33,7 +33,7 @@ const libraryToWiki: GuideStep = {
 const inspectorStep: GuideStep = {
   id: "inspector",
   title: "Details",
-  body: "Use Details beside Edit to change properties. Edit fields opens relationships, assets, and more.",
+  body: "Use Details beside Edit to change properties. More details opens relationships, assets, and other sections.",
   target: '[data-guide="workspace-inspector"]',
   primaryLabel: "Show Wiki",
   action: "wiki",

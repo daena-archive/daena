@@ -1,4 +1,5 @@
 <script lang="ts">
+import "$lib/shell/dialog-controls.css";
 import { ui } from "$lib/i18n/ui";
 import { messages } from "$lib/i18n";
 import { X } from "@lucide/svelte";
@@ -72,7 +73,7 @@ function submitPrompt() {
 {#if dialogState.current?.kind === "draft"}
   {@const draft = dialogState.current}
   <dialog
-    class="dialog-card draft"
+    class="dialog-card draft form-dialog"
     aria-labelledby="draft-title"
     aria-describedby="draft-message"
     {@attach showDraft}
@@ -80,9 +81,9 @@ function submitPrompt() {
       event.preventDefault();
       resolveDialog(null);
     }}>
-    <div class="dialog-heading"><strong id="draft-title">{draft.title}</strong></div>
+    <div class="dialog-heading form-heading"><strong id="draft-title">{draft.title}</strong></div>
     <p class="dialog-message" id="draft-message">{draft.message}</p>
-    <div class="dialog-actions">
+    <div class="dialog-actions form-actions">
       <button type="button" class="dialog-cancel" onclick={() => resolveDialog(null)}>{$ui("Keep editing")}</button>
       <button type="button" class="dialog-cancel discard" onclick={() => resolveDialog("discard")}>{draft.discardLabel}</button>
       {#if draft.saveLabel}
@@ -95,16 +96,16 @@ function submitPrompt() {
   <div class="dialog-backdrop" role="presentation" onclick={() => settle(null)}>
     <div
       bind:this={card}
-      class="dialog-card"
+      class="dialog-card form-dialog"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="shared-dialog-title"
       aria-describedby="shared-dialog-message"
       tabindex="-1"
       onclick={(event) => event.stopPropagation()}>
-      <div class="dialog-heading">
+      <div class="dialog-heading form-heading">
         <div>
-          <span class="panel-kicker">{$ui("DAENA")}</span><strong id="shared-dialog-title">{dialogState.current.title}</strong>
+<strong id="shared-dialog-title">{dialogState.current.title}</strong>
         </div>
         <button
           type="button"
@@ -129,7 +130,7 @@ function submitPrompt() {
             }
           }} />
       {/if}
-      <div class="dialog-actions">
+      <div class="dialog-actions form-actions">
         {#if dialogState.current.kind === "save"}
           <button type="button" class="dialog-cancel discard" onclick={() => settle("discard")}>{$ui("Discard")}</button>
         {/if}

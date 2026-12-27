@@ -460,30 +460,35 @@ function onKeydown(event: KeyboardEvent) {
                         class="quiet-button"
                         onclick={() => usePreset(preset.id)}>{$ui("Use")}</button
                       >{/if}
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      disabled={busy}
-                      onclick={() => openDraft(preset.document, preset)}>{$ui("Edit")}</button>
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      disabled={busy}
-                      onclick={() => openDraft(duplicatedProfilePreset(preset.document))}>{$ui("Duplicate")}</button>
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      disabled={busy}
-                      onclick={() => void toggleHidden(preset)}>
-                      {preset.document.hidden ? $ui("Show") : $ui("Hide")}
-                    </button>
-                    {#if preset.document.builtin}
-                      <button type="button" class="quiet-button" disabled={busy} onclick={() => resetPreset(preset)}
-                        >{$ui("Reset")}</button>
-                    {:else}
-                      <button type="button" class="danger-button" disabled={busy} onclick={() => removePreset(preset)}
-                        >{$ui("Delete")}</button>
-                    {/if}
+                    <details class="preset-actions">
+                      <summary aria-label={$ui("Actions for {0}", preset.document.name)}>{$ui("More")}</summary>
+                      <div class="actions">
+                        <button
+                          type="button"
+                          class="quiet-button"
+                          disabled={busy}
+                          onclick={() => openDraft(preset.document, preset)}>{$ui("Edit")}</button>
+                        <button
+                          type="button"
+                          class="quiet-button"
+                          disabled={busy}
+                          onclick={() => openDraft(duplicatedProfilePreset(preset.document))}>{$ui("Duplicate")}</button>
+                        <button
+                          type="button"
+                          class="quiet-button"
+                          disabled={busy}
+                          onclick={() => void toggleHidden(preset)}>
+                          {preset.document.hidden ? $ui("Show") : $ui("Hide")}
+                        </button>
+                        {#if preset.document.builtin}
+                          <button type="button" class="quiet-button" disabled={busy} onclick={() => resetPreset(preset)}
+                            >{$ui("Reset")}</button>
+                        {:else}
+                          <button type="button" class="danger-button" disabled={busy} onclick={() => removePreset(preset)}
+                            >{$ui("Delete")}</button>
+                        {/if}
+                      </div>
+                    </details>
                   </div>
                 </li>
               {/each}
@@ -661,6 +666,14 @@ ul {
   padding: 0;
   list-style: none;
 }
+.preset-actions summary {
+  cursor: pointer;
+  padding: 8px;
+  color: var(--link-ink);
+  font: var(--type-control);
+  text-align: end;
+}
+li:has(.preset-actions[open]) { flex-wrap: wrap; }
 li {
   display: flex;
   justify-content: space-between;

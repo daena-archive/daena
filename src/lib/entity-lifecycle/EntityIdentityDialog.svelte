@@ -1,4 +1,5 @@
 <script lang="ts">
+import "$lib/shell/dialog-controls.css";
 import { ui } from "$lib/i18n/ui";
 import type { Snippet } from "svelte";
 import { X } from "@lucide/svelte";
@@ -68,7 +69,7 @@ function onKeydown(event: KeyboardEvent) {
   }}
   tabindex="-1">
   <div
-    class="dialog entity-identity-dialog"
+    class="dialog entity-identity-dialog form-dialog"
     role="dialog"
     aria-modal="true"
     aria-labelledby="entity-identity-title"
@@ -76,7 +77,7 @@ function onKeydown(event: KeyboardEvent) {
     bind:this={dialogEl}
     onclick={(event) => event.stopPropagation()}
     onkeydown={onKeydown}>
-    <div class="new-form-heading">
+    <div class="new-form-heading form-heading">
       <strong id="entity-identity-title">{ENTITY_ACTIONS.editIdentity}: {entityName}</strong>
       <button type="button" class="new-form-close" aria-label={$ui("Close edit dialog")} onclick={onClose} disabled={busy}
         ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
@@ -111,7 +112,7 @@ function onKeydown(event: KeyboardEvent) {
         {@render mutation()}
       </div>
     {/if}
-    <div class="new-form-actions">
+    <div class="new-form-actions form-actions">
       <button type="button" class="quiet-button" onclick={onClose} disabled={busy}>{$ui("Cancel")}</button>
       <button type="button" class="primary-button" onclick={onSave} disabled={busy || !name.trim() || unchanged}
         >{busy ? MUTATION_STATUS.saving : $ui("Save")}</button>

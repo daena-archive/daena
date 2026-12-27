@@ -146,7 +146,7 @@ async function insertRef(id: string) {
       aria-label={$ui("New field kind")}
       value={kind}
       onchange={(e) => (kind = e.currentTarget.value as ProfileComponentKind)}>
-      {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{$ui(k)}</option>{/each}
+      {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{$ui(k).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
     </select></label>
   <button type="button" onclick={() => add()}>{$ui("Add field")}</button>
   <button type="button" disabled={!undo.length} onclick={revert}>{$ui("Undo")}</button>
@@ -233,10 +233,13 @@ async function insertRef(id: string) {
               event.currentTarget.value = field.kind;
               void changeKind(kind);
             }}>
-            {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{$ui(k)}</option>{/each}
+            {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{$ui(k).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
           </select></label>
       {/if}
-      <small>{$ui(field.kind)} · {field.id}</small>
+      <details>
+        <summary>{$ui("Advanced")}</summary>
+        <small>{$ui("Field ID")} · <code>{field.id}</code></small>
+      </details>
       {#if numericValue}
         <div class="tools">
           {#each ["min", "max"] as bound}

@@ -272,16 +272,19 @@ properties, chronology and calendar settings where available. For example,
 change a person’s occupation while reading their article. **Edit** switches
 to prose editing. Opening Details leaves the document mode unchanged.
 
-**Edit fields** opens a modal for the remaining sections. Shortcuts open the
+**More details** opens a modal for the remaining sections. It starts on
+Relationships if applicable, then Profile if available. Otherwise the
+button reads **Manage attachments** and opens Assets. Shortcuts open the
 matching tab directly. A shortcut stays available when empty and shows a
 count only when it has items. Fill with AI reviews suggestions in the pane.
-Edits save as you work. Closing the modal keeps your edits.
+Link changes apply directly. The nested relationship editor applies its
+notes and other properties only when you choose **Save details**.
 Changing the selected entry retargets
 the modal and keeps the current tab when that tab still applies.
 
 | Tab            | Contents                                              | Shown when                          |
 | -------------- | ----------------------------------------------------- | ----------------------------------- |
-| Relationships  | Module-grouped relationship fields                    | Always                              |
+| Relationships  | Module-grouped relationship fields                    | When defined                              |
 | Profile        | Profile editor and, for events, Profile Changes       | Lore-capable types or timeline events |
 | Assets         | Attachments                                           | Always                              |
 | Maps           | Entity map pins                                       | Maps is enabled                     |
@@ -304,6 +307,10 @@ and returns focus to its row. Unavailable entries have no Open action.
 Field order stays put when a link is added so the picker does
 not jump. Expanding a group keeps it open while editing. Era links stay in
 Details → Chronology.
+
+**Use** selects a preset for the current Profile. **Project default**
+is a separate choice for future setups. **More** reveals preset management
+actions. Field identifiers appear under **Advanced**.
 
 A changed Profile preset needs a name and valid fields before **Save preset**
 is available in either the editor or its closing prompt. An incomplete draft

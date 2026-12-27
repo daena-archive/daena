@@ -187,11 +187,9 @@ function onTabKeydown(event: KeyboardEvent) {
       {/key}
     {/if}
     <div class="footer">
-      <p class="save-hint">
-        {currentTab?.id === "profile" && beforeLeaveProfile
-          ? $ui("Save changes for each person or save when leaving.")
-          : $ui("Changes save automatically")}
-      </p>
+      {#if currentTab?.id === "profile" && beforeLeaveProfile}
+        <p class="save-hint">{$ui("Save changes for each person or save when leaving.")}</p>
+      {/if}
       <div class="footer-actions">
         <button type="button" class="primary-button" onclick={() => void leave()}>{$messages.inspector.done}</button>
       </div>
@@ -253,6 +251,7 @@ function onTabKeydown(event: KeyboardEvent) {
 .tab.selected { color: var(--link-ink); border-color: currentColor; font-weight: 600; }
 .close:hover, .tab:hover { color: var(--ink); }
 .body { min-height: min(260px, 30vh); overflow: auto; padding: 0 16px 20px; }
+.footer-actions { margin-inline-start: auto; }
 .footer { padding: 14px 24px; border-top: 1px solid var(--line); }
 @media (max-width: 600px), (max-height: 550px) {
   .modal-backdrop { padding: 8px; }

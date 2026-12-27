@@ -4,7 +4,7 @@ import { translatePluginText as t } from "../../plugin-i18n.ts";
 import type { Timeline, DataGroup, DataItem, TimelineOptions } from "vis-timeline";
 import { buildTypeLabelMap, resolveEntityTypeLabel, type FieldRecord } from "../../../module-api/src/index";
 import { type TimelineProjectionSource } from "./projection-source";
-import { parseCalendarDate } from "./calendar-date";
+import { isSentinelDateValue, parseCalendarDate } from "./calendar-date";
 import { attachRuler } from "./ruler";
 import { type CalendarDefinition } from "./calendar";
 import { buildFieldContributions, discoverTimelineFieldSpecs, timelineDateAnchor } from "./projection";
@@ -111,6 +111,9 @@ function createTimelineStyles(): HTMLStyleElement {
     .timeline-undated-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
     .timeline-undated-list button { border: 1px solid var(--control-border); border-radius: 999px; padding: 5px 8px; background: var(--surface); color: var(--secondary-ink); font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
     .timeline-undated-list button:hover, .timeline-undated-list button:focus-visible { border-color: var(--accent); color: var(--link-ink); }
+    .timeline-event-card.is-selected, .timeline-undated-list button[aria-pressed="true"] {
+      background: var(--selection-bg); color: var(--ink); box-shadow: inset 3px 0 var(--link-ink);
+    }
     .timeline-error { color: var(--theme-danger-text, #9a4d3f); }
     @media (max-width: 1100px) {
       .timeline-workspace { grid-template-columns: var(--timeline-outline-width, 270px) 8px minmax(340px, 1fr); }
@@ -324,7 +327,8 @@ function renderOutline(
     kind.textContent = layerLabel(event);
     const type = document.createElement("small");
     type.textContent = resolveEntityTypeLabel(event.entity.type, typeLabels);
-    meta.append(kind, type);
+    meta.append(kind);
+    if (kind.textContent !== type.textContent) meta.append(type);
     card.append(name, range, meta);
     card.onclick = () => onSelect(event);
     outline.append(card);
@@ -516,13 +520,14 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           entry.entity.type !== "daena.timeline:calendar" &&
           (entityTypes.has(entry.entity.type ?? "") || entry.relativeYear !== null)
         ) {
-          const startValue = entry.fields.startsAt ?? entry.fields.endsAt;
+          const { startsAt, endsAt } = entry.fields;
+          const endValue = isSentinelDateValue(endsAt) ? undefined : endsAt;
+          const startValue = isSentinelDateValue(startsAt) ? endValue : startsAt ?? endValue;
           const startAnchor = timelineDateAnchor(startValue);
           if (!startAnchor) {
             if (entry.entity.type !== "daena.timeline:era")
               undated.push({ ...entry, relativeYear: entry.relativeYear ?? undefined });
           } else {
-            const endValue = entry.fields.endsAt;
             const endAnchor = endValue ? timelineDateAnchor(endValue) : null;
             const item: TimelineEvent = {
               id: entry.entity.id,
@@ -602,7 +607,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
       };
       const availableEntityTypes = [
         ...new Set(
-          [...allEvents, ...scopedEras]
+          [...allEvents, ...scopedEras, ...scopedUndated]
             .map((event) => event.entity.type)
             .filter((type): type is string => Boolean(type)),
         ),
@@ -634,8 +639,13 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         activeYear === null
           ? visibleEras
           : visibleEras.filter((era) => eventYear(era, selectedCalendar) === activeYear);
+      const visibleUndated = scopedUndated.filter((entry) =>
+        (!selectedEntityType || entry.entity.type === selectedEntityType) && matchesTimelineQuery(entry, query)
+      );
+      const selectedUndated = visibleUndated.find((entry) => entry.entity.id === selectedEventId);
       if (
         selectedEventId &&
+        !selectedUndated &&
         !visible.some((event) => event.id === selectedEventId) &&
         !yearFilteredEras.some((era) => era.id === selectedEventId)
       )
@@ -651,10 +661,19 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           ? t("Gregorian")
           : selectedCalendarOption.name;
       source.reportSurfaceMeta?.({
-        subtitle: `${chronologyCount(visible.length, scopedUndated.length)} · ${calendarName}`,
+        subtitle: `${chronologyCount(visible.length, visibleUndated.length)} · ${calendarName}`,
       });
       shell.append(style);
       let details: HTMLElement | null = null;
+      const markSelection = (id: string | null) => {
+        selectedEventId = id;
+        for (const row of shell.querySelectorAll<HTMLButtonElement>("button[data-event-id]")) {
+          const selected = row.dataset.eventId === id;
+          row.classList.toggle("is-selected", selected);
+          row.setAttribute("aria-pressed", String(selected));
+        }
+        if (!id && details) delete details.dataset.selectionKey;
+      };
 
       if (allEvents.length === 0 && scopedEras.length === 0 && scopedUndated.length === 0) {
         const empty = document.createElement("p");
@@ -834,9 +853,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         hint.textContent = t("Select an item to inspect its dates, type, and related context.");
         detailPanel.append(hint);
         const selectEvent = (event: TimelineEvent) => {
-          selectedEventId = event.id;
-          for (const card of outline.querySelectorAll<HTMLButtonElement>(".timeline-event-card"))
-            card.classList.toggle("is-selected", card.dataset.eventId === event.id);
+          markSelection(event.id);
           if (event.entity.type === "daena.timeline:era") {
             if (selectedEraId !== event.entity.id) {
               selectedEraId = event.entity.id;
@@ -1030,7 +1047,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           if (range) chart?.setWindow(range.start, range.end, { animation });
           else chart?.fit({ animation });
         };
-        chart.setSelection(selectedEventId ? [selectedEventId] : []);
+        chart.setSelection(selectedEvent ? [selectedEvent.id] : []);
 
         zoomInButton.onclick = () => chart?.zoomIn(0.4);
         zoomOutButton.onclick = () => chart?.zoomOut(0.4);
@@ -1040,9 +1057,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           const selectedId = properties.items[0];
           const event = selectedId != null ? eventsById.get(String(selectedId)) : undefined;
           if (!event) {
-            selectedEventId = null;
-            for (const card of outline.querySelectorAll<HTMLButtonElement>(".timeline-event-card"))
-              card.classList.remove("is-selected");
+            markSelection(null);
             detailPanel.replaceChildren(hint);
             return;
           }
@@ -1062,10 +1077,8 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
             return;
           }
           if (properties.item != null) return;
-          selectedEventId = null;
+          markSelection(null);
           chart?.setSelection([]);
-          for (const card of outline.querySelectorAll<HTMLButtonElement>(".timeline-event-card"))
-            card.classList.remove("is-selected");
           detailPanel.replaceChildren(hint);
         });
 
@@ -1073,25 +1086,28 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         resizeObserver.observe(canvas);
       }
 
-      if (scopedUndated.length > 0) {
+      if (visibleUndated.length > 0) {
         const note = document.createElement("div");
         note.className = "timeline-undated";
         const label = document.createElement("small");
         label.textContent = scopedEra
           ? t("Unplaced in this era")
-          : scopedUndated.some((entry) => entry.relativeYear !== undefined)
+          : visibleUndated.some((entry) => entry.relativeYear !== undefined)
             ? t("Unplaced or relative items")
             : t("Unplaced items");
         const list = document.createElement("div");
         list.className = "timeline-undated-list";
-        for (const entry of scopedUndated) {
+        for (const entry of visibleUndated) {
           const button = document.createElement("button");
           button.type = "button";
           button.textContent =
             entry.relativeYear === undefined
               ? entry.entity.name
               : `${entry.entity.name} · ${relativeOffsetLabel(entry.relativeYear)}`;
+          button.dataset.eventId = entry.entity.id;
           button.onclick = () => {
+            markSelection(entry.entity.id);
+            chart?.setSelection([]);
             if (details) renderUndatedSelection(details, entry, source);
           };
           list.append(button);
@@ -1099,6 +1115,8 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         note.append(label, list);
         shell.append(note);
       }
+      markSelection(selectedEventId);
+      if (details && selectedUndated) renderUndatedSelection(details, selectedUndated, source);
       if (!element.contains(shell)) element.append(shell);
     } catch (cause) {
       if (cancelled || request !== generation) return;

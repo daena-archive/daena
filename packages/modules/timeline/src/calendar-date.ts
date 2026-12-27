@@ -103,10 +103,25 @@ export function parseCalendarDate(value: unknown): CalendarDate | null {
   };
 }
 
+// Legacy empty editors wrote these unpadded Gregorian defaults. Check the
+// original representation before parsing erases the distinction from ISO.
+const legacyDefaults = new Set(["1-1", "1-1-1"]);
+
+export function isSentinelDateValue(value: unknown): boolean {
+  if (typeof value === "string") return legacyDefaults.has(value.trim());
+  const date = parseCalendarDate(value);
+  return !!date && isGregorianCalendarId(date.calendar) && legacyDefaults.has(gregorianIso(date));
+}
+
 export function serializeCalendarDate(date: CalendarDate): string | CalendarDate {
   const iso = gregorianIso(date);
   if (!iso) return "";
-  if (isGregorianCalendarId(date.calendar)) return iso;
+  if (isGregorianCalendarId(date.calendar)) {
+    // Distinguish an explicit first month/day without changing display labels.
+    if (iso === "1-1") return "0001-01";
+    if (iso === "1-1-1") return "0001-01-01";
+    return iso;
+  }
   return {
     calendar: date.calendar,
     year: date.year,

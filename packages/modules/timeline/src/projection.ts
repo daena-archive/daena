@@ -1,5 +1,5 @@
 import type { FieldRecord, ModuleManifest } from "../../../module-api/src/index";
-import { parseCalendarDate, signedGregorianYear, type CalendarDate } from "./calendar-date.ts";
+import { isSentinelDateValue, parseCalendarDate, signedGregorianYear, type CalendarDate } from "./calendar-date.ts";
 
 export type TimelineLayer = "dates" | "lifelines";
 export type TimelineFieldRole = "point" | "start" | "end";
@@ -87,7 +87,7 @@ export function buildFieldContributions(
   for (const spec of specs) {
     if (!appliesToEntity(spec, entity.type)) continue;
     const value = values.get(`${spec.namespace}:${spec.key}`);
-    if (!parseCalendarDate(value)) continue;
+    if (isSentinelDateValue(value) || !parseCalendarDate(value)) continue;
     if (spec.role === "point") {
       contributions.push({
         id: `${spec.namespace}:${spec.key}:${entity.id}`,

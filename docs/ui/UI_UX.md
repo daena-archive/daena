@@ -589,6 +589,10 @@ day (`anchorDay`) preserves the conversion without adding day precision.
 Older month-only records without this information use the first day of the
 stored Gregorian month.
 
+An explicit first month or first day of year one appears in both Details
+and Chronology. Legacy unpadded Gregorian defaults (`1-1` and `1-1-1`)
+remain blank. New edits use `0001-01` and `0001-01-01` for these dates.
+
 The epoch must be a real Gregorian day. Each season boundary must fit its
 chosen month. New dates before the calendar's first year require **Allow
 years before the first year**. Changing that rule leaves existing stored
@@ -607,6 +611,9 @@ precision. Search and layer changes keep the visible interval and any
 eligible selection. Use **Fit** to frame the filtered items. Clustering
 is available from 40 visible events. The chronological outline still
 lists individual events and unplaced items stay available separately.
+Choosing an unplaced or relative item clears the plot highlight. Its details
+stay selected through resizing and outline changes. Searching or filtering
+by type also narrows these items and clears a selection that no longer matches.
 
 ### Writing Studio
 

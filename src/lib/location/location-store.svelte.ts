@@ -1733,7 +1733,7 @@ export class LocationStore {
             const date = parseCalendarDate(value);
             if (date && !isGregorianCalendarId(date.calendar)) nextDateCalendars[key] = date.calendar;
             const serialized = date ? serializeCalendarDate(date) : "";
-            if (isSentinelDateValue(serialized) || isSentinelDateValue(date)) return [key, ""];
+            if (isSentinelDateValue(value)) return [key, ""];
             return [key, serialized === "" ? String(value ?? "") : serialized];
           }
           if (definition && (definition.type === "number" || definition.type === "boolean" || definition.multiple))

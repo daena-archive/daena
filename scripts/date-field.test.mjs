@@ -20,6 +20,16 @@ assert.equal(isSentinelDateValue("842-3-17"), false);
 assert.equal(isSentinelDateValue({ year: 1, month: 1, day: 1, precision: "day" }), true);
 assert.equal(isSentinelDateValue({ year: 1, precision: "year" }), false);
 assert.equal(hasMeaningfulDateValue("1"), true);
+assert.equal(timelineDateAnchor(""), null);
+const firstMonth = patchCalendarDate("1", { month: 1 }, null, "gregorian");
+const firstDay = patchCalendarDate(firstMonth, { day: 1 }, null, "gregorian");
+assert.equal(firstMonth, "0001-01");
+assert.equal(firstDay, "0001-01-01");
+for (const value of [firstMonth, firstDay, { calendar: "custom", year: 1, month: 1, day: 1 }]) {
+  assert.ok(hasMeaningfulDateValue(value));
+  assert.equal(timelineDateAnchor(value).date.toISOString().slice(0, 10), "0001-01-01");
+}
+assert.equal(serializeCalendarDate(parseCalendarDate(firstDay)), firstDay);
 assert.equal(hasMeaningfulDateValue("1-1-1"), false);
 assert.equal(hasMeaningfulDateValue("842-3"), true);
 assert.equal(hasMeaningfulDateValue({ year: 842, precision: "year", calendar: "gregorian" }), true);

@@ -51,7 +51,7 @@ export type CalendarOption = {
 };
 
 export type UndatedEvent = {
-  entity: { id: string; name: string };
+  entity: { id: string; name: string; type?: string | null };
   fields: Record<string, unknown>;
   locationName?: string;
   participantNames: string[];
@@ -103,13 +103,13 @@ export function layerLabel(event: TimelineEvent): string {
   return t("Timeline event");
 }
 
-export function matchesTimelineQuery(event: TimelineEvent, query: string): boolean {
+export function matchesTimelineQuery(event: TimelineEvent | UndatedEvent, query: string): boolean {
   if (!query) return true;
   return [
     event.entity.name,
     event.entity.type,
-    event.startLabel,
-    event.endLabel,
+    "startLabel" in event && event.startLabel,
+    "endLabel" in event && event.endLabel,
     event.locationName,
     ...event.participantNames,
   ]

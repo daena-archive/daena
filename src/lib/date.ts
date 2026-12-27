@@ -7,6 +7,7 @@ export {
   type CalendarDate,
   formatCalendarDate,
   isGregorianCalendarId,
+  isSentinelDateValue,
   parseCalendarDate,
   serializeCalendarDate,
   signedGregorianYear,

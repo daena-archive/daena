@@ -571,6 +571,19 @@ for (const type of ["daena.lore:character", "language"]) {
   store.destroy();
 }
 
+// A saved ISO first day must survive hydration and unrelated document saves.
+for (const [value, expected] of [["0001-01-01", "0001-01-01"], ["1-1-1", ""], ["1", "1"], ["-1-1-1", "-1-1-1"]]) {
+  const fixture = createFixture();
+  const { store, project, concurrency } = fixture;
+  project.listFields = async () => [{ namespace: "daena.lore", key: "born", value, revision: "v1" }];
+  await openEntry(fixture);
+  assert.equal(store.fields.born, expected);
+  store.updateDocumentBody("Unrelated edit");
+  assert.equal(await store.flushAutoSave(), true);
+  assert.ok(!concurrency.saves[0].fields.some((field) => field.key === "born"));
+  store.destroy();
+}
+
 // ---- Date field timers: debounced dirty marking, flushed on demand --------------------------------------------
 {
   const fixture = createFixture();

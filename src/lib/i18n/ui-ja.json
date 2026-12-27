@@ -1,4 +1,12 @@
 {
+  "Change {0}": "{0}を変更",
+  "Add location": "場所を追加",
+  "Add participant": "参加者を追加",
+  "Edit details": "詳細を編集",
+  "Unlink {0} from {1}": "{1}から{0}のリンクを解除",
+  "Unlink {0}?": "{0}のリンクを解除しますか？",
+  "This removes the link between {0} and {1}. Both entries will remain.": "{0}と{1}のリンクを解除します。両方の項目は残ります。",
+  "Could not save this link. Check the entry and try again.": "リンクを保存できませんでした。項目を確認して、もう一度お試しください。",
   "Year {year}": "{year}年",
   "Select a map from the list to open it and read its notes.": "一覧から地図を選ぶと、地図とメモを表示できます。",
   "Select an entry from the list to open it.": "一覧から項目を選んで開きます。",

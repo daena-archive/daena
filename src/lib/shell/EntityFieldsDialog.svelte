@@ -2,14 +2,13 @@
 import { ui } from "$lib/i18n/ui";
 import { messages } from "$lib/i18n";
 import type { Snippet } from "svelte";
-import { ArrowLeftRight, History, Link, MapPin, Paperclip, UserRound, X } from "@lucide/svelte";
+import { X } from "@lucide/svelte";
 import { trapModalTab } from "./modalFocus";
 import type { EntityFieldsTab, EntityFieldsTabId } from "./entityFields";
 
 let {
   title,
   subtitle = null,
-  kicker,
   tabs,
   activeTab = $bindable(),
   relationships,
@@ -22,7 +21,6 @@ let {
 }: {
   title: string;
   subtitle?: string | null;
-  kicker?: string;
   tabs: EntityFieldsTab[];
   activeTab: EntityFieldsTabId;
   relationships?: Snippet;
@@ -38,8 +36,6 @@ let dialogEl = $state<HTMLElement | null>(null);
 let tabListEl = $state<HTMLElement | null>(null);
 let lastFocused: Element | null = null;
 const currentTab = $derived(tabs.find((tab) => tab.id === activeTab) ?? tabs[0]);
-const totalCount = $derived(tabs.reduce((total, tab) => total + (tab.count ?? 0), 0));
-
 $effect(() => {
   const el = dialogEl;
   if (!el) return;
@@ -60,14 +56,6 @@ const panels: Record<EntityFieldsTabId, Snippet | undefined> = $derived({
   maps,
   backlinks,
 });
-
-const tabIcons = {
-  relationships: Link,
-  profile: UserRound,
-  assets: Paperclip,
-  maps: MapPin,
-  backlinks: History,
-} as const;
 
 let leaving = false;
 async function leave(next?: EntityFieldsTabId) {
@@ -135,7 +123,6 @@ function onTabKeydown(event: KeyboardEvent) {
     onkeydown={onKeydown}>
     <div class="heading">
       <div class="heading-copy">
-        <span class="panel-kicker">{kicker ?? $ui("FIELDS")}</span>
         <strong id="entity-fields-title">{title}</strong>
         {#if subtitle}
           <p id="entity-fields-subtitle" class="subtitle">{subtitle}</p>
@@ -153,7 +140,6 @@ function onTabKeydown(event: KeyboardEvent) {
         bind:this={tabListEl}
         onkeydown={onTabKeydown}>
         {#each tabs as tab (tab.id)}
-          {@const Icon = tabIcons[tab.id] ?? ArrowLeftRight}
           {@const selected = currentTab?.id === tab.id}
           <button
             type="button"
@@ -165,7 +151,6 @@ function onTabKeydown(event: KeyboardEvent) {
             class="tab"
             class:selected
             onclick={() => void leave(tab.id)}>
-            <Icon size={13} strokeWidth={1.8} aria-hidden="true" />
             <span>{tab.label}</span>
           </button>
         {/each}
@@ -186,15 +171,12 @@ function onTabKeydown(event: KeyboardEvent) {
     </div>
     <div class="footer">
       <p class="save-hint">
-        <span class="save-dot" aria-hidden="true"></span>
         {currentTab?.id === "profile" && beforeLeaveProfile
           ? $ui("Save changes for each person or save when leaving.")
-          : $ui("Changes save automatically")}{#if totalCount > 0}
-          {$ui("· {0} linked", totalCount)}{/if}
+          : $ui("Changes save automatically")}
       </p>
       <div class="footer-actions">
-        <span class="esc-hint" aria-hidden="true"><kbd>{$ui("Esc")}</kbd> {$messages.inspector.escToClose}</span>
-        <button type="button" class="done" onclick={() => void leave()}>{$messages.inspector.done}</button>
+        <button type="button" class="primary-button" onclick={() => void leave()}>{$messages.inspector.done}</button>
       </div>
     </div>
   </div>
@@ -213,230 +195,53 @@ function onTabKeydown(event: KeyboardEvent) {
 .dialog {
   display: flex;
   width: min(720px, 100%);
+  min-width: 0;
   max-height: min(90vh, 920px);
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--control-radius);
   background: var(--surface);
-  box-shadow: var(--shadow-lg, 0 24px 70px rgba(38, 42, 33, 0.22));
+  box-shadow: var(--shadow-lg);
 }
-.heading {
+.heading, .footer {
   display: flex;
-  flex: none;
-  align-items: flex-start;
   justify-content: space-between;
+  align-items: center;
   gap: 12px;
-  padding: 18px 20px 8px;
+  padding: 20px 24px 8px;
 }
-.heading-copy {
-  min-width: 0;
-}
-.panel-kicker {
-  display: block;
-  color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-}
-.heading strong {
-  display: block;
-  overflow: hidden;
-  margin-top: 4px;
-  color: var(--ink);
-  font: 500 22px/1.2 var(--font-display);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.subtitle {
-  margin: 4px 0 0;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.4;
-}
-.close {
-  display: grid;
-  width: 34px;
-  height: 34px;
-  flex: none;
-  place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
-  color: var(--ink-soft);
+.heading-copy { min-width: 0; overflow-wrap: anywhere; }
+.heading strong { font: var(--type-subject); color: var(--ink); }
+.subtitle, .save-hint { margin: 4px 0 0; font: var(--type-control); color: var(--secondary-ink); }
+.close, .tab {
+  min-height: var(--control-min-height);
+  padding: 0;
+  border: 0;
+  color: var(--secondary-ink);
+  background: transparent;
+  font: var(--type-control);
   cursor: pointer;
 }
-.close:hover {
-  background: var(--surface-muted);
-  color: var(--ink);
-}
+.close { display: grid; place-items: center; min-width: var(--control-min-height); align-self: start; }
 .tabs {
   display: flex;
   flex: none;
-  gap: 4px;
-  padding: 0 20px;
-  overflow-x: auto;
+  flex-wrap: wrap;
+  gap: 0 24px;
+  padding: 0 24px;
   border-bottom: 1px solid var(--line);
-  background: var(--surface);
-  scrollbar-width: thin;
 }
-.tab {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 7px;
-  min-height: 44px;
-  margin-bottom: -1px;
-  padding: 0 10px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--ink-soft);
-  cursor: pointer;
-  font: 600 12px/1 var(--font-body);
-  white-space: nowrap;
-}
-.tab:hover {
-  border-bottom-color: var(--line-strong, var(--line));
-  color: var(--ink);
-}
-.tab.selected {
-  border-bottom-color: var(--accent-dark);
-  background: transparent;
-  color: var(--ink);
-}
-.tab.selected :global(svg) {
-  color: var(--accent-dark);
-}
-.tab :global(svg) {
-  flex: none;
-}
-.body {
-  min-height: 0;
-  flex: 1 1 auto;
-  overflow: auto;
-  padding: 0 20px 16px;
-  overscroll-behavior: contain;
-}
-.body:focus-visible {
-  outline-offset: -3px;
-}
-.body :global(.inspector-group:first-child) {
-  border-top: 0;
-}
-.body :global(.inspector-group:last-child) {
-  border-bottom: 0;
-}
-/* Profile tab renders a short inline empty state; center it so sparse tabs
-   read as intentional instead of leaving a void. */
-#entity-fields-panel-profile :global(.inspector-copy) {
-  margin-top: 6px;
-  font-size: 12px;
-  text-align: center;
-}
-#entity-fields-panel-profile :global(.inspector-preview) {
-  text-align: center;
-}
-#entity-fields-panel-profile :global(.inspector-open) {
-  display: block;
-  width: auto;
-  min-width: 220px;
-  margin: 12px auto 4px;
-}
-.footer {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 20px;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-}
-.save-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--ink-faint);
-  font-size: 11px;
-}
-.save-dot {
-  width: 7px;
-  height: 7px;
-  flex: none;
-  border-radius: 999px;
-  background: var(--success, #4c8a4c);
-}
-.footer-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-.esc-hint {
-  color: var(--ink-faint);
-  font-size: 11px;
-}
-.esc-hint kbd {
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  background: var(--canvas);
-  font: 600 10px var(--font-body);
-}
-.done {
-  min-height: 34px;
-  padding: 0 16px;
-  border: 1px solid var(--accent-dark);
-  border-radius: 8px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-}
-.done:hover {
-  filter: brightness(1.05);
-}
-@media (max-width: 640px) {
-  .modal-backdrop {
-    place-items: end center;
-    padding: 0;
-  }
-  .dialog {
-    width: 100%;
-    max-height: 94vh;
-    border-radius: 16px 16px 0 0;
-  }
-  .heading,
-  .tabs,
-  .body,
-  .footer {
-    padding-right: 16px;
-    padding-left: 16px;
-  }
-  .esc-hint {
-    display: none;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .tab,
-  .close,
-  .done {
-    transition: none;
-  }
-}
-@media (forced-colors: active) {
-  .dialog,
-  .close,
-  .done {
-    border: 1px solid ButtonBorder;
-  }
-  .tab.selected {
-    border-bottom-color: Highlight;
-    forced-color-adjust: none;
-  }
+.tab { border-bottom: 2px solid transparent; padding-block: 10px; }
+.tab.selected { color: var(--link-ink); border-color: currentColor; font-weight: 600; }
+.close:hover, .tab:hover { color: var(--ink); }
+.body { min-height: min(260px, 30vh); overflow: auto; padding: 0 16px 20px; }
+.footer { padding: 14px 24px; border-top: 1px solid var(--line); }
+@media (max-width: 600px), (max-height: 550px) {
+  .modal-backdrop { padding: 8px; }
+  .heading, .tabs, .footer { padding-inline: 16px; }
+  .body { padding-inline: 6px; min-height: 0; }
+  .tabs { column-gap: 12px; }
+  .dialog { max-height: calc(100dvh - 16px); overflow: auto; }
 }
 </style>

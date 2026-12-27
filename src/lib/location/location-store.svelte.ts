@@ -1951,6 +1951,7 @@ export class LocationStore {
     if (this.ctx.projectDiagnostics.length > 0) return;
     if (!this.selected || !definition.relationshipType) return;
     const { project } = this.ctx;
+    const entityId = this.selected.id;
     const desired = new Set(targetIds);
     const current = this.relationshipsForDefinition(definition);
     const currentIds = new Set(
@@ -1983,7 +1984,6 @@ export class LocationStore {
         }
       }
       const created: Relationship[] = [];
-      const entityId = this.selected.id;
       for (const otherId of toAdd) {
         if (review && created.length) {
           const links = relationshipsForField(entityId, await project.listRelationships(entityId), definition);
@@ -2032,12 +2032,13 @@ export class LocationStore {
         // visible even when a later target changes or a write fails.
         if (review) this.relationships = [...this.relationships.filter((link) => link.id !== saved.id), saved];
       }
-      if (!review)
+      if (!review && this.selected?.id === entityId)
         this.relationships = [
           ...this.relationships.filter((relationship) => !removedIds.has(relationship.id)),
           ...created,
         ];
-      await this.ctx.refreshAfterEntityMutation({ entityId: this.selected!.id });
+      await this.ctx.refreshAfterEntityMutation({ entityId });
+      if (this.selected?.id !== entityId) return true;
       if (definition.relationshipType && isKinshipRelationshipType(definition.relationshipType)) {
         this.bumpKinshipRefresh();
       }

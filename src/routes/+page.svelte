@@ -6187,16 +6187,18 @@ function locationActions(loc: LocationStore) {
   }
   async function confirmRemoveRelationship(definition: FieldDefinition, relationship: Relationship) {
     const target = relationshipTargetName(relationship, definition);
-    const label = definition.label ?? relationship.relationship_type;
+    const owner = loc.selected;
+    if (!owner) return;
     if (
       !(await confirmDialog({
-        title: `Remove ${label}?`,
-        message: `${target} will be unlinked from ${loc.selected?.name ?? "this entry"}. The relationship can be recreated.`,
-        confirmLabel: "Remove",
+        title: $ui("Unlink {0}?", target),
+        message: $ui("This removes the link between {0} and {1}. Both entries will remain.", owner.name, target),
+        confirmLabel: $ui("Unlink"),
         danger: true,
       }))
     )
       return;
+    if (owner.id !== loc.selected?.id) return;
     const otherId = relationshipOtherId(definition, relationship);
     await loc.updateRelationshipField(
       definition,

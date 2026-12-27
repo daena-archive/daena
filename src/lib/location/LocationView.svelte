@@ -123,7 +123,6 @@ import {
 } from "$lib/entity-lifecycle/asyncEntityQuery.ts";
 import { ENTITY_ACTIONS } from "$lib/entity-lifecycle/vocabulary.ts";
 import {
-  Pencil,
   BookOpen,
   ArrowRight,
   PanelLeft,
@@ -2392,62 +2391,61 @@ function observePanel(panel: HTMLElement) {
                 {$messages.inspector.noRelationships}
               </p>{:else}{#snippet inspectorRelationshipField(definition: FieldDefinition)}<section
                   class="inspector-section inspector-section-plain relationship-field-section">
-                  <div class="section-title">
-                    <h3>{inspector.fieldLabel(definition)}</h3>
-                    <span>{inspector.selectedRelationshipIds(definition).length}</span>
-                  </div>
                   <RelationshipPicker
                     field={definition}
+                    label={inspector.fieldLabel(definition)}
+                    blocked={!!projectDiagnostics.length}
                     search={inspector.searchEntitiesPaged(definition)}
                     resolveSelected={inspector.resolveSelectedEntities}
                     selectedIds={inspector.selectedRelationshipIds(definition)}
                     hideChips
-                    onChange={(ids) => void loc.updateRelationshipField(definition, ids)}
+                    onChange={(ids) => loc.updateRelationshipField(definition, ids)}
                     onCreate={definition.relationshipType === "family_member_of"
                       ? (name) => inspector.createRelationshipTarget(definition, name)
-                      : undefined} />
-                  {#if loc.relationshipsForDefinition(definition).length > 0}<div
-                      class="relationship-detail-list"
-                      aria-label={$ui("{0} details", inspector.fieldLabel(definition))}>
-                      {#each loc.relationshipsForDefinition(definition) as relationship (relationship.id)}
-                        {@const relDefinition = inspector.definitionForRelationship(relationship) ?? definition}
-                        {@const summary = inspector.relationshipMetadataSummary(relationship, relDefinition)}
-                        <div class="relationship-detail-row">
-                          <button
-                            type="button"
-                            class="relationship-detail-copy related-item-trigger"
-                            data-entity-id={inspector.relationshipOtherId(definition, relationship)}
-                            aria-label={$ui("Preview {0}", inspector.relationshipTargetName(relationship, definition))}>
-                            <strong>{inspector.relationshipRowTitle(relationship, definition)}</strong>
-                            <small
-                              >{workspace.entityTypeLabel(
-                                entities.find(
-                                  (entity) => entity.id === inspector.relationshipOtherId(definition, relationship),
-                                )?.entity_type ?? null,
-                              )}{#if summary}
-                                · {summary}{/if}</small>
-                          </button>
-                          <div class="relationship-detail-actions">
-                            {#if relDefinition.metadataFields?.length}
+                      : undefined}>
+                    {#snippet links(busy)}
+                      {#if loc.relationshipsForDefinition(definition).length > 0}<div
+                          class="relationship-detail-list"
+                          aria-label={$ui("{0} details", inspector.fieldLabel(definition))}>
+                          {#each loc.relationshipsForDefinition(definition) as relationship (relationship.id)}
+                            {@const relDefinition = inspector.definitionForRelationship(relationship) ?? definition}
+                            {@const summary = inspector.relationshipMetadataSummary(relationship, relDefinition)}
+                            {@const otherId = inspector.relationshipOtherId(definition, relationship)}
+                            {@const type = loc.referenceEntities.find((entry) => entry.id === otherId)?.entity_type ?? null}
+                            {@const glyph = workspace.iconForEntityType(type)}
+                            <div class="relationship-detail-row">
                               <button
-                                class="quiet-button relationship-details-button"
                                 type="button"
-                                aria-label={$ui("Edit details for {0} to {1}", inspector.fieldLabel(definition), inspector.relationshipTargetName(relationship, definition))}
-                                onclick={(event) => {
-                                  event.currentTarget.focus();
-                                  inspector.openRelationshipMetadata(relationship);
-                                }}><Pencil size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-                            {/if}
-                            <button
-                              class="quiet-button relationship-remove-button"
-                              type="button"
-                              aria-label={$ui("Remove {0} from {1}", inspector.relationshipTargetName(relationship, definition), inspector.fieldLabel(definition))}
-                              onclick={() => void inspector.confirmRemoveRelationship(definition, relationship)}
-                              ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-                          </div>
-                        </div>
-                      {/each}
-                    </div>{/if}
+                                class="relationship-detail-copy related-item-trigger"
+                                data-entity-id={inspector.relationshipOtherId(definition, relationship)}
+                                aria-label={$ui("Preview {0}", inspector.relationshipTargetName(relationship, definition))}>
+                                <EntityGlyph icon={glyph.icon} iconColor={glyph.iconColor} pluginId={glyph.pluginId} size={18} box={24} />
+                                <strong>{inspector.relationshipRowTitle(relationship, definition)}</strong>
+                                <small>{workspace.entityTypeLabel(type)}{#if summary} · {summary}{/if}</small>
+                              </button>
+                              <div class="relationship-detail-actions">
+                                {#if relDefinition.metadataFields?.length}
+                                  <button
+                                    class="relationship-details-button" disabled={busy}
+                                    type="button"
+                                    aria-label={$ui("Edit details for {0} to {1}", inspector.fieldLabel(definition), inspector.relationshipTargetName(relationship, definition))}
+                                    onclick={(event) => {
+                                      event.currentTarget.focus();
+                                      inspector.openRelationshipMetadata(relationship);
+                                    }}>{$ui("Edit details")}</button>
+                                {/if}
+                                <button
+                                  class="relationship-remove-button" disabled={busy}
+                                  type="button"
+                                  aria-label={$ui("Unlink {0} from {1}", inspector.relationshipTargetName(relationship, definition), inspector.fieldLabel(definition))}
+                                  onclick={() => void inspector.confirmRemoveRelationship(definition, relationship)}
+                                  >{$ui("Unlink")}</button>
+                              </div>
+                            </div>
+                          {/each}
+                        </div>{/if}
+                    {/snippet}
+                  </RelationshipPicker>
                 </section>{/snippet}
               {#each inspector.groupedInspectorRelationships() as group (`${inspectedEntity?.id ?? ""}:${group.moduleId}`)}
                 {@const groupCount = inspector.relationshipGroupLinkCount(group.fields)}
@@ -3299,12 +3297,11 @@ function observePanel(panel: HTMLElement) {
   margin-bottom: 0;
   border-bottom: 0;
 }
-.fields-tab .section-title h3 {
-  font-size: 11px;
-  letter-spacing: 0.06em;
-}
-.fields-tab .section-title span {
-  font-size: 11px;
+.fields-tab :global(.inspector-group summary strong) {
+  font: var(--type-control);
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--secondary-ink);
 }
 .fields-tab .inspector-group-empty {
   margin: 12px 0;
@@ -3399,103 +3396,34 @@ function observePanel(panel: HTMLElement) {
   color: var(--ink-faint);
   font-size: 11px;
 }
-.relationship-detail-list {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-.relationship-detail-row {
+.relationship-detail-list { display: grid; gap: 6px; }
+.relationship-detail-row, .relationship-detail-copy, .relationship-detail-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--canvas);
 }
-.relationship-detail-row:hover {
-  border-color: var(--line-strong, var(--line));
-}
-.relationship-detail-copy {
-  min-width: 0;
-  flex: 1;
+.relationship-detail-copy, .relationship-detail-actions button {
   padding: 0;
+  min-height: var(--control-min-height);
   border: 0;
   background: transparent;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
-}
-.relationship-detail-copy:hover strong,
-.relationship-detail-copy:focus-visible strong {
-  color: var(--accent-dark);
-  text-decoration: underline;
-}
-.relationship-detail-copy:focus-visible {
-  border-radius: 4px;
-  outline: 2px solid color-mix(in srgb, var(--accent-soft) 40%, transparent);
-  outline-offset: 3px;
-}
-.relationship-detail-copy strong,
-.relationship-detail-copy small {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.relationship-detail-copy strong {
   color: var(--ink);
-  font-size: 12px;
+  font: var(--type-control);
+  overflow-wrap: anywhere;
 }
-.relationship-detail-copy small {
-  margin-top: 3px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.relationship-detail-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-.relationship-details-button {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border-radius: 8px;
-  line-height: 1;
-  color: var(--ink-faint);
-}
-.relationship-details-button:hover,
-.relationship-details-button:focus-visible {
-  background: var(--theme-warning-bg, #f0e6d8);
-  color: var(--ink);
-}
-.relationship-details-button :global(svg) {
-  width: 14px;
-  height: 14px;
-}
-.relationship-remove-button {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border-radius: 8px;
-  font-size: 14px;
-  line-height: 1;
-  color: var(--theme-danger-text, #a1482f);
-}
-.relationship-remove-button:hover,
-.relationship-remove-button:focus-visible {
-  background: var(--theme-danger-bg, #f8ece8);
-  color: var(--theme-danger-text, #8f3f28);
-}
+.relationship-detail-copy { flex: 1 1 215px; }
+.relationship-detail-copy strong { font: var(--type-section); }
+.relationship-detail-copy small { font: var(--type-secondary); color: var(--secondary-ink); }
+.relationship-detail-actions { gap: 18px; margin-inline-start: auto; }
+.relationship-detail-actions .relationship-details-button { color: var(--link-ink); }
+.relationship-detail-actions .relationship-remove-button { color: var(--secondary-ink); }
+.relationship-detail-actions button:enabled:hover,
+.relationship-detail-copy:hover strong { text-decoration: underline; }
+.relationship-detail-actions button:disabled { color: var(--unavailable-ink); }
 .asset-row strong,
 .asset-row small {
   display: block;

@@ -13,7 +13,7 @@ let lastFocused: Element | null = null;
 $effect(() => {
   const open = dialogState.open;
   const current = dialogState.current;
-  if (!open || !current) return;
+  if (!open || !current || current.kind === "draft") return;
   lastFocused = document.activeElement;
   const frame = window.requestAnimationFrame(() => {
     if (current.kind === "prompt") promptInput?.focus();
@@ -24,7 +24,7 @@ $effect(() => {
 });
 
 $effect(() => {
-  if (!dialogState.open) return;
+  if (!dialogState.open || dialogState.current?.kind === "draft") return;
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -56,13 +56,41 @@ function settle(value: boolean | string | null) {
   });
 }
 
+// A draft can belong to another modal (including Customize Home). Keep
+// the decision in the top layer and let the browser restore its opener.
+function showDraft(node: HTMLDialogElement) {
+  node.showModal();
+  return () => node.close();
+}
+
 function submitPrompt() {
   const value = promptInput?.value ?? "";
   settle(value);
 }
 </script>
 
-{#if dialogState.open && dialogState.current}
+{#if dialogState.current?.kind === "draft"}
+  {@const draft = dialogState.current}
+  <dialog
+    class="dialog-card draft"
+    aria-labelledby="draft-title"
+    aria-describedby="draft-message"
+    {@attach showDraft}
+    oncancel={(event) => {
+      event.preventDefault();
+      resolveDialog(null);
+    }}>
+    <div class="dialog-heading"><strong id="draft-title">{draft.title}</strong></div>
+    <p class="dialog-message" id="draft-message">{draft.message}</p>
+    <div class="dialog-actions">
+      <button type="button" class="dialog-cancel" onclick={() => resolveDialog(null)}>{$ui("Keep editing")}</button>
+      <button type="button" class="dialog-cancel discard" onclick={() => resolveDialog("discard")}>{draft.discardLabel}</button>
+      {#if draft.saveLabel}
+        <button type="button" class="dialog-confirm" onclick={() => resolveDialog("save")}>{draft.saveLabel}</button>
+      {/if}
+    </div>
+  </dialog>
+{:else if dialogState.open && dialogState.current}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div class="dialog-backdrop" role="presentation" onclick={() => settle(null)}>
     <div
@@ -144,6 +172,30 @@ function submitPrompt() {
   color: var(--ink);
   box-shadow: 0 22px 70px rgba(37, 37, 31, 0.2);
   outline: none;
+}
+.dialog-card.draft {
+  margin: auto;
+  width: min(460px, calc(100vw - 32px));
+  box-sizing: border-box;
+  border-color: var(--line);
+}
+.draft::backdrop {
+  background: var(--modal-scrim);
+}
+.draft .dialog-cancel {
+  border-color: var(--control-border);
+}
+.draft .discard {
+  color: var(--unavailable-ink);
+  margin-right: 0;
+}
+.draft .dialog-confirm {
+  color: var(--action-ink);
+  background: var(--action-bg);
+  border-color: var(--action-bg);
+}
+.draft button:focus-visible {
+  outline-color: var(--focus-ring-strong);
 }
 .dialog-heading {
   display: flex;

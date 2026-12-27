@@ -4933,6 +4933,15 @@ for (const section of ["language", "lore"]) {
     assert.equal(await groups.guard(), "language", "project close guards every store serially");
     assert.deepEqual(calls, refused === 0 ? ["save0", "ask0"] : ["save0", "ask0", "save1", "ask1"]);
   }
+  for (const key of ["homeEditor", "calendarEditor"]) {
+    right[key] = { requestClose: async () => false };
+    left.canLeaveLanguageSection = async () => true;
+    assert.equal(await groups.guard(), "draft");
+    assert.equal(await groups.apply(move), false);
+    assert.deepEqual(groups.all(), [left, right]);
+    assert.deepEqual(histories(), before);
+    right[key] = undefined;
+  }
   // Removing the unfocused left group leaves the focused tab id unchanged.
   calls.length = 0;
   left.flushAutoSave = async () => {

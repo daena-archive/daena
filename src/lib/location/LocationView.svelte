@@ -62,6 +62,7 @@ import {
   inspectorPaneMin,
 } from "$lib/shell/workbench-persistence";
 import * as calendarCache from "$lib/chronology/calendarCache";
+import { draftLeaveDialog } from "$lib/dialogs.svelte";
 import CalendarEditor from "../../../packages/modules/timeline/src/CalendarEditor.svelte";
 import { type CalendarDefinition } from "../../../packages/modules/timeline/src/calendar";
 import HostView from "$lib/plugins/HostView.svelte";
@@ -954,6 +955,7 @@ function observePanel(panel: HTMLElement) {
     {@const enabled = workspace.enabledWorkspaceSections()}
     {#key projectInfo?.root}
       <ProjectHome
+        bind:this={loc.homeEditor}
         root={projectInfo?.root ?? ""}
         projectName={projectInfo?.name ?? $messages.workspace.project}
         isMac={workspace.isMac()}
@@ -2355,6 +2357,13 @@ function observePanel(panel: HTMLElement) {
               {#if inspector.hasCalendarEditorSection()}
                 <section class="inspector-section inspector-section-plain">
                   <CalendarEditor
+                    bind:this={loc.calendarEditor}
+                    askLeave={(canSave) => draftLeaveDialog({
+                      title: $ui("Unsaved changes · {0}", $ui("Configure calendar")),
+                      message: $ui("Discarding restores the saved calendar configuration."),
+                      discardLabel: $ui("Discard changes"),
+                      saveLabel: canSave ? $ui("Save") : undefined,
+                    })}
                     context={workspace.contextFor("timeline")}
                     entityId={inspectedEntity.id as UUID}
                     onsaved={(definition) => {

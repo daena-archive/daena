@@ -13,7 +13,7 @@ import ProfileDefinitionEditor from "./ProfileDefinitionEditor.svelte";
 import { definitionErrors, presetDifference } from "./profileDefinitions.ts";
 import { emptyProfile, parseProfile, type ProfileDocument } from "./profile.ts";
 import { BUNDLED_PROFILE_PRESET_SEEDS } from "./profilePresetSeed.ts";
-import { saveDiscardDialog } from "$lib/dialogs.svelte";
+import { draftLeaveDialog } from "$lib/dialogs.svelte";
 import {
   bundledPresetDocument,
   applyPresetFields,
@@ -79,6 +79,8 @@ let initial = $state("");
 let filter = $state("");
 let savedId = $state("");
 const problems = $derived(definitionErrors(definition));
+const valid = $derived(!!name.trim() && !problems.length);
+let nameInput = $state<HTMLInputElement>();
 function snapshot() {
   return JSON.stringify([name, description, genre, icon, selectedTypes, definition]);
 }
@@ -200,7 +202,12 @@ async function leave() {
     return;
   }
   if (snapshot() !== initial) {
-    const choice = await saveDiscardDialog("Save preset?", "Your project preset has unsaved changes.");
+    const choice = await draftLeaveDialog({
+      title: $ui("Unsaved changes · {0}", formTitle()),
+      message: $ui("Discarding removes your unsaved preset edits."),
+      discardLabel: $ui("Discard draft"),
+      saveLabel: valid ? $ui("Save preset") : undefined,
+    });
     if (choice === "save") {
       await saveForm();
       return;
@@ -216,9 +223,13 @@ function toggleType(id: string) {
 
 async function saveForm() {
   if (busy || loading) return;
+  if (!valid) {
+    if (!name.trim()) nameInput?.focus();
+    else error = problems[0];
+    return;
+  }
   busy = true;
   try {
-    if (problems.length) throw Error(problems[0]);
     const doc = editing ? applyPresetFields(editing.document, fields()) : blankProfilePreset(fields());
     const validated = parseProfile(definition);
     doc.components = validated.components;
@@ -358,8 +369,8 @@ function onKeydown(event: KeyboardEvent) {
           </p>{/if}
         <div class="metadata">
           <label>
-            {$ui("Name")}
-            <input aria-label={$ui("Preset name")} bind:value={name} required maxlength="80" />
+            {$ui("Name")} {$ui("(required)")}
+            <input bind:this={nameInput} aria-label={$ui("Preset name")} bind:value={name} required maxlength="80" />
           </label>
           <label>
             {$ui("Description")}
@@ -415,7 +426,7 @@ function onKeydown(event: KeyboardEvent) {
         <button
           class="primary-button"
           type="button"
-          disabled={busy || !!problems.length || !name.trim()}
+          disabled={busy || !valid}
           onclick={() => saveForm()}>{busy ? $ui("Saving…") : $ui("Save preset")}</button>
       </footer>
     {:else}

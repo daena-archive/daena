@@ -1,6 +1,6 @@
 <script lang="ts">
 import { pluginText, translatePluginText as formatText } from "../i18n.ts";
-import { untrack } from "svelte";
+import { tick, untrack } from "svelte";
 import type { EntitySummary, ModuleContext, ModuleRecord, ModuleRecordQuery } from "../../../../module-api/src/index";
 import IpaInput from "../IpaInput.svelte";
 import type { LexemeValue } from "../lexeme";
@@ -65,6 +65,7 @@ let lexiconSaving = $state(false);
 let lexiconImporting = $state(false);
 let lexiconExporting = $state(false);
 let error = $state("");
+const lemmaErrorId = $props.id();
 const missingLemma = "Lemma is required.";
 $effect(() => {
   if (error === missingLemma && draft.lemma.trim()) error = "";
@@ -597,12 +598,16 @@ async function handleSubmit(event: SubmitEvent) {
   event.preventDefault();
   draft.tags = tagsText.split(/[\n,]/);
   const outcome = await saveLexeme();
-  if (outcome === "lemma") lemmaInput?.focus();
+  if (outcome === "lemma") {
+    await tick();
+    lemmaInput?.focus({ preventScroll: true });
+    lemmaInput?.closest("label")?.scrollIntoView({ block: "center" });
+  }
 }
 </script>
 
 {#if editorOpen}
-  <form class="language-editor" onsubmit={handleSubmit}>
+  <form class="language-editor" novalidate onsubmit={handleSubmit}>
     <div class="visually-hidden">
       <datalist id="language-pos">
         {#each PART_OF_SPEECH_SUGGESTIONS as suggestion}
@@ -623,8 +628,18 @@ async function handleSubmit(event: SubmitEvent) {
       <h3>{$pluginText("Core details")}</h3>
       <div class="language-section-grid">
         <label class="language-field language-field-wide">
-          <span>{$pluginText("Lemma")}</span>
-          <input name="lemma" bind:this={lemmaInput} bind:value={draft.lemma} />
+          <span id={lemmaErrorId + "-label"}>{$pluginText("Lemma")} {$pluginText("(required)")}</span>
+          <input
+            name="lemma"
+            required
+            aria-labelledby={lemmaErrorId + "-label"}
+            aria-invalid={error === missingLemma}
+            aria-describedby={error === missingLemma ? lemmaErrorId : undefined}
+            bind:this={lemmaInput}
+            bind:value={draft.lemma} />
+          {#if error === missingLemma}
+            <small id={lemmaErrorId} class="language-status error" role="alert">{$pluginText("Lemma is required.")}</small>
+          {/if}
         </label>
         <label class="language-field">
           <span>{$pluginText("Part of speech (optional)")}</span>
@@ -824,8 +839,8 @@ async function handleSubmit(event: SubmitEvent) {
         </div>
       </section>
     {/if}
-    {#if error}
-      <p class="language-status error" role="alert">{error === missingLemma ? $pluginText("Lemma is required.") : error}</p>
+    {#if error && error !== missingLemma}
+      <p class="language-status error" role="alert">{error}</p>
     {/if}
     {#if lexiconSaving}
       <p class="language-empty" role="status">{$pluginText("Saving word…")}</p>
@@ -1407,6 +1422,12 @@ async function handleSubmit(event: SubmitEvent) {
   gap: 16px;
   margin-top: 16px;
   min-width: 0;
+}
+.language-editor input[aria-invalid="true"] {
+  border-color: var(--unavailable-ink, var(--danger));
+}
+.language-editor .language-field .language-status.error {
+  color: var(--unavailable-ink, var(--danger));
 }
 .language-editor-head {
   display: grid;

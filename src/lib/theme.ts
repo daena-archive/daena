@@ -223,6 +223,7 @@ export function applyThemeRoles(mode: ResolvedTheme, tokens: ThemeTokenMap, root
     "action-bg": foreground ? fill : ink,
     "action-ink": foreground ?? surface,
     "link-ink": link,
+    "modal-scrim": dark ? "rgb(0 0 0 / 55%)" : "rgb(0 0 0 / 28%)",
     "selection-bg": readable(link, tint) && readable(ink, tint) ? tint : surface,
     "secondary-ink": onPaper(tokens["ink-soft"]) ? tokens["ink-soft"] : ink,
     "unavailable-ink": onPaper(tokens.danger) ? tokens.danger : ink,

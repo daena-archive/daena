@@ -10,7 +10,7 @@ import HomeIconPicker from "./HomeIconPicker.svelte";
 import OrderRow from "./OrderRow.svelte";
 import { resetHome, type Destination, type HomeLayout, type HomeSection } from "./layout";
 
-let { choices, search, draft = $bindable(), projectName, creation, heading, resolve, glyph, failure, save, cancel }: {
+let { choices, search, draft = $bindable(), projectName, creation, heading, resolve, glyph, failure, save, cancel, requestClose }: {
   choices: { kind: Destination["kind"]; label: string; options: { key: string; name: string }[] }[];
   search: AsyncEntitySearchFn;
   draft: HomeLayout;
@@ -22,6 +22,7 @@ let { choices, search, draft = $bindable(), projectName, creation, heading, reso
   failure: string;
   save: () => void;
   cancel: () => void;
+  requestClose: () => Promise<boolean>;
 } = $props();
 
 type View = "layout" | "section" | "choose" | "shortcut" | "widgets" | "button" | "remove";
@@ -69,7 +70,7 @@ export function edit(s: HomeSection) {
 }
 
 export function back() {
-  if (view === "layout") cancel();
+  if (view === "layout") void requestClose();
   else if (view === "choose" && query) query = "";
   else void show(["shortcut", "button", "remove"].includes(view) ? "section" : "layout");
 }
@@ -167,7 +168,7 @@ function shortcut(entry: Destination) {
         <button type="button" class="icon" aria-label={$ui("Back")} onclick={back}><ChevronLeft size={16} /></button>
       {/if}
       <h2 tabindex="-1" bind:this={title}>{titles[view]}</h2>
-      <button type="button" class="icon" aria-label={$ui("Cancel customization")} onclick={cancel}><X size={16} /></button>
+      <button type="button" class="icon" aria-label={$ui("Close customization")} onclick={() => void requestClose()}><X size={16} /></button>
     </div>
     <p>{help[view]}</p>
   </header>

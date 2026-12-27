@@ -276,8 +276,9 @@ export class LocationGroups {
   }
 
   /** No surface may be detached until the last affected editor has agreed. */
-  async guard(stores = this.all()): Promise<"save" | "language" | "map" | "settings" | null> {
+  async guard(stores = this.all()): Promise<"save" | "language" | "map" | "settings" | "draft" | null> {
     for (const store of stores) {
+      if (!(await store.closeDraftEditors())) return "draft";
       if (!(await store.flushAutoSave())) return "save";
       if (!(await store.canLeaveLanguageSection())) return "language";
       if (!(await store.resolveDirtyMapSession())) return "map";

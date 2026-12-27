@@ -140,7 +140,10 @@ Optimistic-concurrency failures use the machine code `revision-conflict`.
 on this device. Select a section to change its title, heading icon and contents.
 Drag sections and shortcuts or use the arrows to reorder them. Clearing a label
 or choosing the default icon restores the inherited value. **Save layout**
-applies the draft. **Cancel** discards it. **Reset layout** previews the defaults
+applies the draft. **Cancel** on the layout discards it. **Back** and **Done**
+return from a section to the draft. Escape backs out one level. Closing
+customization with unsaved layout or note edits offers **Keep editing**,
+**Discard changes** and **Save layout**. **Reset layout** previews the defaults
 and keeps nonempty notes as hidden sections. If saving fails, the draft stays
 open for retry. If another window saved first, cancel to load its layout.
 
@@ -287,6 +290,10 @@ focus to the shortcut or button that opened it.
 Field order stays put when a link is added so the picker does
 not jump. Expanding a group keeps it open while editing. Era links stay in
 Details → Chronology.
+
+A changed Profile preset needs a name and valid fields before **Save preset**
+is available in either the editor or its closing prompt. An incomplete draft
+offers **Keep editing** and **Discard draft**.
 
 Map-to-map fields apply only to map types. Entity map pins stay in the Maps
 tab. Nested editors (asset, relationship metadata, Profile) stack on the fields
@@ -593,6 +600,11 @@ An explicit first month or first day of year one appears in both Details
 and Chronology. Legacy unpadded Gregorian defaults (`1-1` and `1-1-1`)
 remain blank. New edits use `0001-01` and `0001-01-01` for these dates.
 
+**Configure calendar** keeps changes in a draft until saved. Closing an
+unchanged editor is immediate. Leaving a changed configuration offers
+**Keep editing**, **Discard changes** and, for valid drafts, **Save**.
+A failed save keeps the draft open.
+
 The epoch must be a real Gregorian day. Each season boundary must fit its
 chosen month. New dates before the calendar's first year require **Allow
 years before the first year**. Changing that rule leaves existing stored
@@ -660,6 +672,8 @@ specialized Overview use the same labels, confirmation text, and mutation
 status. Identity edits refresh the collection, tab title and location tooltip.
 Archive clears specialized state and focuses the remaining collection. Lexicon
 and Grammar record deletion is record management, not entity archive.
+In Lexicon, saving a word without a **Lemma** focuses the required field
+and shows the explanation directly below it. Typing a value clears the error.
 Overview keeps **Native name**, **Language family**, **Writing system**
 and **Notes** with the language. Switching the display language changes
 the labels and preserves authored text.

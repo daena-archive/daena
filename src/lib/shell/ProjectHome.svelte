@@ -42,6 +42,7 @@ import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
 
 import EntityIcon from "$lib/entity-icons/EntityIcon.svelte";
+import { draftLeaveDialog } from "$lib/dialogs.svelte";
 import HomeEditor from "./home/HomeEditor.svelte";
 import {
   defaultHome, homeActivity, homeKey, readHome, saveHome, type Destination, type HomeLayout, type HomeSection,
@@ -109,6 +110,7 @@ let {
 const id = $props.id();
 let saved = $state.raw(untrack(() => readHome(root)));
 let draft = $state<HomeLayout>();
+let initialLayout = "";
 let expected: string | null | undefined;
 let failure = $state("");
 let opener = $state<HTMLButtonElement>();
@@ -125,6 +127,7 @@ function reload(event: StorageEvent) {
 function customize() {
   expected = saved.raw;
   draft = $state.snapshot(layout);
+  initialLayout = JSON.stringify(draft);
   failure = "";
 }
 
@@ -144,6 +147,25 @@ function showDialog(node: HTMLDialogElement) {
     observer.disconnect();
     node.close();
   };
+}
+
+export async function requestClose() {
+  if (!draft) return true;
+  if (JSON.stringify(draft) !== initialLayout) {
+    const choice = await draftLeaveDialog({
+      title: $ui("Unsaved changes · {0}", $ui("Customize Home")),
+      message: $ui("Discarding removes your unsaved layout and note edits."),
+      discardLabel: $ui("Discard changes"),
+      saveLabel: $ui("Save layout"),
+    });
+    if (!choice) return false;
+    if (choice === "save") {
+      save();
+      return !draft;
+    }
+  }
+  await cancel();
+  return true;
 }
 
 async function cancel() {
@@ -476,7 +498,7 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
     oncancel={(event) => { event.preventDefault(); editor?.back(); }}>
     <div class="preview">{@render page()}</div>
     <HomeEditor {search} {choices} bind:this={editor} bind:draft {projectName} {creation} {heading} {resolve} glyph={itemGlyph}
-      {failure} {save} {cancel} />
+      {failure} {save} {cancel} {requestClose} />
   </dialog>
 {:else}
   {@render page()}

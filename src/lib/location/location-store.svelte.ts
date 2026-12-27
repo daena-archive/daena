@@ -398,6 +398,15 @@ export class LocationStore {
 
   // Editor.
   editorFullscreen = $state(false);
+  calendarEditor?: { requestClose(): Promise<boolean> };
+  homeEditor?: { requestClose(): Promise<boolean> };
+
+  async closeDraftEditors() {
+    if (this.calendarEditor && !(await this.calendarEditor.requestClose())) return false;
+    if (this.homeEditor && !(await this.homeEditor.requestClose())) return false;
+    return true;
+  }
+
   editorRef = $state<{
     insertAiTextAtRequest: (value: string) => string | null;
     replaceAiTextWithMarkdown: (value: string) => string | null;
@@ -1636,6 +1645,7 @@ export class LocationStore {
     // Home or Tree can cover this selection while another group saves the entry.
     // Restoring a tab must reload its content and revisions even when the id matches.
     if (lostTarget()) return;
+    if ((this.calendarEditor || this.homeEditor) && !(await this.closeDraftEditors())) return;
     if (!restoring && this.selected?.id === entity.id) {
       if (destination) this.showEntryWorkspace(destination);
       if (reveal) this.revealEntry(entity);

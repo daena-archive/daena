@@ -29,11 +29,13 @@ let {
   context,
   entityId,
   onsaved,
+  askLeave,
   onOpenEra,
   onEraCreated,
 }: {
   context: ModuleContext;
   entityId: UUID;
+  askLeave: (canSave: boolean) => Promise<"save" | "discard" | null>;
   onsaved?: (definition: CalendarDefinition) => void;
   onOpenEra?: (eraId: UUID) => void;
   onEraCreated?: (era: EntityRecord) => void;
@@ -46,6 +48,10 @@ let revision = $state("");
 let error = $state("");
 let open = $state(false);
 let saving = $state(false);
+let deciding = false;
+let initialDraft = "";
+let loading = $state(true);
+let loadFailed = $state(false);
 let loadToken = 0;
 let helpOpen = $state(false);
 let helpTrigger = $state<HTMLButtonElement>();
@@ -67,6 +73,8 @@ function newId(prefix: string) {
 
 async function load() {
   const token = ++loadToken;
+  loading = true;
+  loadFailed = false;
   error = "";
   try {
     const records = await context.records.list(CALENDAR_DEFINITION_COLLECTION, entityId, { limit: 1 });
@@ -76,6 +84,7 @@ async function load() {
     revision = record?.revision ?? "";
     saved = record ? normalizeCalendarDefinition(record.value) : emptyCalendarDefinition();
     if (!open) draft = saved;
+    loading = false;
     const relationships = await context.relationships.list(entityId);
     if (token !== loadToken) return;
     const eraIds = relationships
@@ -89,6 +98,8 @@ async function load() {
       .sort((left, right) => left.name.localeCompare(right.name));
   } catch (cause) {
     if (token !== loadToken) return;
+    loadFailed = loading;
+    loading = false;
     error = cause instanceof Error ? cause.message : String(cause);
   }
 }
@@ -112,7 +123,7 @@ function payload(definition: CalendarDefinition): CalendarDefinition {
 }
 
 async function persist() {
-  if (errors.length > 0) return;
+  if (saving || errors.length > 0) return false;
   saving = true;
   error = "";
   try {
@@ -132,8 +143,10 @@ async function persist() {
     draft = saved;
     open = false;
     onsaved?.(saved);
+    return true;
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
+    return false;
   } finally {
     saving = false;
   }
@@ -160,13 +173,32 @@ async function addEra() {
 
 function openModal() {
   draft = normalizeCalendarDefinition(JSON.parse(JSON.stringify(saved)));
+  initialDraft = JSON.stringify(draft);
   open = true;
 }
 
-function closeModal() {
+function showModal(node: HTMLDialogElement) {
+  node.showModal();
+  return () => node.close();
+}
+
+export async function requestClose() {
+  if (!open) return true;
+  if (saving || deciding) return false;
   hideHelp();
+  if (JSON.stringify(draft) !== initialDraft) {
+    deciding = true;
+    try {
+      const choice = await askLeave(errors.length === 0);
+      if (choice === "save") return await persist();
+      if (choice !== "discard") return false;
+    } finally {
+      deciding = false;
+    }
+  }
   draft = saved;
   open = false;
+  return true;
 }
 
 function placeHelp() {
@@ -273,18 +305,6 @@ $effect(() => {
 });
 
 $effect(() => {
-  if (!open) return;
-  const onKey = (event: KeyboardEvent) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeModal();
-    }
-  };
-  window.addEventListener("keydown", onKey, true);
-  return () => window.removeEventListener("keydown", onKey, true);
-});
-
-$effect(() => {
   if (!helpOpen) return;
   const reposition = () => placeHelp();
   window.addEventListener("resize", reposition);
@@ -299,7 +319,11 @@ $effect(() => {
 <section class="calendar-summary" aria-label={$pluginText("Calendar structure")}>
   <div class="calendar-summary-head">
     <h3>{$pluginText("Calendar")}</h3>
-    <button type="button" onclick={openModal}>{$pluginText("Configure calendar")}</button>
+    {#if loadFailed}
+      <button type="button" onclick={() => void load()}>{$pluginText("Retry")}</button>
+    {:else}
+      <button type="button" disabled={loading} onclick={openModal}>{$pluginText("Configure calendar")}</button>
+    {/if}
   </div>
   <p>{calendarSummary(saved, $pluginText)}</p>
   <p>{epochSummary(saved, $pluginText)}</p>
@@ -326,24 +350,26 @@ $effect(() => {
 
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <div class="calendar-backdrop" role="presentation" onclick={closeModal}>
-    <div
-      class="calendar-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="calendar-modal-title"
-      tabindex="-1"
-      onclick={(event) => event.stopPropagation()}
-      onkeydown={(event) => {
-        if (event.key === "Escape") closeModal();
-      }}>
+  <dialog
+    class="calendar-backdrop"
+    aria-labelledby="calendar-modal-title"
+    {@attach showModal}
+    oncancel={(event) => {
+      event.preventDefault();
+      if (helpOpen) hideHelp();
+      else void requestClose();
+    }}
+    onclick={(event) => {
+      if (event.target === event.currentTarget) void requestClose();
+    }}>
+    <div class="calendar-modal" inert={saving}>
       <div class="calendar-modal-heading">
         <div>
           <span>{$pluginText("TIMELINE")}</span>
           <strong id="calendar-modal-title">{$pluginText("Configure calendar")}</strong>
           <p>{$pluginText("Pick a year shape, then edit months, epoch, and how dates should read.")}</p>
         </div>
-        <button type="button" class="calendar-close" aria-label={$pluginText("Close calendar configuration")} onclick={closeModal}
+        <button type="button" class="calendar-close" aria-label={$pluginText("Close calendar configuration")} onclick={() => void requestClose()}
           >×</button>
       </div>
       <div class="calendar-modal-body">
@@ -686,7 +712,7 @@ $effect(() => {
         </section>
       </div>
       <div class="calendar-modal-actions">
-        <button type="button" onclick={closeModal}>{$pluginText("Cancel")}</button>
+        <button type="button" onclick={() => void requestClose()}>{$pluginText("Cancel")}</button>
         <button type="button" class="primary" disabled={saving || errors.length > 0} onclick={() => void persist()}>
           {saving ? $pluginText("Saving…") : $pluginText("Save")}
         </button>
@@ -718,7 +744,7 @@ $effect(() => {
         </dl>
       </div>
     {/if}
-  </div>
+  </dialog>
 {/if}
 
 <style>
@@ -793,11 +819,21 @@ $effect(() => {
 .calendar-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  margin: 0;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  box-sizing: border-box;
+  color: var(--ink);
+  background: transparent;
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(37, 37, 31, 0.28);
+}
+.calendar-backdrop::backdrop {
+  background: var(--modal-scrim);
 }
 .calendar-modal {
   display: flex;

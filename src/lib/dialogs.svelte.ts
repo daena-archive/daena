@@ -27,7 +27,19 @@ type PendingSave = {
   resolve: (value: "save" | "discard" | null) => void;
 };
 
-type PendingDialog = PendingConfirm | PendingPrompt | PendingSave;
+type DraftOptions = {
+  title: string;
+  message: string;
+  discardLabel: string;
+  saveLabel?: string;
+};
+
+type PendingDraft = DraftOptions & { kind: "draft"; resolve: PendingSave["resolve"] };
+type PendingDialog = PendingConfirm | PendingPrompt | PendingSave | PendingDraft;
+
+export function draftLeaveDialog(options: DraftOptions): Promise<"save" | "discard" | null> {
+  return new Promise((resolve) => enqueue({ kind: "draft", ...options, resolve }));
+}
 
 export function saveDiscardDialog(title: string, message: string): Promise<"save" | "discard" | null> {
   return new Promise((resolve) => enqueue({ kind: "save", title, message, confirmLabel: localizeUi("Save"), resolve }));

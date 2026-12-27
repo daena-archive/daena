@@ -15,6 +15,14 @@ import {
 import { createBrokerEditorHost, SHARED_ASSET_READ_METHOD } from "../src/lib/editor/broker-host.ts";
 import fs from "node:fs";
 
+// An empty submission uses the same visible, described error for keyboard and pointer.
+const lexiconForm = fs.readFileSync("packages/modules/language/src/panes/Lexicon.svelte", "utf8");
+const lemmaField = lexiconForm.split('name="lemma"')[1].split("</label>")[0];
+assert.match(lemmaField, /required/);
+assert.match(lemmaField, /aria-describedby=\{error === missingLemma \? lemmaErrorId/);
+assert.match(lemmaField, /id=\{lemmaErrorId\}[^>]+role="alert"[^>]*>.*Lemma is required/);
+assert.match(lexiconForm, /if \(error === missingLemma && draft.lemma.trim\(\)\) error = ""/);
+
 // Sticky grid headers must stay below the surrounding sticky action bar.
 assert.match(
   fs.readFileSync("packages/modules/language/src/editor/parts/ParadigmGrid.svelte", "utf8"),

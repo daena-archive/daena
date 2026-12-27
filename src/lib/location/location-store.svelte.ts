@@ -903,6 +903,7 @@ export class LocationStore {
         const sortDirection = this.collectionQuery.sortDir;
         const pageItems = this.collectionPage.items;
         void this.collectionRefreshEpoch;
+        const request = ++this.manuscriptOutlineRequest;
         if (!onManuscripts) {
           if (this.section !== "writing" || this.writingView !== "manuscripts") {
             this.manuscriptOutline = [];
@@ -914,7 +915,6 @@ export class LocationStore {
           }
           return;
         }
-        const request = ++this.manuscriptOutlineRequest;
         if (search) {
           this.manuscriptOutline = [];
           this.manuscriptOutlineTruncated = false;
@@ -981,8 +981,9 @@ export class LocationStore {
             this.manuscriptOutlineTruncated = truncated;
             this.manuscriptOutline = roots;
             for (const entity of items) this.ctx.upsertEntityInCache(entity);
-          } catch {
+          } catch (cause) {
             if (request !== this.manuscriptOutlineRequest) return;
+            this.collectionError = friendlyError(cause);
             this.manuscriptOutline = [];
             this.manuscriptOutlineEntities = [];
             this.manuscriptOutlineTruncated = false;

@@ -17,6 +17,7 @@ import { bundledPresetDocument } from "$lib/lore/profilePresets.ts";
 import GlobalToolbar from "$lib/shell/GlobalToolbar.svelte";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
 import TemplateGallery from "$lib/shell/TemplateGallery.svelte";
+import WritingStart from "$lib/writing/WritingStart.svelte";
 import Guide from "$lib/guides/WorkspaceGuide.svelte";
 import { timelineGuideSteps } from "$lib/guides/timeline.ts";
 import "$lib/shell/controls.css";
@@ -477,6 +478,28 @@ async function run() {
   await profileOverview();
   pane.style.display = "flex";
   pane.style.flexDirection = "column";
+  for (const [reference, template, canLinkPerson] of [
+    [false, "manuscript", true],
+    [false, "Story".repeat(22), false],
+    [true, "reference page", true],
+    [false, null, true],
+  ]) {
+    let action = "";
+    await test(WritingStart, {
+      reference,
+      template,
+      canLinkPerson,
+      onCreate: () => (action = "create"),
+      onExtensions: () => (action = "extensions"),
+    }, () => {
+      fits(".workspace-start h2");
+      fits(".workspace-start button");
+      check(pane.querySelectorAll("button").length === 1, "empty writing offers one action");
+      check(!!pane.querySelector("kbd") === (!!template && !reference && canLinkPerson), "inapplicable Lore tip");
+      get("button").click();
+      check(action === (template ? "create" : "extensions"), "empty writing action");
+    });
+  }
   await test(SandboxView, { pluginId: "daena.writing", instanceId: "writing", title: "Manuscript" }, async (width) => {
     const child = get(".sandbox-view-container");
     const menu = new DOMRect(210, 0, 150, width === 480 ? 240 : 68);

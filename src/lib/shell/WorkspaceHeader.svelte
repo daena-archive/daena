@@ -54,6 +54,10 @@ const descriptionId = $props.id();
   gap: 10px 16px;
   padding: 14px 40px 12px;
 }
+.workspace-heading:not(:has(.heading-actions)) {
+  min-height: 58px;
+  padding-block: 8px;
+}
 .heading-title {
   display: flex;
   min-width: 0;

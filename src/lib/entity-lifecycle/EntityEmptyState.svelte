@@ -1,40 +1,37 @@
 <script lang="ts">
-import { messages } from "$lib/i18n";
 import type { Snippet } from "svelte";
-import { Plus } from "@lucide/svelte";
-import { ENTITY_ACTIONS } from "./vocabulary.ts";
 
 let {
   title,
-  message,
-  createLabel = "",
-  maps = false,
+  message = "",
+  workspace = false,
+  showMark = true,
   actions,
-  onCreate,
 }: {
   title: string;
-  message: string;
-  createLabel?: string;
-  maps?: boolean;
+  message?: string;
+  workspace?: boolean;
+  showMark?: boolean;
   actions?: Snippet;
-  onCreate?: () => void;
 } = $props();
 </script>
 
-<div class="entity-empty" role="status">
-  <span class="empty-mark" aria-hidden="true">✦</span>
-  <strong>{title}</strong>
-  <p>{message}</p>
-  {#if actions}
-    {@render actions()}
-  {:else if onCreate && !maps}
-    <button class="empty-create" type="button" onclick={onCreate}>
-      <span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
-        ><Plus size={16} strokeWidth={1.8} /></span>
-      {createLabel ? $messages.workspace.newNamed(createLabel) : ENTITY_ACTIONS.new}
-    </button>
-  {/if}
-</div>
+{#if workspace}
+  <section class="workspace-start">
+    <div>
+      <h2>{title}</h2>
+      {#if message}<p>{message}</p>{/if}
+      {@render actions?.()}
+    </div>
+  </section>
+{:else}
+  <div class="entity-empty" role="status">
+    {#if showMark}<span class="empty-mark" aria-hidden="true">✦</span>{/if}
+    <strong>{title}</strong>
+    <p>{message}</p>
+    {@render actions?.()}
+  </div>
+{/if}
 
 <style>
 .entity-empty {
@@ -65,23 +62,32 @@ let {
   font-size: 11px;
   line-height: 1.5;
 }
-.empty-create {
-  display: inline-flex;
-  min-height: var(--touch-target-min, 44px);
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-  padding: 0 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--surface);
+.workspace-start {
+  padding: clamp(40px, 11cqi, 116px) 40px 48px;
+  border-top: 1px solid var(--line);
   color: var(--ink);
-  cursor: pointer;
-  font-size: 12px;
+  overflow-wrap: anywhere;
 }
-.empty-create:hover,
-.empty-create:focus-visible {
-  border-color: var(--accent);
-  outline: 0;
+.workspace-start > div {
+  max-width: 580px;
+  margin-inline: auto;
+}
+.workspace-start h2 {
+  margin: 0;
+  font: var(--type-project);
+  font-size: 2.125rem;
+}
+.workspace-start p {
+  max-width: 500px;
+  margin: 20px 0 28px;
+  font: var(--type-article);
+}
+@container workbench (max-width: 760px) {
+  .workspace-start {
+    padding-inline: 20px;
+  }
+  .workspace-start h2 {
+    font: var(--type-subject);
+  }
 }
 </style>

@@ -492,6 +492,12 @@ distinct in narrow groups. Major labels retain the date context.
 
 ### Writing Studio
 
+An empty Manuscripts or Reference tab keeps both tabs available and offers
+one action for its template. In Manuscripts, type **@** and a person's name
+to link them from Lore when available. The list, outline and search return
+as entries are added. A search with no matches offers **Clear search**.
+An unavailable template leads to Extensions. A failed query offers **Retry**.
+
 New defaults to Manuscript or Reference according to the active tab. Edit identity and
 Archive remain available while document autosave is visible. Leaving for an
 identity action flushes or explicitly resolves unsaved text. Returning from

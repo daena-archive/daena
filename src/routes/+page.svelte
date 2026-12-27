@@ -2274,10 +2274,20 @@ function inactiveTabPresentation(tab: ShellTab) {
   return { ...inactiveTabLabels(tab, title, label), icon: tab.icon };
 }
 
+function contextualTemplateLabel(loc: LocationStore) {
+  const option = defaultCreateOption(createOptions(), loc);
+  return option ? templateActionName(option) : null;
+}
+
+function canLinkPersonFromWriting() {
+  const lore = modules.find((module) => module.enabled && module.id === "daena.lore");
+  return !!lore && (lore.templates.some((template) => template.entityType === PERSON_TYPE) ||
+    entities.some((entry) => !entry.deleted && entry.entity_type === PERSON_TYPE));
+}
+
 function createLabel(loc: LocationStore = focusedLocation()) {
   if (loc.section === "lore") {
-    const option = defaultCreateOption(createOptions(), loc);
-    return option ? templateActionName(option) : $messages.workspace.entry.toLocaleLowerCase($displayLanguage);
+    return contextualTemplateLabel(loc) ?? $messages.workspace.entry.toLocaleLowerCase($displayLanguage);
   }
   if (loc.section === "language") return $ui("language");
   if (loc.section === "maps") return $ui("map");
@@ -4100,7 +4110,7 @@ function openCreationMenu() {
 }
 
 function openContextualCreate(event?: MouseEvent) {
-  if (event?.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus();
+  if (event && event.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus();
   if (loc.section === "houses" && loc.housesView === "tree") {
     openNewPerson();
     return;
@@ -4126,7 +4136,7 @@ function returnToCreationMenu() {
 function toggleCreateForm(event?: MouseEvent) {
   if (showCreateForm) closeCreateForm();
   else {
-    if (event?.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus();
+    if (event && event.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus();
     openCreationMenu();
   }
 }
@@ -6312,6 +6322,8 @@ function locationActions(loc: LocationStore) {
       collectionIsEmpty: () => collectionIsEmpty(loc),
       sectionLabel: () => sectionLabel(loc),
       createLabel: () => createLabel(loc),
+      contextualTemplateLabel: () => contextualTemplateLabel(loc),
+      canLinkPersonFromWriting,
       entityTypeLabel,
       isMac,
       activeCollectionTab: () => activeCollectionTab(loc.section, loc),

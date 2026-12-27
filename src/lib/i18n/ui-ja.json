@@ -1,4 +1,12 @@
 {
+  "No reference page template is available in this project.": "このプロジェクトには参考ページ用のテンプレートがありません。",
+  "No manuscript template is available in this project.": "このプロジェクトには原稿用のテンプレートがありません。",
+  "Keep research, notes and background material here, separate from your draft.": "調査資料やメモ、背景設定を原稿と分けてここにまとめられます。",
+  "Give it a title. You can write a single scene here or keep the whole draft together.": "まずタイトルを付けましょう。一つの場面だけでも、作品全体の下書きでも、ここに書けます。",
+  "Start a reference page": "参考ページを作る",
+  "Start a manuscript": "原稿を書き始める",
+  "After you add a person to Lore, type @ and their name to link them here.": "「世界設定」に人物を追加したら、@ に続けて名前を入力すると、ここからリンクできます。",
+  "Link a character as you write": "執筆中に登場人物をリンクする",
   "{0} parents": "親{0}人",
   "{0} child": "子{0}人",
   "{0} children": "子{0}人",

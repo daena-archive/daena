@@ -112,6 +112,7 @@ import EntityArchiveAction from "$lib/entity-lifecycle/EntityArchiveAction.svelt
 import DocumentMode from "$lib/editor/DocumentMode.svelte";
 import DetailsToggle from "$lib/entity-lifecycle/DetailsToggle.svelte";
 import EntityEmptyState from "$lib/entity-lifecycle/EntityEmptyState.svelte";
+import WritingStart from "$lib/writing/WritingStart.svelte";
 import EntityRowActions from "$lib/entity-lifecycle/EntityRowActions.svelte";
 import MutationStatus from "$lib/entity-lifecycle/MutationStatus.svelte";
 import {
@@ -395,6 +396,8 @@ interface Props {
     collectionIsEmpty: () => boolean;
     sectionLabel: () => string;
     createLabel: () => string;
+    contextualTemplateLabel: () => string | null;
+    canLinkPersonFromWriting: () => boolean;
     entityTypeLabel: (entityType: string | null) => string;
     isMac: () => boolean;
     activeCollectionTab: () => WorkspaceCollectionTab | undefined;
@@ -498,6 +501,8 @@ let firstEntry = $derived(
     !loc.collectionError &&
     workspace.collectionIsEmpty(),
 );
+const writingStart = $derived(firstEntry && loc.section === "writing" &&
+  (loc.writingView === "manuscripts" || loc.writingView === "reference"));
 let searchFocused = $state(false);
 let activeMatch = $derived(searchFocused ? loc.searchMatch : null);
 let selectedTypeHidden = $derived(
@@ -1279,11 +1284,11 @@ function observePanel(panel: HTMLElement) {
         </div>
       {/snippet}
       <WorkspaceHeader
-        kicker={workspaceHeadingKicker()}
+        kicker={writingStart ? undefined : workspaceHeadingKicker()}
         title={workspace.sectionLabel()}
-        description={workspaceHeadingDescription()}
+        description={writingStart ? "" : workspaceHeadingDescription()}
         nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
-        layout={workbenchPaneToggles}
+        layout={writingStart ? undefined : workbenchPaneToggles}
         actions={firstEntry ? undefined : workspaceHeaderActions}
         onGuide={loc.section === "lore"
           ? () => (loc.loreGuideHint += 1)
@@ -1296,6 +1301,14 @@ function observePanel(panel: HTMLElement) {
             ? $ui("Show timeline guide")
             : $ui("Show guide")} />
     {/if}
+    {#if writingStart}
+      <WritingStart
+        reference={loc.writingView === "reference"}
+        template={workspace.contextualTemplateLabel()}
+        canLinkPerson={workspace.canLinkPersonFromWriting()}
+        onCreate={navigation.openContextualCreate}
+        onExtensions={() => void navigation.openProjectCenterTab("extensions")} />
+    {:else}
     <section
       class:lore-library={loc.section === "lore"}
       class:map-surface-expanded={loc.mapSurfaceOpen}
@@ -1461,7 +1474,12 @@ function observePanel(panel: HTMLElement) {
             <button type="button" onclick={() => loc.clearCollectionFilters()}>{$ui("Clear filters")}</button>
           </div>
         {/if}
-        {#if loc.collectionError}<p class="collection-error" role="alert">{$nativeErrorText(loc.collectionError)}</p>{/if}
+        {#if loc.collectionError}
+          <p class="collection-error" role="alert">
+            {$nativeErrorText(loc.collectionError)}
+            <button type="button" class="quiet-button" onclick={() => loc.bumpCollectionRefresh()}>{$ui("Retry")}</button>
+          </p>
+        {/if}
         {#if loc.collectionLoading && loc.collectionPage.items.length === 0 && !workspace.manuscriptStructureMode()}<div
             class="collection-loading"
             role="status">
@@ -1472,6 +1490,7 @@ function observePanel(panel: HTMLElement) {
             {$messages.workspace.loading(collectionLabel())}
           </div>{:else if noMatches}
           <EntityEmptyState
+            showMark={loc.section !== "writing"}
             title={$messages.workspace.noMatches(collectionLabel())}
             message={$ui("Try a different name or clear the search.")}>
             {#snippet actions()}
@@ -1488,8 +1507,7 @@ function observePanel(panel: HTMLElement) {
           {#if loc.section === "maps"}
             <EntityEmptyState
               title={$ui("No maps yet.")}
-              message={$ui("Create a map through an installed map integration.")}
-              maps>
+              message={$ui("Create a map through an installed map integration.")}>
               {#snippet actions()}
                 <div class="empty-create-actions">
                   <button
@@ -2604,6 +2622,7 @@ function observePanel(panel: HTMLElement) {
         <InspectorPane bind:element={loc.inspectorPaneElement} empty />
       {/if}
     </section>
+    {/if}
   {/if}
 </div>
 

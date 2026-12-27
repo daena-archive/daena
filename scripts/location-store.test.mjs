@@ -1949,10 +1949,26 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   fireTimers();
   assert.equal(requests.length, asked, "grouped manuscripts without a search ask nothing");
   assert.equal(store.collectionLoading, false);
+  assert.equal(store.manuscriptOutlineLoading, true);
+  requests.at(-1).reject(new Error("Outline failed"));
+  await tick();
+  assert.match(store.collectionError, /Outline failed/, "a failed outline is not an empty library");
+  store.bumpCollectionRefresh();
+  flushSync();
+  requests.at(-1).resolve(page([]));
+  await tick();
+  assert.equal(store.collectionError, "", "retry clears the outline error");
+  store.bumpCollectionRefresh();
+  flushSync();
+  const staleOutline = requests.at(-1);
+  const retried = requests.length;
   state.writingView = "scenes";
   flushSync();
   fireTimers();
-  assert.equal(requests.length, asked + 1, "other Writing tabs fetch their page");
+  assert.equal(requests.length, retried + 1, "other Writing tabs fetch their page");
+  staleOutline.reject(new Error("Previous manuscript request"));
+  await tick();
+  assert.equal(store.collectionError, "", "an earlier manuscript error cannot replace another tab");
 
   // Closing the project empties the page and stops loading.
   state.ready = false;

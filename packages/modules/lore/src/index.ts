@@ -321,7 +321,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     shell.className = "lore-graph-shell";
     if (!entities.length) {
       source.reportSurfaceMeta?.({
-        subtitle: t("{count} entities · {links} links", { count: 0, links: 0 }),
+        subtitle: "",
       });
     }
     shell.append(style);
@@ -329,7 +329,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     if (entities.length === 0) {
       const empty = document.createElement("p");
       empty.className = "lore-graph-empty";
-      empty.textContent = t("No entities yet.");
+      empty.textContent = t("Add a Lore entry in Library to start the graph.");
       shell.append(empty);
       element.append(shell);
       return;
@@ -440,7 +440,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     details.className = "lore-graph-details";
     const hint = document.createElement("small");
     const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-    hint.textContent = t(
+    hint.textContent = !relationships.length ? t("Add a relationship in Details to connect these entries.") : t(
       "Hover or select an entity to inspect its connections. {modifier}-click or middle-click to open it in a new tab. Click a type to show or hide it. Use Relations to filter connection types.",
       { modifier: mac ? "⌘" : "Ctrl" },
     );

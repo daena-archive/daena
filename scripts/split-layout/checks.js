@@ -865,7 +865,7 @@ async function run() {
   });
   await test(Fixture, { surface: "wiki", person }, () => {
     [
-      ".workspace-topbar-nav",
+      ".heading-nav",
       ".workspace-view-nav",
       ".article-grid",
       ".article-heading",
@@ -884,7 +884,7 @@ async function run() {
     check(get(".index button").textContent === person.name, "Wiki index lost the page");
   });
   await test(Fixture, { surface: "tree", person }, async () => {
-    fits(".family-topbar-nav");
+    fits(".heading-nav");
     fits(".workspace-view-nav");
     await wait(600);
     get(".has-dock");

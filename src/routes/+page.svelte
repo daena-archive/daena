@@ -1235,7 +1235,7 @@ function selectedCreateOption() {
 }
 function defaultCreateOption(options: CreateOption[], loc: LocationStore = focusedLocation()) {
   const moduleId = workspaceModuleId(loc.section);
-  if (loc.section === "language" || (loc.section === "timeline" && loc.timelineView === "events")) {
+  if (loc.section === "language" || (loc.section === "timeline" && (loc.timelineView === "events" || loc.projectionSandboxOpen("timeline")))) {
     const type = loc.section === "language" ? "language" : "event";
     return options.find(({ module, template }) =>
       module.id === moduleId && (template.entityType === type || template.entityType === moduleId + ":" + type),

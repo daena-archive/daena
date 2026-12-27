@@ -6148,5 +6148,15 @@
   "A Profile tracks traits and how they change over time.": "プロフィールでは特徴とその変化を記録できます。",
   "Field ID": "項目 ID",
   "This article has no text yet.": "この記事にはまだ本文がありません。",
-  "Start writing": "執筆を始める"
+  "Start writing": "執筆を始める",
+  "Create a Lore entry to start your wiki": "伝承項目を作成してウィキを始めましょう",
+  "Go to Library": "ライブラリへ",
+  "Go to Events": "出来事へ",
+  "Add Lore entries to see their connections": "伝承項目を追加してつながりを表示しましょう",
+  "Add an event to start your timeline": "出来事を追加して年表を始めましょう",
+  "New event": "新しい出来事",
+  "Lore library": "伝承ライブラリ",
+  "Create an event or add a date to an entry to see it here.": "出来事を作成するか項目に日付を追加すると、ここに表示されます。",
+  "Add a Lore entry in Library to start the graph.": "ライブラリで伝承項目を追加するとグラフが表示されます。",
+  "Add a relationship in Details to connect these entries.": "詳細で関係を追加すると項目がつながります。"
 }

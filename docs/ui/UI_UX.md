@@ -445,8 +445,10 @@ attention. It reports save problems in either pane.
 
 Each workspace header groups its title, view switcher, pane controls, Guide
 and New. Controls wrap as space narrows. The title's tooltip and accessible
-description explain the workspace. Wiki, World graph, Chronology and Tree keep the view switcher
-beside the title in their own bars.
+description explain the workspace. Wiki, Graph, Timeline and Tree keep the same workspace title and view switcher.
+Empty Wiki and Graph offer a return to Library. An empty Timeline offers
+**New event** when available. Dates from other workspaces can still populate
+the plot before the first event.
 
 ### Workspace layout
 

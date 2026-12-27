@@ -121,7 +121,7 @@ assert.match(locationView, /class:covered=\{loc\.layout\.covered/);
 assert.doesNotMatch(locationView, /max-height: 23%|--compact-columns/);
 const paneControls = locationView.slice(
   locationView.indexOf("{#snippet workbenchPaneToggles()}"),
-  locationView.indexOf("<WorkspaceHeader"),
+  locationView.indexOf("<WorkspaceHeader", locationView.indexOf("{#snippet workbenchPaneToggles()}")),
 );
 assert.equal(paneControls.match(/<(PanelLeft|LayoutGrid) size=\{15\}[^>]*\/>\s*<\/button>/g)?.length, 2);
 assert.doesNotMatch(paneControls, /<PanelRight|<DetailsToggle/);

@@ -45,7 +45,8 @@ import { loadProfileTimeline, PROFILE_CHANGED_EVENT, PROFILE_TIMELINE_EVENT } fr
 import { loadAllProfilePresets, type LoadedProfilePreset } from "./profilePresets";
 import * as calendarCache from "$lib/chronology/calendarCache";
 import { profileAt, profileSequence } from "./profileHistory";
-import WorkspaceTopbar from "$lib/layout/WorkspaceTopbar.svelte";
+import WorkspaceHeader from "$lib/shell/WorkspaceHeader.svelte";
+import EntityEmptyState from "$lib/entity-lifecycle/EntityEmptyState.svelte";
 import WikiExportMenu from "./WikiExportMenu.svelte";
 import WikiSidebar from "./WikiSidebar.svelte";
 import {
@@ -79,6 +80,7 @@ let {
   onOpenEntityInNewTab,
   redirectEntry,
   isMac = false,
+  workspaceTitle,
   nav,
 }: {
   manifest: ModuleManifest;
@@ -101,10 +103,11 @@ let {
   onOpenEntityInNewTab?: (id: string, intent: "new-tab" | "side") => void;
   /** Whether the new-tab modifier is Command (macOS) rather than Ctrl. */
   isMac?: boolean;
+  workspaceTitle?: string;
   nav?: Snippet;
 } = $props();
 
-let content: HTMLElement;
+let content = $state<HTMLElement>();
 // svelte-ignore state_referenced_locally
 let currentId = $state<string | null>(initialEntityId ?? null);
 // svelte-ignore state_referenced_locally
@@ -790,17 +793,18 @@ function handleEdit() {
 {/snippet}
 
 <section class="kb-shell" aria-label={$ui("Lore knowledge base")}>
-  <WorkspaceTopbar
-    title={$ui("{0} knowledge base", $manifestText(manifest.id, "module", manifest.id, manifest.name))}
-    subtitle={tocSearch.trim()
-      ? `${$ui(wikiTotal === 1 ? "{0} match" : "{0} matches", wikiTotal)} · ${publishedLabel}`
-      : publishedLabel}
-    icon={BookOpen}
-    onBack={onClose}
+  <WorkspaceHeader
+    title={workspaceTitle ?? $ui("Lore library")}
+    description={publishedTotal ? publishedLabel : ""}
     {nav}
-    actions={entity && currentId ? topbarActions : undefined}
-    actionsLabel={$ui("Article actions")} />
-
+    actions={entity && currentId ? topbarActions : undefined} />
+  {#if !publishedTotal && !currentId && !searching && !searchError && !tocSearch.trim() && !loading}
+    <EntityEmptyState workspace title={$ui("Create a Lore entry to start your wiki")}>
+      {#snippet actions()}
+        <button type="button" class="primary-button" onclick={onClose}>{$ui("Go to Library")}</button>
+      {/snippet}
+    </EntityEmptyState>
+  {:else}
   <div class="kb-workspace">
     <WikiSidebar
       bind:query={tocSearch}
@@ -855,12 +859,7 @@ function handleEdit() {
           {/if}
 
           <h2>{tocSearch.trim() ? $ui("Search results") : $ui("All pages")}</h2>
-          {#if !publishedTotal && !searching && !searchError && !tocSearch.trim()}
-            <div class="empty-state">
-              <BookOpen size={25} strokeWidth={1.5} /><strong>{$ui("No wiki pages yet")}</strong>
-              <p>{$ui("Create a Lore entry to begin building this knowledge base.")}</p>
-            </div>
-          {:else if !grouped.length}
+          {#if !grouped.length}
             <p>{searching ? $ui("Searching…") : $ui("No matching pages.")}</p>
           {:else}
             <dl class="index">
@@ -957,10 +956,6 @@ function handleEdit() {
                   <Diamond size={18} strokeWidth={1.7} /><span
                     ><strong>{profileFallback.filename}</strong><small>{profileFallback.mime_type}</small></span>
                 </div>{/if}
-              <header>
-                <h2>{entity.name}</h2>
-                <p>{labelForType(entity.entity_type)}</p>
-              </header>
               {#if visibleFields.length > 0}
                 <dl>
                   {#each visibleFields as row}<div>
@@ -1098,6 +1093,7 @@ function handleEdit() {
       {/if}
     </main>
   </div>
+  {/if}
 </section>
 
 {#if imageGenerationOpen && entity && currentId}
@@ -1237,11 +1233,10 @@ function handleEdit() {
 }
 .kb-article {
   min-width: 0;
-  padding: clamp(26px, 5vw, 58px);
-  border: 1px solid var(--theme-neutral-border, #dfe2dc);
-  border-radius: 16px;
-  background: var(--theme-surface-bg, #fff);
-  box-shadow: 0 12px 40px rgba(35, 42, 36, 0.055);
+  container-type: inline-size;
+  padding: 18px;
+  background: var(--surface);
+  border-radius: var(--control-radius);
 }
 .breadcrumbs {
   display: flex;
@@ -1259,8 +1254,8 @@ function handleEdit() {
   cursor: pointer;
 }
 .article-heading {
-  margin-bottom: 32px;
-  padding-bottom: 23px;
+  margin-bottom: 20px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--theme-neutral-border, #e5e7e2);
 }
 .article-type {
@@ -1273,7 +1268,8 @@ function handleEdit() {
 .article-heading h1 {
   margin: 8px 0 8px;
   color: var(--theme-neutral-text, #1e241f);
-  font: 650 clamp(34px, 5vw, 50px)/1.03 var(--font-display, Georgia, serif);
+  font: 500 clamp(26px, 6cqi, 38px)/1.16 var(--font-display);
+  overflow-wrap: anywhere;
   letter-spacing: -0.025em;
 }
 .article-heading p {
@@ -1374,20 +1370,6 @@ function handleEdit() {
 }
 .profile-file small {
   font-size: 9px;
-}
-.info-card > header {
-  padding: 15px 16px 12px;
-  border-bottom: 1px solid var(--theme-neutral-border, #e7e9e4);
-  background: linear-gradient(var(--theme-success-bg, #f7f9f6), var(--theme-surface-bg, #fff));
-}
-.info-card h2 {
-  margin: 0;
-  font: 600 17px var(--font-display, Georgia, serif);
-}
-.info-card header p {
-  margin: 3px 0 0;
-  color: var(--theme-neutral-text-muted, #838b83);
-  font-size: 10px;
 }
 .info-card dl {
   display: grid;
@@ -1625,9 +1607,6 @@ function handleEdit() {
   }
   .kb-article {
     padding: 24px 18px;
-  }
-  .article-heading h1 {
-    font-size: 34px;
   }
 }
 @media print {

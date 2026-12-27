@@ -636,8 +636,9 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption
           ? t("Gregorian")
           : selectedCalendarOption.name;
+      const noItems = !scopedEra && !dated.length && !eras.length && !undated.length && !contributed.length;
       source.reportSurfaceMeta?.({
-        subtitle: `${chronologyCount(visible.length, visibleUndated.length)} · ${calendarName}`,
+        subtitle: noItems ? "" : `${chronologyCount(visible.length, visibleUndated.length)} · ${calendarName}`,
       });
       shell.append(style);
       let details: HTMLElement | null = null;
@@ -650,10 +651,10 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         }
       };
 
-      if (allEvents.length === 0 && scopedEras.length === 0 && scopedUndated.length === 0) {
+      if (noItems) {
         const empty = document.createElement("p");
         empty.className = "timeline-empty";
-        empty.textContent = t("No timeline items yet.");
+        empty.textContent = t("Create an event or add a date to an entry to see it here.");
         shell.append(empty);
         element.append(shell);
         return;

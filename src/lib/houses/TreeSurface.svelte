@@ -27,6 +27,7 @@ import {
   loadHouseMemberships,
   loadHouseNeighborhood,
 } from "./fetch.ts";
+import WorkspaceHeader from "$lib/shell/WorkspaceHeader.svelte";
 import { requestElkLayout, terminateElkLayout } from "./elk.ts";
 import { buildElkGraph, LayoutGeneration, placeUnions, positionedFromElk } from "./layout";
 import {
@@ -78,6 +79,7 @@ let {
   restoreNonce = 0,
   kinshipRefreshEpoch = 0,
   avatar,
+  workspaceTitle,
   nav,
   onOpenEntity,
   onOpenHouseEntry,
@@ -103,6 +105,7 @@ let {
   /** Bumped when kinship data changes outside the tree (for example Lore relationship fields). */
   kinshipRefreshEpoch?: number;
   avatar?: Snippet<[string, string]>;
+  workspaceTitle?: string;
   nav?: Snippet;
   onOpenEntity: (entityId: string) => void;
   onOpenHouseEntry?: (houseId: string) => void;
@@ -1086,10 +1089,10 @@ function applyRelationshipDelete(id: string) {
   aria-label={$ui("Family tree workspace")}
   tabindex="-1"
   onkeydown={onSurfaceKeydown}>
-  <!-- Topbar — mirrors WorkspaceTopbar language -->
+  <WorkspaceHeader title={workspaceTitle ?? $ui("Houses")} description={subtitle} {nav} />
+  {#if rootId}
   <div class="family-topbar" role="banner">
     <div class="family-topbar-main">
-      {#if rootId}
         <button
           type="button"
           class="family-topbar-back"
@@ -1098,19 +1101,16 @@ function applyRelationshipDelete(id: string) {
           title={$ui("Back to people and houses")}>
           <ArrowLeft size={15} strokeWidth={1.8} aria-hidden="true" />
         </button>
-      {/if}
       <span class="family-mark" aria-hidden="true"><UsersRound size={16} strokeWidth={1.8} /></span>
       <div class="family-copy">
         <strong>{houseId ? houseName || $ui("House") : rootId ? (people.get(rootId)?.name ?? $ui("Houses")) : $ui("Houses")}</strong>
         <small title={subtitle}>{subtitle}</small>
       </div>
-      {#if nav}<div class="family-topbar-nav">{@render nav()}</div>{/if}
       {#if loading && positioned}
         <span class="topbar-busy" aria-live="polite" aria-label={$ui("Updating family tree")}>
           <span class="busy-dot" aria-hidden="true"></span> {$ui("Updating…")} </span>
       {/if}
     </div>
-    {#if rootId}
       <div class="family-topbar-actions" role="toolbar" aria-label={$ui("Tree view actions")}>
         <div class="toolbar-group" role="group" aria-label={$ui("Navigation")}>
           {#if houseId}
@@ -1263,10 +1263,7 @@ function applyRelationshipDelete(id: string) {
           {/if}
         </div>
       </div>
-    {/if}
   </div>
-
-  {#if rootId}
     <div class="family-subbar" role="toolbar" aria-label={$ui("Tree legend")}>
       <div class="subbar-legend" id="tree-legend">
         <span class="legend-swatch solid"></span> {$ui("Parent")} <span class="legend-swatch dash-adopt"></span> {$ui("Adoptive")} <span class="legend-swatch double"></span> {$ui("Partner")} {#if houseId}
@@ -1593,11 +1590,6 @@ function applyRelationshipDelete(id: string) {
   min-width: 0;
   flex: 0 1 auto;
   gap: 2px;
-}
-.family-topbar-nav {
-  flex: 0 0 auto;
-  min-width: 0;
-  overflow-x: auto;
 }
 .family-copy strong {
   overflow: hidden;

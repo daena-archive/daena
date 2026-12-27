@@ -5,7 +5,7 @@ import { displayLanguage, messages } from "$lib/i18n";
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { manifestText, schemaLabels } from "$lib/i18n/manifest-copy";
 import type { LocationStore } from "$lib/location/location-store.svelte";
-import { PROJECTION_SANDBOXES, type ProjectionSandboxKey } from "$lib/location/projection-sandboxes";
+import { PROJECTION_SANDBOXES } from "$lib/location/projection-sandboxes";
 import {
   project,
   type Entity,
@@ -94,7 +94,6 @@ import ProfileEventChanges from "$lib/lore/ProfileEventChanges.svelte";
 import PaneResizeHandle from "$lib/shell/PaneResizeHandle.svelte";
 import StatusSummary from "$lib/shell/StatusSummary.svelte";
 import SpecializedSurface from "$lib/shell/SpecializedSurface.svelte";
-import WorkspaceTopbar from "$lib/layout/WorkspaceTopbar.svelte";
 import WorkbenchState from "$lib/shell/WorkbenchState.svelte";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
 import SettingsView from "$lib/SettingsView.svelte";
@@ -135,8 +134,6 @@ import {
   ChevronDown,
   ChevronRight,
   TreePine,
-  CalendarRange,
-  Network,
 } from "@lucide/svelte";
 import RichTextEditor from "$lib/editor/RichTextEditor.svelte";
 import "$lib/editor/entry-heading.css";
@@ -480,7 +477,6 @@ let {
 
 /** The icon each projection sandbox shows in its topbar. The table itself lives with the location store. */
 let profileChanges = $state<ReturnType<typeof ProfileEventChanges>>();
-const PROJECTION_ICONS: Record<ProjectionSandboxKey, typeof Network> = { lore: Network, timeline: CalendarRange };
 
 function dismissMapConflict() {
   const mapId = loc.currentMapId();
@@ -1020,6 +1016,7 @@ function observePanel(panel: HTMLElement) {
       onScroll={loc.rememberSpecializedSurfaceScroll}>
       <WikiView
         refreshEpoch={loc.collectionRefreshEpoch}
+        workspaceTitle={workspace.sectionLabel()}
         projectEntries={entities}
         projectName={projectInfo?.name ?? $messages.workspace.project}
         iconForType={workspace.iconForEntityType}
@@ -1060,6 +1057,7 @@ function observePanel(panel: HTMLElement) {
       bind:element={loc.specializedSurfaceElement}
       onScroll={loc.rememberSpecializedSurfaceScroll}>
       <TreeSurface
+        workspaceTitle={workspace.sectionLabel()}
         context={buildModuleContext(housesManifestJson as unknown as ModuleManifest, projectInfo?.root ?? "", {
           availableServices: workspace.enabledServices(),
         })}
@@ -1147,13 +1145,34 @@ function observePanel(panel: HTMLElement) {
       restoreScrollTop={loc.currentSpecializedSurfaceScrollTop()}
       bind:element={loc.specializedSurfaceElement}
       onScroll={loc.rememberSpecializedSurfaceScroll}>
+    {@const graph = loc.projectionSandboxOpen("lore")}
+    {@const loreTypes = new Set(workspace.manifestForWorkspaceSection("lore")?.schemas.flatMap((schema) => schema.entityTypes.map((type) => type.id)))}
+    {@const hasEntries = entities.some((entry) => !entry.deleted && (graph ? loreTypes.has(entry.entity_type ?? "") : entry.entity_type !== "daena.timeline:calendar"))}
+    {@const canCreateEvent = !graph && !projectDiagnostics.length && workspace.contextualTemplateLabel()}
       <section class="projection-sandbox-shell" aria-label={$ui(projection.title)}>
-        <WorkspaceTopbar
-          title={$ui(projection.title)}
-          subtitle={$ui(projection.subtitle)}
-          icon={PROJECTION_ICONS[loc.projectionSandboxKey()!]}
-          nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
-          onBack={() => void loc.closeProjectionView()} />
+        <WorkspaceHeader
+          title={workspace.sectionLabel()}
+          description={$ui(projection.subtitle)}
+          nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}>
+          {#snippet actions()}
+            {#if hasEntries && canCreateEvent}
+              <button class="quiet-button" type="button" onclick={navigation.openContextualCreate}>{$ui("New event")}</button>
+            {/if}
+          {/snippet}
+        </WorkspaceHeader>
+        {#if !hasEntries}
+          <EntityEmptyState workspace title={graph ? $ui("Add Lore entries to see their connections") : $ui("Add an event to start your timeline")}>
+            {#snippet actions()}
+              {#if canCreateEvent}
+                <button class="primary-button" type="button" onclick={navigation.openContextualCreate}>{$ui("New event")}</button>
+              {:else}
+                <button class="primary-button" type="button" onclick={() => void loc.closeProjectionView()}>
+                  {graph ? $ui("Go to Library") : $ui("Go to Events")}
+                </button>
+              {/if}
+            {/snippet}
+          </EntityEmptyState>
+        {:else}
         {#key `${projection.pluginId}:${projection.viewId}:${loc.projectionSandboxOpen("lore") ? loc.collectionRefreshEpoch : 0}`}
           {#key shownWebviewInstance}
             <SandboxView
@@ -1165,6 +1184,7 @@ function observePanel(panel: HTMLElement) {
               prepareMount={webviews.prepareUnpooledMount} />
           {/key}
         {/key}
+        {/if}
       </section>
     </SpecializedSurface>
   {:else if loc.sandboxView && loc.sandboxView.renderer !== "maps"}

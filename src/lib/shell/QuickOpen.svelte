@@ -96,7 +96,17 @@ function handleKeydown(event: KeyboardEvent) {
   }
   trapModalTab(event, dialog);
 }
+function enterHint(intent: OpenIntent, mac: boolean) {
+  if (intent === "new-tab") return mac ? ["⌘↵", "Command+Enter"] : ["Ctrl+Enter", "Control+Enter"];
+  if (intent === "side") return mac ? ["⌥↵", "Option+Enter"] : ["Alt+Enter", "Alt+Enter"];
+  return ["↵", "Enter"];
+}
 </script>
+
+{#snippet enter(intent: OpenIntent)}
+  {@const [keys, words] = enterHint(intent, isMac)}
+  <kbd aria-hidden="true">{keys}</kbd><span class="sr-only">{$ui(words)}</span>
+{/snippet}
 
 <div class="quick-open-backdrop" role="presentation" onclick={onClose}>
   <div
@@ -197,10 +207,11 @@ function handleKeydown(event: KeyboardEvent) {
         </div>{/if}
     </div>
     <footer>
-      <span><kbd>↑</kbd><kbd>↓</kbd> {$ui("Navigate")}</span><span><kbd>↵</kbd> {$ui("Open")}</span><span
-        >{isMac ? $ui("⌘↵ new tab") : $ui("Ctrl+↵ new tab")}</span>
+      <span><kbd aria-hidden="true">↑</kbd><kbd aria-hidden="true">↓</kbd><span class="sr-only">{$ui("Up")} / {$ui("Down")}</span> {$ui("Navigate")}</span>
+      <span>{@render enter("current")} {$ui("Open")}</span>
+      <span>{@render enter("new-tab")} {$ui("New tab")}</span>
       {#if supportsSide(orderedItems[activeIndex])}
-        <span><kbd>{isMac ? $ui("Option+Enter") : $ui("Alt+Enter")}</kbd> {ENTITY_ACTIONS.openToSide}</span>
+        <span>{@render enter("side")} {$ui(ENTITY_ACTIONS.openToSide)}</span>
       {/if}
       <span><kbd>{$ui("Esc")}</kbd> {$ui("Close")}</span>
     </footer>
@@ -403,7 +414,7 @@ footer {
   color: var(--secondary-ink);
   font: var(--type-secondary);
 }
-footer span {
+footer > span {
   display: flex;
   align-items: center;
   gap: 4px;

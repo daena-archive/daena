@@ -200,7 +200,9 @@ assert.match(quickOpen, /role="combobox"/);
 assert.match(quickOpen, /aria-activedescendant/);
 assert.match(quickOpen, /trapModalTab/);
 assert.match(quickOpen, /onSelect\(item, "side"\)/);
-assert.match(quickOpen, /isMac \? \$ui\("Option\+Enter"\) : \$ui\("Alt\+Enter"\)/);
+assert.match(quickOpen, /"⌥↵", "Option\+Enter".*"Alt\+Enter"/);
+assert.match(quickOpen, /"⌘↵", "Command\+Enter".*"Ctrl\+Enter"/);
+assert.match(quickOpen, /class="sr-only">\{\$ui\(words\)\}/);
 
 const resizeHandle = components.get("src/lib/shell/PaneResizeHandle.svelte");
 assert.match(resizeHandle, /ArrowLeft|ArrowRight/);

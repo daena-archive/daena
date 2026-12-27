@@ -43,7 +43,7 @@ const start = $derived(draft.sections.find((s) => s.id === "start")!);
 const section = $derived(draft.sections.find((s) => s.id === active) ?? start);
 const titles = $derived({
   widgets: $ui("Add a widget"), button: item ? $ui("Edit button") : $ui("Add button"), remove: $ui("Remove widget"),
-  layout: $ui("Customize Home"), section: $ui("Edit section"),
+  layout: $ui("Customize Home"), section: $ui("Edit {0}", heading(section)),
   choose: $ui("Quick access templates"), shortcut: $ui("Edit shortcut"),
 });
 const help = $derived({
@@ -318,7 +318,7 @@ function shortcut(entry: Destination) {
         {@const items = section.items}
         <div class="line group">
           {#if section.kind === "templates"}
-            <h3>{$ui("Templates")}</h3>
+            <h3>{$ui("Quick access templates")}</h3>
             <button type="button" onclick={() => show("choose")}><Plus size={14} /> {$ui("Choose templates")}</button>
           {:else}
             <h3>{$ui("Buttons")}</h3>
@@ -349,10 +349,10 @@ function shortcut(entry: Destination) {
     {:else if view === "shortcut" && item}
       {@const target = resolve(item)}
       <label>{$ui("Shortcut label")}
-        <input class="control-field" type="text" placeholder={target?.label} bind:value={item.label} />
+        <input class="control-field" type="text" placeholder={$ui("Use template name")} bind:value={item.label} />
       </label>
-      <p>{target?.label ?? $ui("Destination unavailable")}</p>
       {#if !target}
+        <p>{$ui("Destination unavailable")}</p>
         <button type="button" onclick={() => show("choose")}>{$ui("Choose templates")}</button>
       {/if}
       <HomeIconPicker label={$ui("Shortcut icon")} bind:value={item.icon} />

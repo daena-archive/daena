@@ -399,7 +399,7 @@ function open(recent: ProjectHomeRecent, event: MouseEvent) {
     {:else if rows.length}
       <section class="start" aria-labelledby="{id}-{section.id}">
         {@render sectionHeading(section)}
-        {#if section.id === "start" && empty && creation.canLinkPerson}
+        {#if section.id === "start" && !empty && creation.canLinkPerson}
           <p>{$ui("Link a character to your draft by typing @ and their name.")}</p>
         {/if}
         <div class="rows" inert={!!draft}>

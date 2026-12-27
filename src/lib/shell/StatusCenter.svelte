@@ -1,6 +1,6 @@
 <script lang="ts">
 import { ui } from "$lib/i18n/ui";
-import { Activity, AlertTriangle, Check, ChevronRight, LoaderCircle, RefreshCw, X } from "@lucide/svelte";
+import { Activity, AlertTriangle, Check, ChevronRight, History, LoaderCircle, RefreshCw, X } from "@lucide/svelte";
 
 export type StatusCenterTone = "neutral" | "success" | "busy" | "warning" | "danger";
 export type StatusCenterItem = {
@@ -124,7 +124,8 @@ $effect(() => {
               >{#if item.tone === "busy"}<LoaderCircle
                   class="spin"
                   size={14} />{:else if item.tone === "danger" || item.tone === "warning"}<AlertTriangle
-                  size={14} />{:else}<Check size={14} />{/if}</span>
+                  size={14} />{:else if item.tone === "success"}<Check size={14} />
+              {:else if item.id === "snapshot"}<History size={14} />{/if}</span>
             <div>
               <strong>{item.label}</strong>
               <p>{item.detail}</p>
@@ -261,6 +262,7 @@ $effect(() => {
   background: var(--surface-warm);
   color: var(--ink-muted);
 }
+.item-mark:empty { background: transparent; }
 .status-item.success .item-mark {
   background: var(--theme-success-bg, var(--accent-bg));
   color: var(--success);

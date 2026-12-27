@@ -62,6 +62,7 @@ destination. Canceling leaves the launcher and project files unchanged.
 need review. **Data & recovery** opens import, export and backup tools.
 Snapshot history has its own status, including setup, changes and conflicts.
 A current checkpoint makes no claim about snapshots or external backups.
+In **Project status**, **Set up Snapshots** opens the setup page.
 If Daena cannot read history, open **Snapshots** to check again.
 
 In **Advanced**, reviewing portable files shows **Files match** only when
@@ -145,7 +146,9 @@ Optimistic-concurrency failures use the machine code `revision-conflict`.
 **Customize Home** opens a live preview and a draft for this project folder
 on this device. Select a section to change its title, heading icon and contents.
 Drag sections and shortcuts or use the arrows to reorder them. Clearing a label
-or choosing the default icon restores the inherited value. **Save layout**
+or choosing **Use default** for the icon restores the inherited value without
+changing the destination. The @ tip appears on Home only when there’s a person
+to link and a manuscript template is available. **Save layout**
 applies the draft. **Cancel** on the layout discards it. **Back** and **Done**
 return from a section to the draft. Escape backs out one level. Closing
 customization with unsaved layout or note edits offers **Keep editing**,
@@ -566,7 +569,8 @@ is missing and leaves the current entry open.
 ### Side-by-side tabs
 
 For entries, map features and destinations, Quick Open offers **Open to the
-side** on the highlighted result. Use Option+Enter on macOS or Alt+Enter
+side** on the highlighted result. For **New tab**, use Command+Enter on macOS
+or Ctrl+Enter on Windows and Linux. For **Open to the side**, use Option+Enter on macOS or Alt+Enter
 on Windows and Linux. Both routes follow the [same rules](TABS.md#open-a-location)
 for an entry already open in another group.
 

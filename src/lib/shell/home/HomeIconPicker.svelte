@@ -1,48 +1,59 @@
 <script lang="ts">
-import { Minus } from "@lucide/svelte";
 import { ui } from "$lib/i18n/ui";
 import { CATALOG_ICON_OPTIONS, type CatalogIconId } from "$lib/entity-icons/catalog";
 
 let { label, value = $bindable() }: { label: string; value?: CatalogIconId } = $props();
-const choices: CatalogIconId[] = [
-  "manuscript", "person", "place", "library", "reference", "anchor", "ship", "compass",
-  "map", "mountain", "forest", "calendar", "journey", "scroll", "artifact", "faction",
-  "crown", "castle", "star", "heart", "vision", "key", "collection", "object",
-  "group", "language", "world", "concept", "encounter", "event", "era", "culture",
+const groups: { label: string; icons: CatalogIconId[] }[] = [
+  { label: "Writing", icons: ["manuscript", "library", "reference", "scroll", "collection", "language", "concept", "vision"] },
+  { label: "People and places", icons: ["person", "group", "faction", "culture", "place", "castle", "forest", "mountain"] },
+  { label: "Time and travel", icons: ["calendar", "event", "era", "journey", "encounter", "map", "compass", "world"] },
+  { label: "Objects", icons: ["object", "artifact", "key", "anchor", "ship", "crown", "star", "heart"] },
 ];
 </script>
 
 <fieldset>
   <legend>{label}</legend>
-  <button type="button" title={$ui("Use default icon")} aria-label={$ui("Use default icon")}
-    aria-pressed={!value} onclick={() => value = undefined}>
-    <Minus size={17} aria-hidden="true" />
+  <button type="button" class="default" aria-pressed={!value} onclick={() => value = undefined}>
+    {$ui("Use default")}
   </button>
-  {#each choices as id}
-    {@const option = CATALOG_ICON_OPTIONS.find((item) => item.id === id)!}
-    {@const Icon = option.component}
-    <button type="button" title={$ui(option.label)} aria-label={$ui(option.label)}
-      aria-pressed={value === id} onclick={() => value = id}>
-      <Icon size={17} aria-hidden="true" />
-    </button>
+  {#each groups as group}
+    <div class="category">{$ui(group.label)}</div>
+    <div class="choices">
+      {#each group.icons as id}
+      {@const option = CATALOG_ICON_OPTIONS.find((item) => item.id === id)!}
+      {@const Icon = option.component}
+      <button type="button" title={$ui(option.label)} aria-label={$ui(option.label)}
+        aria-pressed={value === id} onclick={() => value = id}>
+        <Icon size={17} aria-hidden="true" />
+      </button>
+      {/each}
+    </div>
   {/each}
 </fieldset>
 
 <style>
 fieldset {
+  container: icons / inline-size;
   margin: 22px 0 0;
   padding: 0;
   border: none;
   min-width: 0;
+}
+.default { padding-inline: 12px; }
+.category { margin-block: 12px 6px; color: var(--secondary-ink); font: var(--type-secondary); }
+.choices {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(max(40px, var(--control-min-height)), 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
+}
+@container icons (min-width: 400px) {
+  .choices { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 }
 legend { font-weight: 650; padding: 0 0 8px; }
 button {
   display: grid;
   place-items: center;
-  min-height: max(40px, var(--control-min-height));
+  min-height: var(--control-min-height);
   border-radius: var(--control-radius);
   background: var(--surface);
   color: var(--secondary-ink);

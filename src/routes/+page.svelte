@@ -1210,7 +1210,7 @@ function homeCreation(): HomeCreation {
     templates,
     shortcuts,
     hasTemplates: templates.length > 0,
-    canLinkPerson: canLinkPersonFromWriting() &&
+    canLinkPerson: canLinkPersonFromWriting() && entities.some((entry) => !entry.deleted && entry.entity_type === PERSON_TYPE) &&
       options.some(({ module, template }) => module.id === "daena.writing" && isManuscriptType(template.entityType)),
   };
 }
@@ -3420,9 +3420,9 @@ function statusCenterItems(): StatusCenterItem[] {
             gitStatus.canonical_changes.length,
           )}`
         : $ui("Set up project history when you are ready to preserve milestones."),
-    tone: conflicts || gitStatus?.canonical_changes.length ? "warning" : "neutral",
+    tone: conflicts || (gitStatus?.repository && gitStatus.canonical_changes.length) ? "warning" : "neutral",
     popoverOnly: !conflicts,
-    actionLabel: $ui("Open Snapshots"),
+    actionLabel: gitStatus && !gitStatus.repository ? $ui("Set up Snapshots") : $ui("Open Snapshots"),
     onAction: () => openStatusDestination("snapshots"),
   });
 

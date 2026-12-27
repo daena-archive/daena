@@ -110,10 +110,11 @@ function shell(names, overrides) {
     templates: [template("place", "Place"), { ...template("person", "NPC"), description: "Author copy" }],
   };
   const writing = { id: "daena.writing", enabled: true, templates: [template("manuscript", "Manuscript", "writing")] };
+  const people = [];
   const route = shell(["createOptions", "homeCreation", "templateActionName", "canLinkPersonFromWriting"], {
     modules: [lore, writing],
     $manifestText: (module) => module,
-    entities: [],
+    entities: people,
     PERSON_TYPE: "daena.lore:person",
     isManuscriptType: (type) => type === "daena.writing:manuscript",
     isBundledLabel: (_module, _kind, _id, label) => !["NPC", "Author copy"].includes(label),
@@ -127,7 +128,11 @@ function shell(names, overrides) {
   assert.equal(start.templates.map((item) => item.name).join(), "Place,NPC,Manuscript");
   assert.equal(start.shortcuts[1].key, "daena.lore:person");
   assert.equal(start.shortcuts[1].description, "Author copy");
-  assert.equal(start.canLinkPerson, true);
+  assert.equal(start.canLinkPerson, false);
+  people.push({ entity_type: "daena.lore:person", deleted: true });
+  assert.equal(route.homeCreation().canLinkPerson, false);
+  people[0].deleted = false;
+  assert.equal(route.homeCreation().canLinkPerson, true);
   lore.enabled = false;
   assert.equal(route.homeCreation().shortcuts.length, 1);
   assert.equal(route.homeCreation().canLinkPerson, false);

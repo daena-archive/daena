@@ -6170,5 +6170,10 @@
   "Files match": "ファイルは一致しています",
   "Back up and refresh files": "バックアップしてファイルを更新",
   "The portable files match your saved work. Daena will back up both copies in {0}, write the local version to disk and update the file inventory.": "ポータブルファイルは保存済みの内容と一致しています。両方のコピーを {0} にバックアップし、ローカル版をディスクに書き込み、ファイル一覧を更新します。",
-  "Saved to this project": "このプロジェクトに保存済み"
+  "Saved to this project": "このプロジェクトに保存済み",
+  "Use default": "既定に戻す",
+  "Use template name": "テンプレート名を使う",
+  "People and places": "人物と場所",
+  "Time and travel": "時間と旅",
+  "Objects": "物"
 }

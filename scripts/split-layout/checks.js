@@ -487,7 +487,7 @@ async function projectHome() {
       fits(".project-home");
       fits(".shortcut");
       check(!!pane.querySelector(".continue") === !!count, "only continue an existing entry");
-      check(!!pane.querySelector(".start p") === !count, "only show the first entry tip on empty Home");
+      check(!!pane.querySelector(".start p") === !!count, "hide the character tip on empty Home");
       check(!!pane.querySelector(".edits") === (count > 1), "no empty recent edits section");
       check(pane.querySelectorAll(".recent").length === Math.max(0, recents.length - 1), "deduplicated recent edits");
       check(!get(".counts").innerText.includes("0"), "no zero totals");

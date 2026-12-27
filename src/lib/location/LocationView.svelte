@@ -491,7 +491,7 @@ function mapConflictDetail(detail: unknown): { path?: string } {
 }
 
 let searching = $derived(Boolean(loc.collectionQuery.textSearch.trim()));
-let noMatches = $derived(searching && loc.collectionConfirmed && !loc.collectionPage.total);
+let noMatches = $derived(searching && loc.collectionConfirmed && !loc.collectionLoading && !loc.collectionPage.total);
 const workspaceStart = $derived(
   loc.collectionConfirmed &&
     !loc.selected &&
@@ -501,9 +501,8 @@ const workspaceStart = $derived(
     !loc.documentConflict &&
     !searching &&
     !loc.collectionQuery.excludedTypes.length &&
-    !loc.collectionLoading &&
     !loc.collectionError &&
-    workspace.collectionIsEmpty(),
+    (workspace.manuscriptStructureMode() ? !loc.manuscriptOutline.length : !loc.collectionPage.total),
 );
 const startCopy = $derived.by(() => {
   if (loc.section === "lore") return {
@@ -1308,6 +1307,9 @@ function observePanel(panel: HTMLElement) {
           : loc.section === "timeline"
             ? $ui("Show timeline guide")
             : $ui("Show guide")} />
+    {/if}
+    {#if workspaceStart && (loc.collectionLoading || loc.manuscriptOutlineLoading)}
+      <div class="search-announcement" role="status">{$messages.workspace.loading(collectionLabel())}</div>
     {/if}
     {#if workspaceStart && loc.section === "writing" && (loc.writingView === "manuscripts" || loc.writingView === "reference")}
       <WritingStart

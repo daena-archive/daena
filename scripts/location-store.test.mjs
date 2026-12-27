@@ -1936,6 +1936,11 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   assert.equal(store.collectionConfirmed, false, "clearing search invalidates results before the next render");
   store.setCollectionSearch("annie");
 
+  store.bumpCollectionRefresh();
+  flushSync();
+  assert.equal(store.collectionLoading, true);
+  assert.equal(store.collectionConfirmed, true, "a background refresh keeps the same result mounted");
+
   // A scope change resets the page index; a plain page change does not.
   store.collectionQuery.page = 2;
   flushSync();

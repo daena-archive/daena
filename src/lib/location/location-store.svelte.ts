@@ -466,6 +466,12 @@ export class LocationStore {
   // Effects run after render. A cleared search or changed tab must not briefly
   // display the previous query's empty result as a fresh collection.
   private confirmedScope = $state<string | null>(null);
+  private readonly outlineMode = $derived(
+    this.section === "writing" &&
+      this.writingView === "manuscripts" &&
+      this.collectionQuery.viewMode === "grouped" &&
+      !this.collectionQuery.textSearch.trim(),
+  );
   private readonly currentCollectionScope = $derived.by(() => {
     const entityTypes = collectionEntityTypes({
       entityTypes: new Set(this.ctx.sectionEntityTypes()),
@@ -482,7 +488,8 @@ export class LocationStore {
       this.collectionQuery.excludedTypes,
     ]);
   });
-  readonly collectionConfirmed = $derived(this.confirmedScope === this.currentCollectionScope);
+  private readonly resultScope = $derived((this.outlineMode ? "outline" : "page") + this.currentCollectionScope);
+  readonly collectionConfirmed = $derived(this.confirmedScope === this.resultScope);
 
   // A workbench keeps the same query while visiting other sections. History
   // restores a new query with its own explicit scroll and page instead.
@@ -785,22 +792,19 @@ export class LocationStore {
         const excludedEntityTypes = [...this.collectionQuery.excludedTypes];
         const sortField = this.collectionQuery.sortField;
         const sortDirection = this.collectionQuery.sortDir;
-        const scope = this.currentCollectionScope;
+        const scope = this.resultScope;
         const request = ++this.collectionRequest;
-        this.confirmedScope = null;
+        // A background refresh of the same collection must not unmount a
+        // dialog's return target. Only invalidate a different or failed result.
+        if (!active || !untrack(() => this.collectionConfirmed)) this.confirmedScope = null;
         this.searchIndex = 0;
         this.collectionError = "";
-        const structureOutline =
-          this.section === "writing" &&
-          this.writingView === "manuscripts" &&
-          this.collectionQuery.viewMode === "grouped" &&
-          !this.collectionQuery.textSearch.trim();
         if (!active) {
           this.collectionPage = emptyEntityPage();
           this.collectionLoading = false;
           return;
         }
-        if (structureOutline) {
+        if (this.outlineMode) {
           this.collectionLoading = false;
           return;
         }
@@ -836,6 +840,7 @@ export class LocationStore {
               })
               .catch((cause) => {
                 if (request !== this.collectionRequest) return;
+                this.confirmedScope = null;
                 this.collectionPage = emptyEntityPage();
                 this.collectionError = friendlyError(cause);
               })
@@ -964,7 +969,7 @@ export class LocationStore {
           this.manuscriptOutlineLoading = false;
           return;
         }
-        const scope = this.currentCollectionScope;
+        const scope = this.resultScope;
         if (entityTypes.length === 0) {
           this.confirmedScope = scope;
           this.manuscriptOutline = [];
@@ -1006,6 +1011,7 @@ export class LocationStore {
             for (const entity of items) this.ctx.upsertEntityInCache(entity);
           } catch (cause) {
             if (request !== this.manuscriptOutlineRequest) return;
+            this.confirmedScope = null;
             this.collectionError = friendlyError(cause);
             this.manuscriptOutline = [];
             this.manuscriptOutlineEntities = [];

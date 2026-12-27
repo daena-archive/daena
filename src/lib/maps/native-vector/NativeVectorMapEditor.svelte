@@ -450,6 +450,7 @@ const objectUrls: string[] = [];
 let featureLinks = $state(new Map<string, { entityId: string; locationId: string; label: string | null }>());
 let linkAnchors = $state(new Map<string, MapAnchor>());
 let layersFieldRevision = "";
+let linkTool = $state<HTMLButtonElement>();
 let linkPanelOpen = $state(false);
 let linkCompleted = $state(false);
 let linkArming = $state(false);
@@ -3195,6 +3196,7 @@ function onKey(event: KeyboardEvent) {
   if (event.key === "Escape" && linkPanelOpen) {
     event.preventDefault();
     closeLinkPanel();
+    linkTool?.focus();
     return;
   }
   if (event.key === "Escape" && fullscreen) {
@@ -3414,7 +3416,7 @@ onMount(() => {
             aria-label={$ui("Layers and properties")}
             aria-expanded={panelOpen}
             title={$ui("Layers and properties")}
-            onclick={() => (showPanel = !panelOpen)}><Layers {...iconProps} /></button>
+            onclick={() => (showPanel = !panelOpen)}><Layers {...iconProps} /><span class="tool-label">{$ui("Layers")}</span></button>
         {/if}
         {#if physicalMap && studioSupported}
           <div class="map-mode-switch" role="group" aria-label={$ui("Map view")}>
@@ -3439,14 +3441,15 @@ onMount(() => {
             class="icon-button"
             class:active={linkArming || linkPanelOpen}
             aria-pressed={linkArming || linkPanelOpen}
-            aria-label={linkArming ? $ui("Click map to choose a location") : $ui("Link location")}
+            bind:this={linkTool}
+            aria-label={$ui("Link location")}
             title={frame?.draft
               ? $ui("Save the canvas before linking")
               : linkArming
                 ? $ui("Click map to choose a location")
                 : $ui("Link location")}
             disabled={!!frame?.draft || !mapId || picking || !!sketch}
-            onclick={() => requestLinkFromToolbar()}><Link2 {...iconProps} /></button>
+            onclick={() => requestLinkFromToolbar()}><Link2 {...iconProps} /><span class="link-label">{$ui("Link location")}</span></button>
         {/if}
         {#if !studioOpen}
           <button
@@ -3455,14 +3458,14 @@ onMount(() => {
             aria-label={$ui("Add layer")}
             title={$ui("Add layer")}
             disabled={busy || !!sketch || layers.length >= VECTOR_MAX_LAYERS}
-            onclick={() => addLayer()}><SquarePlus {...iconProps} /></button>
+            onclick={() => addLayer()}><SquarePlus {...iconProps} /><span class="tool-label">{$ui("Add layer")}</span></button>
           <button
             type="button"
             class="icon-button save"
             aria-label={busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}
             title={busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}
             disabled={busy || !!sketch || (!frame?.draft && !dirty)}
-            onclick={() => void save()}><Save {...iconProps} /></button>
+            onclick={() => void save()}><Save {...iconProps} /><span class="tool-label">{$ui(busy ? "Saving…" : dirty || frame?.draft ? "Save" : "Saved")}</span></button>
         {/if}
         {#if studioOpen}
           <button
@@ -3516,6 +3519,26 @@ onMount(() => {
           >{#if fullscreen}<Minimize2 {...iconProps} />{:else}<Maximize2 {...iconProps} />{/if}</button>
       </div>
     </WorkspaceTopbar>
+    {#if linkPanelOpen && mapId && !studioOpen}
+      <MapLocationLinkPanel
+        docked
+        inert={atlasOpen || busy || loadFailed}
+        {mapId}
+        bind:anchor={linkAnchor}
+        arming={linkArming}
+        onclose={() => {
+          closeLinkPanel();
+          linkTool?.focus();
+        }}
+        onresnap={() => {
+          linkArming = true;
+          editor?.setMode("static");
+        }}
+        {linkEdits}
+        {changeLocation}
+        onlinked={() => (linkCompleted = true)}
+        {onopen} />
+    {/if}
     {#if conflict}
       <p class="error" role="alert">
         {$ui("This map changed elsewhere. Export a recovery copy of your draft, keep editing or reload the saved map.")}
@@ -4852,20 +4875,6 @@ onMount(() => {
               </div>
             {/if}
           </div>
-          {#if linkPanelOpen && mapId}
-            <MapLocationLinkPanel
-              {mapId}
-              bind:anchor={linkAnchor}
-              arming={linkArming}
-              onclose={closeLinkPanel}
-              onresnap={() => {
-                linkArming = true;
-              }}
-              {linkEdits}
-              {changeLocation}
-              onlinked={() => (linkCompleted = true)}
-              {onopen} />
-          {/if}
         </div>
       {:else if studioOpen && mapId}
         <div class="canvas" role="group" aria-label={$ui("Atlas Studio")}>
@@ -5111,21 +5120,6 @@ onMount(() => {
           {:else}
             {@render mapSurface()}
           {/if}
-          {#if linkPanelOpen && mapId}
-            <MapLocationLinkPanel
-              {mapId}
-              bind:anchor={linkAnchor}
-              arming={linkArming}
-              onclose={closeLinkPanel}
-              onresnap={() => {
-                linkArming = true;
-                editor?.setMode("static");
-              }}
-              {linkEdits}
-              {changeLocation}
-              onlinked={() => (linkCompleted = true)}
-              {onopen} />
-          {/if}
         </div>
       {/if}
     </div>
@@ -5166,6 +5160,21 @@ onMount(() => {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+}
+.header-actions button.icon-button:has(.link-label, .tool-label) {
+  width: auto;
+  padding-inline: 9px;
+  gap: 6px;
+  font-weight: 600;
+}
+@container map-editor (max-width: 860px) {
+  .tool-label {
+    display: none;
+  }
+  .header-actions button.icon-button:has(.tool-label) {
+    padding-inline: 0;
+    width: 34px;
+  }
 }
 .map-mode-switch {
   display: inline-flex;

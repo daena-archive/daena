@@ -21,6 +21,8 @@ let {
   mapId,
   anchor = $bindable<MapAnchor | null>(null),
   arming = false,
+  docked = false,
+  inert = false,
   seedName = "",
   seedRole = "",
   onclose,
@@ -33,6 +35,8 @@ let {
   mapId: string;
   anchor?: MapAnchor | null;
   arming?: boolean;
+  docked?: boolean;
+  inert?: boolean;
   seedName?: string;
   seedRole?: string;
   onclose: () => void;
@@ -101,7 +105,7 @@ async function refreshCreateTypes() {
 }
 
 function anchorLabel(value: MapAnchor | null): string {
-  if (!value) return arming ? $ui("Click the map to choose a location") : $ui("Nothing selected");
+  if (!value) return $ui("Nothing selected");
   if (value.kind === "provider-feature") return `${value.featureKind} ${value.featureId}`.trim();
   if (value.kind === "point") return $ui("Point ({0}, {1})", value.point[0].toFixed(3), value.point[1].toFixed(3));
   if (value.kind === "path") return $ui("Path ({0} points)", value.points.length);
@@ -313,34 +317,32 @@ $effect(() => {
 });
 </script>
 
-<aside class="map-link-panel" aria-label={$ui("Link location")}>
+<aside class="map-link-panel" class:docked {inert} aria-label={$ui("Link location")}>
   <header>
-    <div>
-      <span>{$ui("Link location")}</span>
-      <strong>{anchorLabel(anchor)}</strong>
-    </div>
-    <button type="button" class="quiet" aria-label={$ui("Close link panel")} onclick={onclose}>×</button>
+    <strong role="status">{arming || !anchor ? $ui("Choose a point or feature on the map.") : anchorLabel(anchor)}</strong>
+    <button type="button" class="quiet-button" disabled={busy} onclick={onclose}>
+      {arming || !anchor ? $ui("Cancel") : $ui("Close")}
+    </button>
   </header>
 
-  {#if arming || !anchor}
-    <p class="hint">{$ui("Click the map to choose a location.")}</p>
-  {/if}
-
   {#if !arming && anchor}
-    {#if anchor.kind !== "provider-feature"}
-      <div class="coords">
-        <label>{$ui("X")}<input type="number" min="0" max="1" step="any" bind:value={pointX} /></label>
-        <label>{$ui("Y")}<input type="number" min="0" max="1" step="any" bind:value={pointY} /></label>
-      </div>
-      <div class="row">
-        <button type="button" class="quiet" onclick={applyCoordinates}>{$ui("Apply coordinates")}</button>
-        {#if pendingCoordinates}<button type="button" class="quiet" onclick={() => fillCoordinates(anchor)}
-            >{$ui("Reset coordinates")}</button
-          >{/if}
-        <button type="button" class="quiet" onclick={onresnap}>{$ui("Use map click")}</button>
-      </div>
-    {/if}
+    <div class="target">
+      <label class="stack">{$ui("Role")}<input type="text" maxlength="64" bind:value={role} /></label>
+      {#if anchor.kind !== "provider-feature"}
+        <div class="coords">
+          <label>{$ui("X")}<input type="number" min="0" max="1" step="any" bind:value={pointX} /></label>
+          <label>{$ui("Y")}<input type="number" min="0" max="1" step="any" bind:value={pointY} /></label>
+        </div>
+        <div class="row">
+          <button type="button" class="quiet-button" onclick={applyCoordinates}>{$ui("Apply coordinates")}</button>
+          {#if pendingCoordinates}<button type="button" class="quiet-button" onclick={() => fillCoordinates(anchor)}
+              >{$ui("Reset coordinates")}</button
+            >{/if}
+          <button type="button" class="quiet-button" onclick={onresnap}>{$ui("Use map click")}</button>
+        </div>
+      {/if}
 
+    </div>
     {#if contextualExisting.length > 0}
       <div class="existing-links" aria-label={$ui("Links at this location")}>
         {#each contextualExisting as pin (pin.id)}
@@ -352,80 +354,82 @@ $effect(() => {
             <div class="row">
               {#if onopen}<button
                   type="button"
-                  class="quiet"
+                  class="quiet-button"
                   disabled={busy || pin.resolution === "unresolved"}
                   onclick={() => onopen?.(pin.entityId)}>{$ui("Open")}</button
                 >{/if}
-              <button type="button" class="quiet" disabled={busy} onclick={() => void unlink(pin)}>{$ui("Unlink")}</button>
+              <button type="button" class="quiet-button" disabled={busy} onclick={() => void unlink(pin)}>{$ui("Unlink")}</button>
             </div>
           </div>
         {/each}
       </div>
     {/if}
 
-    <label class="stack">{$ui("Role")}<input type="text" maxlength="64" bind:value={role} /></label>
 
-    <div class="mode-row" role="group" aria-label={$ui("Link mode")}>
-      <button type="button" class:active={mode === "existing"} onclick={() => (mode = "existing")}>{$ui("Existing")}</button>
-      <button type="button" class:active={mode === "create"} onclick={() => (mode = "create")}>{$ui("Create")}</button>
-    </div>
-
-    {#if mode === "existing"}
-      <input type="search" placeholder={$ui("Search entities…")} bind:value={search} />
-      <div class="entity-list" role="listbox" aria-label={$ui("Entities")}>
-        {#if entities.length === 0}
-          <p>{search.trim() ? $ui("No matching entities.") : $ui("No entities to link yet.")}</p>
-        {:else}
-          {#each entities as entity (entity.id)}
-            <button
-              type="button"
-              role="option"
-              aria-selected={entity.id === selectedEntityId}
-              class:selected={entity.id === selectedEntityId}
-              onclick={() => (selectedEntityId = entity.id)}>
-              <strong>{entity.name}</strong>
-              <small>{entityTypeLabel(entity.entity_type)}</small>
-            </button>
-          {/each}
-        {/if}
+    <div class="destination">
+      <div class="mode-row" role="group" aria-label={$ui("Link mode")}>
+        <button type="button" class="quiet-button" class:active={mode === "existing"} onclick={() => (mode = "existing")}>{$ui("Existing")}</button>
+        <button type="button" class="quiet-button" class:active={mode === "create"} onclick={() => (mode = "create")}>{$ui("Create")}</button>
       </div>
-      <button
-        type="button"
-        class="primary"
-        disabled={busy || !anchor || !selectedEntityId || pendingCoordinates || duplicate}
-        onclick={() => void linkExisting()}>{$ui("Link entity")}</button>
-    {:else}
-      <p class="hint">{$ui("The new entry saves immediately. Undo and Discard affect its map link only.")}</p>
-      <input
-        type="text"
-        placeholder={role === "lake"
-          ? $ui("Lake name")
-          : role === "river"
-            ? $ui("River name")
-            : role === "landmass"
-              ? $ui("Landmass name")
-              : role === "city"
-                ? $ui("City name")
-                : role === "province"
-                  ? $ui("Province name")
-                  : $ui("New entry name")}
-        maxlength="120"
-        bind:value={createName} />
-      {#if createTypes.length === 0}
-        <p class="hint">{$ui("Enable a lore module with entity types to create entries from the map.")}</p>
+
+      {#if mode === "existing"}
+        <input type="search" aria-label={$ui("Search entities…")} placeholder={$ui("Search entities…")} bind:value={search} />
+        <div class="entity-list" role="listbox" aria-label={$ui("Entities")}>
+          {#if entities.length === 0}
+            <p>{search.trim() ? $ui("No matching entities.") : $ui("No entities to link yet.")}</p>
+          {:else}
+            {#each entities as entity (entity.id)}
+              <button
+                type="button"
+                role="option"
+                aria-selected={entity.id === selectedEntityId}
+                class:selected={entity.id === selectedEntityId}
+                onclick={() => (selectedEntityId = entity.id)}>
+                <strong>{entity.name}</strong>
+                <small>{entityTypeLabel(entity.entity_type)}</small>
+              </button>
+            {/each}
+          {/if}
+        </div>
+        <button
+          type="button"
+          class="primary-button"
+          disabled={busy || !anchor || !selectedEntityId || pendingCoordinates || duplicate}
+          onclick={() => void linkExisting()}>{$ui("Link entity")}</button>
       {:else}
-        <select bind:value={createType} aria-label={$ui("Entity type")}>
-          {#each createTypes as option (option.value)}
-            <option value={option.value}>{$schemaLabels.type(option.value, option.label)}</option>
-          {/each}
-        </select>
+        <p class="hint">{$ui("The new entry saves immediately. Undo and Discard affect its map link only.")}</p>
+        <input
+          type="text"
+          aria-label={$ui("New entry name")}
+          placeholder={role === "lake"
+            ? $ui("Lake name")
+            : role === "river"
+              ? $ui("River name")
+              : role === "landmass"
+                ? $ui("Landmass name")
+                : role === "city"
+                  ? $ui("City name")
+                  : role === "province"
+                    ? $ui("Province name")
+                    : $ui("New entry name")}
+          maxlength="120"
+          bind:value={createName} />
+        {#if createTypes.length === 0}
+          <p class="hint">{$ui("Enable a lore module with entity types to create entries from the map.")}</p>
+        {:else}
+          <select bind:value={createType} aria-label={$ui("Entity type")}>
+            {#each createTypes as option (option.value)}
+              <option value={option.value}>{$schemaLabels.type(option.value, option.label)}</option>
+            {/each}
+          </select>
+        {/if}
+        <button
+          type="button"
+          class="primary-button"
+          disabled={busy || !anchor || pendingCoordinates || !createName.trim() || !createType}
+          onclick={() => void createAndLink()}>{$ui("Create and link")}</button>
       {/if}
-      <button
-        type="button"
-        class="primary"
-        disabled={busy || !anchor || pendingCoordinates || !createName.trim() || !createType}
-        onclick={() => void createAndLink()}>{$ui("Create and link")}</button>
-    {/if}
+    </div>
   {/if}
 
   {#if pendingCoordinates && !status}<p role="status">{$ui("Apply or reset the coordinates before linking.")}</p>{/if}
@@ -439,161 +443,111 @@ $effect(() => {
   z-index: 6;
   top: 70px;
   right: 14px;
-  display: flex;
-  width: min(300px, calc(100% - 28px));
+  display: grid;
+  width: min(340px, calc(100% - 28px));
   max-height: calc(100% - 90px);
-  flex-direction: column;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   overflow: auto;
-  padding: 12px;
-  border: 1px solid rgb(255 255 255 / 18%);
-  border-radius: 10px;
-  background: rgb(32 40 36 / 96%);
-  color: #f4f1ea;
-  box-shadow: 0 8px 24px #0005;
-  font:
-    12px system-ui,
-    sans-serif;
+  padding: 0 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.map-link-panel.docked {
+  position: static;
+  z-index: auto;
+  width: auto;
+  max-height: min(38%, 320px);
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--selection-bg);
 }
 header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-header span {
-  display: block;
-  opacity: 0.7;
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-header strong {
-  display: block;
-  margin-top: 3px;
-  font:
-    600 13px system-ui,
-    sans-serif;
-}
-.coords {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-.row,
-.mode-row {
-  display: flex;
-  gap: 6px;
-}
-.stack,
-label {
-  display: grid;
-  gap: 4px;
-}
-input,
-select {
-  --control-min-height: 32px;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 7px 8px;
-  border: 1px solid rgb(255 255 255 / 20%);
-  border-radius: 7px;
-  background: #1b2420;
-  color: #f4f1ea;
-  font:
-    12px system-ui,
-    sans-serif;
-}
-.entity-list {
-  max-height: 240px;
-  min-height: 120px;
-  overflow: auto;
-  padding: 4px;
-  border: 1px solid rgb(255 255 255 / 20%);
-  border-radius: 7px;
-  background: #1b2420;
-}
-.entity-list p,
-.hint,
-.status {
-  margin: 0;
-  opacity: 0.8;
-  font-size: 11px;
-}
-.entity-list button,
-.existing-row {
-  display: block;
-  width: 100%;
-  margin: 0 0 3px;
-  padding: 8px 9px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #f4f1ea;
-  text-align: left;
-  font:
-    12px system-ui,
-    sans-serif;
-  cursor: pointer;
-}
-.entity-list button.selected {
-  background: rgb(213 171 108 / 28%);
-}
-.entity-list strong,
-.existing-row strong {
-  display: block;
-  font-size: 12px;
-}
-.entity-list small,
-.existing-row small {
-  opacity: 0.7;
-}
-.existing-row {
+  position: sticky;
+  top: 0;
+  background: inherit;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  cursor: default;
+  gap: 12px;
+  padding-top: 8px;
 }
-button.quiet,
-button.primary,
-.mode-row button {
-  appearance: none;
-  border-radius: 7px;
+header button {
+  flex-shrink: 0;
+}
+.row, .mode-row, .coords, .target, .destination, .existing-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.target {
+  align-items: end;
+}
+label {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 96px;
+  min-width: 0;
+}
+.stack, .coords, .destination input, select {
+  flex: 1 1 180px;
+}
+input, select {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-min-height);
+  box-sizing: border-box;
   padding: 6px 8px;
-  font:
-    12px system-ui,
-    sans-serif;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--ink);
+}
+.entity-list {
+  flex: 2 1 240px;
+  max-height: 100px;
+  overflow: auto;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+}
+p {
+  margin: 0;
+  padding: 4px;
+}
+.entity-list button {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  width: 100%;
+  min-height: var(--control-min-height);
+  gap: 6px;
+  padding: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
-button.quiet,
-.mode-row button {
-  flex: 1;
-  border: 1px solid rgb(255 255 255 / 20%);
-  background: transparent;
-  color: #d7ddd6;
+.entity-list button:hover {
+  background: var(--surface-muted);
 }
-.mode-row button.active,
-button.primary {
-  border: 0;
-  background: #d5ab6c;
-  color: #2c4032;
-  font-weight: 700;
+.mode-row button.active, .entity-list button.selected {
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
-button.primary {
-  width: 100%;
-  padding: 8px 10px;
+small {
+  font-size: 12px;
 }
-button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-header > button.quiet {
-  flex: 0 0 auto;
-  width: auto;
-  border: 0;
-  padding: 0;
-  font-size: 16px;
-  line-height: 1;
+.existing-row {
+  justify-content: space-between;
 }
 </style>

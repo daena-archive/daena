@@ -435,18 +435,22 @@ Object.assign(project, {
 let device = { automatic: null, receipts: [], notice: null };
 project.gitBackupStatus = async () => structuredClone(device);
 let stopMonitoring = monitorBackup("/history");
+const overviewUpdates = [];
 const app = mount(Panel, {
   target: document.body,
   props: {
     projectOpen: true,
     aiEnabled: true,
+    onStatusChange: (status) => overviewUpdates.push(status?.repository),
     projectId: "/history",
     onError: (e) => errors.push(e),
     beforeWrite: async () => true,
   },
 });
 await settle();
+assert.deepEqual(overviewUpdates, [false], "mounting Snapshots keeps the previous status until the read completes");
 await click("Enable snapshots");
+assert.equal(overviewUpdates.at(-1), true);
 assert.match(document.body.textContent, /No snapshots yet/);
 assert.equal(document.querySelectorAll(".git-change-list input:checked").length, 2);
 // Change selection both before a request id arrives and after the first token.

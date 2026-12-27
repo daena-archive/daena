@@ -604,7 +604,9 @@ function resetProjectState() {
   historyMessageToken += 1;
   cancelAiMessage();
   aiMessageNotice = "";
-  notifyStatus(null);
+  // Reset this panel's draft without invalidating Overview's last successful
+  // read. The shell clears shared status when it changes projects.
+  status = null;
   preflight = null;
   remotes = [];
   entities = [];
@@ -640,6 +642,7 @@ function resetProjectState() {
 
 async function refresh(resetSelection = false, expectedProjectId = projectId, expectedOpen = projectOpen) {
   const token = ++refreshToken;
+  let historyRead = false;
   destinationResult = null;
   previewToken++;
   previewPath = "";
@@ -653,10 +656,15 @@ async function refresh(resetSelection = false, expectedProjectId = projectId, ex
     const nextTool = await project.gitToolInfo();
     if (token !== refreshToken || expectedProjectId !== projectId) return;
     tool = nextTool;
-    if (!expectedOpen || !nextTool.available) return;
+    if (!expectedOpen) return;
+    if (!nextTool.available) {
+      notifyStatus(null);
+      return;
+    }
 
     const nextStatus = await project.gitStatus(true);
     if (token !== refreshToken || expectedProjectId !== projectId) return;
+    historyRead = true;
     notifyStatus(nextStatus);
     void refreshBackup(expectedProjectId);
     if (nextStatus.repository) {
@@ -693,7 +701,10 @@ async function refresh(resetSelection = false, expectedProjectId = projectId, ex
       selectionProjectId = expectedProjectId;
     }
   } catch (cause) {
-    if (token === refreshToken && expectedProjectId === projectId) loadError = friendly(cause);
+    if (token === refreshToken && expectedProjectId === projectId) {
+      if (!historyRead) notifyStatus(null);
+      loadError = friendly(cause);
+    }
   } finally {
     if (token === refreshToken) loading = false;
   }

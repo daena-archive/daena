@@ -28,6 +28,7 @@ export function changedSettings(before: WorldInput, after: WorldInput) {
 }
 
 export function presetLabel(preset: string) {
+  if (preset === "earthlike") return planetLabels["earth-like"];
   return preset.replaceAll("-", " ").replace(/^./, (first) => first.toUpperCase());
 }
 

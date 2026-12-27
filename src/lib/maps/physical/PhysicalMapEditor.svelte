@@ -440,16 +440,18 @@ onMount(() => {
   <section class="native-vector-editor physical-map-editor" aria-label={$ui("Generate physical map")}>
     <WorkspaceTopbar
       title={$ui("New physical world")}
-      subtitle={reviewing ? $ui("Review map") : $ui("Unsaved preview")}
+      subtitle={reviewing ? $ui("Review map") : candidate ? $ui("Unsaved preview") : ""}
       icon={Mountain}
       backLabel={reviewing ? $ui("Back to preview") : $ui("Back to Maps")}
       onBack={() => (reviewing ? void backToPreview() : oncancel?.())}>
-      <button
-        type="button"
-        class="review-button"
-        bind:this={reviewButton}
-        disabled={!canReview || reviewing}
-        onclick={review}>{$ui("Review map…")} <ArrowRight size={15} aria-hidden="true" /></button>
+      {#if candidate}
+        <button
+          type="button"
+          class="review-button"
+          bind:this={reviewButton}
+          disabled={!canReview || reviewing}
+          onclick={review}>{$ui("Review map…")} <ArrowRight size={15} aria-hidden="true" /></button>
+      {/if}
     </WorkspaceTopbar>
     <div class="physical-layout" class:expanded={expanded && !reviewing}>
       {#if reviewing && candidate}
@@ -583,7 +585,7 @@ onMount(() => {
         </div>
       {/if}
       <div class="physical-main">
-        <div class="physical-statusbar" role="status">
+        <div class="physical-statusbar" role="status" hidden={!candidate && !running && !notice && !rendererError}>
           {#if candidate}
             <span class="physical-status-progress"
               >{$ui("Seed {0} · {1} · {2}", candidate.input.seed, $ui(presetLabel(candidate.input.settings.preset)), candidate.input.settings
@@ -598,8 +600,6 @@ onMount(() => {
             {#if expired}<strong>{$ui("Preview expired. Regenerate to review.")}</strong>{/if}
             {#if changes.length}<strong>{$ui("Previous preview · Changed {0}", changes.join(", "))}</strong>
             {:else if invalid}<strong>{$ui("Previous preview · {0}", $ui(invalid))}</strong>{/if}
-          {:else if !running}
-            <span class="physical-status-progress">{$ui("Choose your settings and generate a preview.")}</span>
           {/if}
           {#if running}
             <div class="physical-map-stage">
@@ -619,40 +619,43 @@ onMount(() => {
                 onclick={() => changeDisplay(display)}>{$ui("Redraw preview")}</button
               >{/if}
           {/if}
-          <div class="physical-map-help-anchor">
-            {#if helpOpen}
-              <button type="button" class="physical-map-help-backdrop" aria-label={$ui("Close help")} onclick={closeHelp}
-              ></button>
-            {/if}
-            <button
-              type="button"
-              class="physical-map-help"
-              class:unread={!helpSeen}
-              aria-expanded={helpOpen}
-              aria-controls="physical-map-help-panel"
-              aria-label={$ui("About this world")}
-              onclick={toggleHelp}>?</button>
-            {#if helpOpen}
-              <div
-                id="physical-map-help-panel"
-                class="physical-map-help-panel"
-                role="dialog"
-                aria-labelledby="physical-map-help-title"
-                aria-modal="false">
-                <strong id="physical-map-help-title">{$ui("About this world")}</strong>
-                <p>
-                  {$ui("This view is the generated world at the chosen resolution. Creating a map saves these coasts, elevation, climate, ice, rivers, and hazards as the map’s physical shape. Pan and zoom to explore before creating a map.")}
-                </p>
-                <p class="physical-map-help-note">
-                  {$ui("You can’t edit the base world directly; copy any region into an editable layer to change it. Planet settings drive temperature and seasons; results are generated world physics, not precise scientific prediction.")}
-                </p>
-                <button type="button" class="physical-map-help-dismiss" onclick={closeHelp}>{$ui("Got it")}</button>
-              </div>
-            {/if}
-          </div>
+          {#if candidate}
+            <div class="physical-map-help-anchor">
+              {#if helpOpen}
+                <button type="button" class="physical-map-help-backdrop" aria-label={$ui("Close help")} onclick={closeHelp}
+                ></button>
+              {/if}
+              <button
+                type="button"
+                class="physical-map-help"
+                class:unread={!helpSeen}
+                aria-expanded={helpOpen}
+                aria-controls="physical-map-help-panel"
+                aria-label={$ui("About this world")}
+                onclick={toggleHelp}>?</button>
+              {#if helpOpen}
+                <div
+                  id="physical-map-help-panel"
+                  class="physical-map-help-panel"
+                  role="dialog"
+                  aria-labelledby="physical-map-help-title"
+                  aria-modal="false">
+                  <strong id="physical-map-help-title">{$ui("About this world")}</strong>
+                  <p>
+                    {$ui("This view is the generated world at the chosen resolution. Creating a map saves these coasts, elevation, climate, ice, rivers, and hazards as the map’s physical shape. Pan and zoom to explore before creating a map.")}
+                  </p>
+                  <p class="physical-map-help-note">
+                    {$ui("You can’t edit the base world directly; copy any region into an editable layer to change it. Planet settings drive temperature and seasons; results are generated world physics, not precise scientific prediction.")}
+                  </p>
+                  <button type="button" class="physical-map-help-dismiss" onclick={closeHelp}>{$ui("Got it")}</button>
+                </div>
+              {/if}
+            </div>
+          {/if}
         </div>
         <PhysicalWorldView
           {raster}
+          failed={!!notice || !!rendererError}
           {products}
           {display}
           {busy}
@@ -790,6 +793,7 @@ onMount(() => {
 .coverage {
   font-variant-numeric: tabular-nums;
 }
+.physical-statusbar[hidden],
 .setup[hidden],
 .setup-panel[hidden] {
   display: none;

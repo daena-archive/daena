@@ -32,6 +32,7 @@ import {
 
 let {
   raster,
+  failed,
   products,
   display,
   busy,
@@ -45,6 +46,7 @@ let {
   onerror,
 }: {
   raster: HTMLCanvasElement | null;
+  failed: boolean;
   products: Products | null;
   display: Display;
   busy: boolean;
@@ -275,7 +277,7 @@ $effect(() => {
       </div>
     </div>
   {/if}
-  <div class="frame">
+  <div class="frame" class:unloaded={!products}>
     <!-- OpenLayers needs a focusable target for its keyboard pan and zoom interactions. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
@@ -288,7 +290,7 @@ $effect(() => {
         if (e.key === "Enter" && editor) inspect(editor.currentView().center);
       }}>
     </div>
-    {#if !products && !busy}
+    {#if !products && !busy && !failed}
       <div class="empty">{$ui("Generate a preview to explore the terrain and climate.")}</div>
     {/if}
     {#if tool && products}
@@ -505,6 +507,7 @@ input:focus-visible,
   background: #091625;
   overflow: hidden;
 }
+.frame.unloaded { background: var(--surface-muted); }
 .viewport {
   flex: 1;
   min-width: 0;

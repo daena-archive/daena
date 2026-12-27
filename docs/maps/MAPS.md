@@ -373,6 +373,8 @@ above the physical base.
 In **Maps → Generate physical world**, **Generate preview** uses the
 displayed settings and seed. **Reroll** in the same position tries a
 different seed with all other settings unchanged. Neither creates a map.
+**Review map** and **About this world** appear with the first preview.
+Before then, expand **Planet → Day and seasons** for year and rotation help.
 
 - **World** and **Planet** keep their positions and edits when a preview
   arrives. World includes the seed and its copy action. To reproduce a world,

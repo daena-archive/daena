@@ -195,7 +195,7 @@ const wait = async (predicate) => {
   }
   assert.fail("Timed out: " + document.body.textContent.slice(-500));
 };
-const ready = () => wait(() => !button("Review map…").disabled);
+const ready = () => wait(() => button("Review map…")?.disabled === false);
 const caption = () => query(".physical-status-progress").textContent;
 const session = new NativeVectorSession();
 const mountEditor = () =>
@@ -212,7 +212,10 @@ const mountEditor = () =>
   });
 const editor = mountEditor();
 flushSync();
-assert(button("Review map…").disabled);
+assert(!button("Review map…"));
+assert(!query(".physical-map-help"));
+assert(query(".physical-statusbar").hidden);
+assert.equal(field("World preset").selectedOptions[0].textContent, "Earth-like");
 assert(!button("Create map"));
 assert.deepEqual(
   [...document.querySelectorAll(".switcher button")].map((b) => b.textContent.trim()),
@@ -281,6 +284,8 @@ assert(button("Review map…").disabled);
 holdFrame = false;
 frame();
 await ready();
+assert(query(".physical-map-help"));
+assert(!query(".physical-statusbar").hidden);
 assert.equal(generated.length, 1);
 assert.equal(generated[0].settings.targetLandFractionPpm, 430000);
 assert.equal(generated[0].settings.planetary.axialTiltMilliDeg, 40000);
@@ -559,7 +564,7 @@ assert.equal(readDraft, null);
 start = null;
 const next = mountEditor();
 flushSync();
-assert(button("Review map…").disabled);
+assert(!button("Review map…"));
 edit("World preset", "frozen");
 click("Generate preview");
 await ready();

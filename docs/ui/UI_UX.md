@@ -56,6 +56,14 @@ See the [development checks](../../README.DEV.md#ui-translation-checks) and
 Daena validates the copy before opening it and refuses to replace an existing
 destination. Canceling leaves the launcher and project files unchanged.
 
+## Project overview
+
+**Project → Overview** shows whether portable files are current, pending or
+need review. **Data & recovery** opens import, export and backup tools.
+Snapshot history has its own status, including setup, changes and conflicts.
+A current checkpoint makes no claim about snapshots or external backups.
+If Daena cannot read history, open **Snapshots** to check again.
+
 ## Appearance
 
 **Settings → General** controls display language, color mode, the application

@@ -218,7 +218,7 @@ assert.match(english, /hint: "Projects are saved in a folder you choose\."/);
 const statusCenter = components.get("src/lib/shell/StatusCenter.svelte");
 assert.match(statusCenter, /aria-live="polite"/);
 assert.match(statusCenter, /prefers-reduced-motion/);
-assert.match(shell, /function inactiveGitStatus/);
+assert.match(shell, /async function refreshGit[\s\S]+?catch [\s\S]+?gitStatus = null/);
 assert.doesNotMatch(shell, /Snapshot status unavailable/);
 
 const workspaceNav = components.get("src/lib/shell/WorkspaceViewNav.svelte");

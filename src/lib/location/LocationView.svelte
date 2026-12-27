@@ -848,10 +848,7 @@ function observePanel(panel: HTMLElement) {
         aiEnabled: projectInfo.aiEnabled,
       }}
       diagnostics={projectDiagnostics}
-      snapshotChangeCount={gitStatus?.canonical_changes.length ?? 0}
-      snapshotConflictCount={gitStatus?.unmerged_paths.length ?? 0}
-      snapshotRepository={gitStatus?.repository ?? false}
-      snapshotBranch={gitStatus?.branch ?? null}
+      {gitStatus}
       {archivedCount}
       onClose={administration.closeAdministrationTab}
       onBeforeNavigate={administration.beforeVisibleProjectNavigate}

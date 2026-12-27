@@ -1,4 +1,12 @@
 {
+  "Could not check history. Open Snapshots to try again.": "履歴を確認できませんでした。スナップショットを開いて再試行してください。",
+  "History is not set up for this project.": "このプロジェクトの履歴は未設定です。",
+  "Project details": "プロジェクトの詳細",
+  "Portable project files are up to date.": "ポータブルプロジェクトファイルは最新です。",
+  "Set up Snapshots": "スナップショットを設定",
+  "The project theme applies only while this project is open.": "このテーマはこのプロジェクトを開いているときにのみ適用されます。",
+  "Theme pack unavailable. Using Default.": "テーマパックを利用できないため、標準テーマを使用しています。",
+  "On": "オン",
   "Applies to all projects on this computer": "この端末のすべてのプロジェクトに適用されます",
   "This project uses its own theme pack setting.": "このプロジェクトには個別のテーマパック設定があります。",
   "Release channel": "リリースチャンネル",

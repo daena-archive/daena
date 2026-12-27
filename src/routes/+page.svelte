@@ -3241,18 +3241,6 @@ async function handleArchiveChanged() {
   await refreshArchivedCount();
 }
 
-function inactiveGitStatus(): GitStatus {
-  return {
-    repository: false,
-    head: null,
-    branch: null,
-    changes: [],
-    canonical_changes: [],
-    staged_canonical_changes: [],
-    unmerged_paths: [],
-  };
-}
-
 async function refreshGit(epoch = projectStatusEpoch) {
   try {
     const status = await project.gitStatus();
@@ -3260,7 +3248,7 @@ async function refreshGit(epoch = projectStatusEpoch) {
     gitStatus = status;
   } catch {
     if (epoch !== projectStatusEpoch) return;
-    gitStatus = inactiveGitStatus();
+    gitStatus = null;
   }
 }
 
@@ -3391,12 +3379,12 @@ function statusCenterItems(): StatusCenterItem[] {
   const conflicts = gitStatus?.unmerged_paths.length ?? 0;
   items.push({
     id: "snapshot",
-    label: conflicts
+    label: !gitStatus ? $ui("Snapshots") : conflicts
       ? $ui("Snapshot conflicts")
       : gitStatus?.repository
         ? $ui("Snapshots ready")
         : $ui("Snapshots not configured"),
-    detail: conflicts
+    detail: !gitStatus ? $ui("Could not check history. Open Snapshots to try again.") : conflicts
       ? $ui(
           conflicts === 1
             ? "{0} unresolved Git conflict. Review it in Snapshots."

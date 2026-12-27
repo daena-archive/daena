@@ -116,6 +116,30 @@ for (const ok of [true, false]) {
   await unmount(app);
 }
 
+const clean = { state: "clean", dirty_count: 0 };
+const history = { repository: true, head: "a123456789abc", branch: "main", canonical_changes: [], unmerged_paths: [] };
+for (const [sync, gitStatus, expected, detail] of [
+  [clean, { ...history, repository: false }, "Checkpoint current", "Set up Snapshots"],
+  [clean, history, "Checkpoint current", "Latest snapshot · a123456789"],
+  [clean, null, "Checkpoint current", "Could not check history"],
+  [{ state: "pending", dirty_count: 2 }, { ...history, unmerged_paths: ["a"] }, "2 portable changes pending", "1 snapshot conflict"],
+  [{ state: "failed", export_error: "Disk full" }, { ...history, head: null }, "Disk full", "No local snapshots yet."],
+]) {
+  const center = mount(ProjectCenter, {
+    target: document.body,
+    props: { summary: { name: "Test", root: "/project", sync }, gitStatus, archivedCount: 3 },
+  });
+  flushSync();
+  const rows = document.querySelectorAll(".status-row");
+  assert.ok(rows[0].textContent.includes(expected), rows[0].textContent);
+  assert.ok(rows[1].textContent.includes(detail), rows[1].textContent);
+  assert.ok([...document.querySelectorAll(".nav-count")].some(count => count.textContent === "3"));
+  rows[0].querySelector("button").click();
+  flushSync();
+  assert.ok(document.body.textContent.includes("Create recovery backup"));
+  await unmount(center);
+}
+
 for (const outcome of ["cancelled", "failed", "restored"]) {
   const center = mount(ProjectCenter, {
     target: document.body,

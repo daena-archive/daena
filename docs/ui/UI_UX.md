@@ -49,6 +49,13 @@ keeps a project override such as Hero. Installed extensions supply their own
 See the [development checks](../../README.DEV.md#ui-translation-checks) and
 [work before a third language](../plans/localization.md).
 
+## Launcher
+
+**Explore Eldermere** asks for a parent folder and creates a separate
+`Eldermere` project there. Choose a location outside existing projects.
+Daena validates the copy before opening it and refuses to replace an existing
+destination. Canceling leaves the launcher and project files unchanged.
+
 ## Appearance
 
 The launcher uses the application theme. An open project can follow that

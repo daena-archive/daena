@@ -92,22 +92,49 @@ pub(super) fn open_project_directory(
     host: &PluginHost,
     path: impl AsRef<Path>,
 ) -> Result<ProjectInfo, CoreError> {
+    core.open_directory_without_flush_with_record_scopes(
+        trusted_shell(),
+        path,
+        project_record_collections(host),
+        &new_project_defaults(host),
+    )
+}
+
+fn new_project_defaults(host: &PluginHost) -> Vec<(&str, bool)> {
     // Leave modules without an override to normal project synchronization.
-    let overrides = host
-        .catalog
+    host.catalog
         .list()
         .filter(|entry| entry.package_root.as_os_str().is_empty())
         .filter_map(|entry| {
             let manifest = &entry.manifest;
             Some((manifest.id.as_str(), manifest.enabled_for_new_projects?))
         })
-        .collect::<Vec<_>>();
-    core.open_directory_without_flush_with_record_scopes(
-        trusted_shell(),
-        path,
-        project_record_collections(host),
-        &overrides,
-    )
+        .collect()
+}
+
+#[tauri::command]
+pub(super) async fn project_create_example_copy(
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    parent: String,
+) -> Result<PathBuf, String> {
+    let plugins = plugins.inner().clone();
+    with_core(state, move |core| {
+        if core.info().is_some() {
+            return Err(CoreError::Conflict(
+                "Close the current project before exploring Eldermere.".into(),
+            ));
+        }
+        let host = plugins
+            .lock()
+            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
+        ProjectStore::create_example_copy(
+            Path::new(&parent),
+            project_record_collections(&host),
+            &new_project_defaults(&host),
+        )
+    })
+    .await
 }
 
 pub(super) fn project_record_collections(host: &PluginHost) -> daena_core::RecordScopes {

@@ -219,8 +219,9 @@ async function restoreRecoveryBackup() {
 async function seedExampleProject() {
   const confirmed = await confirmDialog({
     title: $ui("Add example world?"),
-    message: $ui("This adds Daena's example entries to the current project."),
-    confirmLabel: $ui("Add example world"),
+    message: $ui("This replaces the current project’s entries, links, documents and assets. Use only in a disposable test project."),
+    confirmLabel: $ui("Replace project content"),
+    danger: true,
   });
   if (confirmed) await runAction(onSeedExample, $ui("Example world added."));
 }
@@ -500,7 +501,7 @@ async function seedExampleProject() {
         <details class="raw-controls">
           <summary><FileCog size={15} /> {$ui("Developer fixtures")}</summary>
           <div>
-            <p>{$ui("Add Daena's example content to this project. This is intended for testing authoring flows.")}</p>
+            <p>{$ui("Replace project content with test data. To explore a separate copy, use Explore Eldermere on the launcher.")}</p>
             <button type="button" class="quiet-button" disabled={actionBusy} onclick={() => void seedExampleProject()}
               ><Sparkles size={14} /> {$ui("Add example world")}</button>
           </div>

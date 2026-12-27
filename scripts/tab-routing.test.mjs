@@ -265,6 +265,37 @@ for (const scenario of ["open", "save refused", "leave refused", "redirect"]) {
   }
 }
 
+// Exploring the example must never close or seed an author project.
+for (const scenario of ["cancel", "collision", "open", "already open"]) {
+  const calls = [];
+  const route = shell(["exploreEldermere", "runProjectTransition"], {
+    ready: scenario === "already open",
+    projectTransitionBusy: false,
+    friendlyError: String,
+    project: {
+      pickDirectory: async () => {
+        calls.push("pick");
+        return scenario === "cancel" ? null : "/examples";
+      },
+      createExampleCopy: async (parent) => {
+        calls.push(parent);
+        if (scenario === "collision") throw new Error("occupied");
+        return parent + "/Eldermere";
+      },
+    },
+    openExistingProject: async (path) => calls.push(path),
+  });
+  await route.exploreEldermere();
+  assert.deepEqual(calls, {
+    cancel: ["pick"],
+    collision: ["pick", "/examples"],
+    open: ["pick", "/examples", "/examples/Eldermere"],
+    "already open": [],
+  }[scenario]);
+  assert.equal(route.projectTransitionBusy, false);
+  if (scenario === "collision") assert.match(route.error, /occupied/);
+}
+
 // A native checkpoint can fail after the editor guards approve departure.
 // Keep the active session usable and allow a second attempt.
 for (const name of ["closeProject", "openRecentProject", "pickAndOpenProject", "restoreRecoveryBackup"]) {

@@ -124,7 +124,8 @@ import {
 import { ENTITY_ACTIONS } from "$lib/entity-lifecycle/vocabulary.ts";
 import {
   Pencil,
-  Map as MapIcon,
+  BookOpen,
+  ArrowRight,
   PanelLeft,
   LayoutGrid,
   Plus,
@@ -133,8 +134,6 @@ import {
   ListFilter,
   ChevronDown,
   ChevronRight,
-  UsersRound,
-  Sword,
   TreePine,
   CalendarRange,
   Network,
@@ -351,6 +350,7 @@ interface Props {
     handleArchiveChanged: () => Promise<void>;
     openExternalImport: () => Promise<void>;
     seedExample: () => Promise<void>;
+    exploreEldermere: () => Promise<void>;
     rebuildSearchIndex: () => Promise<void>;
     importPortableCheckpoint: () => Promise<void>;
     flushSnapshotDrafts: () => Promise<boolean>;
@@ -964,18 +964,14 @@ function observePanel(panel: HTMLElement) {
   {:else if !ready}
     <section class="welcome">
       <div class="welcome-copy">
-        <span class="overline">{$messages.welcome.overline}</span>
-        <h1>{$messages.welcome.heading}<br /><em>{$messages.welcome.emphasis}</em></h1>
+        <h1>Daena Archive</h1>
         <p>{$messages.welcome.description}</p>
-      </div>
-      <div class="welcome-map" aria-hidden="true">
-        <span class="map-marker marker-atlas"><MapIcon size={21} strokeWidth={1.65} /></span>
-        <span class="map-marker marker-people"><UsersRound size={21} strokeWidth={1.65} /></span>
-        <span class="map-marker marker-sword"><Sword size={21} strokeWidth={1.65} /></span>
-        <span class="map-marker marker-tree"><TreePine size={21} strokeWidth={1.65} /></span>
-      </div>
-      <div class="art-card">
-        <span>{$ui("ELDERMERE")}</span><strong>{$messages.welcome.artLine1}<br />{$messages.welcome.artLine2}</strong><small>{$messages.welcome.fragments}</small>
+        <div class="example">
+          <button type="button" aria-describedby="example-description" onclick={administration.exploreEldermere}>
+            <BookOpen size={18} /> {$messages.welcome.explore} <ArrowRight size={15} />
+          </button>
+          <p id="example-description">{$messages.welcome.copy}</p>
+        </div>
       </div>
     </section>
   {:else if loc.projectHomeOpen}
@@ -2676,30 +2672,17 @@ function observePanel(panel: HTMLElement) {
   overflow: hidden;
 }
 .welcome {
-  position: relative;
-  isolation: isolate;
   min-height: 100vh;
-  overflow: hidden;
   display: flex;
   align-items: center;
-  padding: clamp(60px, 8vh, 100px) clamp(38px, 6vw, 96px);
-  background: var(--theme-warning-bg, #f6f2ea) url("/hero.png") center / cover no-repeat;
-}
-.welcome::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background: linear-gradient(90deg, rgba(250, 247, 240, 0.58) 0%, rgba(250, 247, 240, 0.18) 36%, transparent 58%);
-}
-:global(:root[data-theme="dark"]) .welcome::after {
-  background: linear-gradient(90deg, rgba(14, 23, 20, 0.9) 0%, rgba(14, 23, 20, 0.64) 38%, rgba(14, 23, 20, 0.12) 68%);
+  padding: 48px clamp(38px, 6.5vw, 96px);
+  background:
+    linear-gradient(90deg, var(--canvas), color-mix(in srgb, var(--canvas) 92%, transparent) max(31%, 390px), transparent max(58%, 610px)),
+    url("/hero.png") center / cover no-repeat;
 }
 .welcome-copy {
-  position: relative;
-  z-index: 2;
-  width: min(44%, 500px);
+  width: min(100%, 320px);
+  overflow-wrap: anywhere;
 }
 .overline,
 .panel-kicker {
@@ -2710,94 +2693,39 @@ function observePanel(panel: HTMLElement) {
   letter-spacing: 0.18em;
 }
 .welcome h1 {
-  margin: 20px 0 18px;
+  margin: 0 0 14px;
   color: var(--ink);
-  font: 500 clamp(48px, 6vw, 78px)/0.98 var(--font-display);
+  font: 500 3.125rem/1.15 var(--font-display);
   letter-spacing: -0.04em;
 }
-.welcome h1 em {
-  color: var(--accent);
-  font-style: italic;
-}
 .welcome p {
-  max-width: 380px;
+  max-width: 300px;
   margin: 0;
-  color: var(--ink-soft);
-  font-size: 16px;
-  line-height: 1.7;
+  color: var(--secondary-ink);
+  font-size: 1rem;
+  line-height: 1.6;
 }
-.welcome-map {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
+.example {
+  max-width: 300px;
+  margin-top: 34px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-strong);
 }
-.map-marker {
-  position: absolute;
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border: 1px solid rgba(93, 83, 65, 0.14);
-  border-radius: 50%;
-  background: rgba(255, 253, 247, 0.96);
-  color: var(--accent);
-  box-shadow: 0 9px 24px rgba(52, 50, 40, 0.16);
+.example button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0;
+  border: none;
+  min-height: var(--control-min-height);
+  background: transparent;
+  color: var(--link-ink);
+  text-align: start;
+  font: 650 0.9375rem/1.4 var(--font-body);
+  cursor: pointer;
 }
-.marker-atlas {
-  top: 10%;
-  left: 67%;
-  background: #294a39;
-  color: #f4efe5;
-}
-.marker-people {
-  top: 25%;
-  left: 56%;
-  background: #b87a3d;
-  color: #fff9ee;
-}
-.marker-sword {
-  top: 54%;
-  left: 49%;
-}
-.marker-tree {
-  top: 74%;
-  left: 56%;
-  background: var(--accent-dark);
-  color: #f4efe5;
-}
-.art-card {
-  position: absolute;
-  top: 41%;
-  right: 11%;
-  z-index: 2;
-  width: 260px;
-  padding: 25px 25px 22px;
-  border: 1px solid color-mix(in srgb, var(--line-strong) 72%, transparent);
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--surface) 93%, transparent);
-  box-shadow: 0 18px 42px rgba(40, 48, 38, 0.18);
-  backdrop-filter: blur(4px);
-}
-.art-card span,
-.art-card small {
-  display: block;
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-}
-.art-card strong {
-  display: block;
-  margin: 16px 0 28px;
-  color: var(--ink);
-  font: 500 21px/1.2 var(--font-display);
-}
-.art-card small {
-  color: var(--ink-faint);
-  font-weight: 500;
-  letter-spacing: 0;
-}
+.example button:hover { text-decoration: underline; }
+.example p { padding-inline-start: 29px; font-size: 0.8125rem; }
 .workspace-grid.language-surface,
 .workspace-grid.writing-surface {
   flex: 1 1 auto;
@@ -3771,47 +3699,13 @@ function observePanel(panel: HTMLElement) {
 }
 @container workbench (max-width: 760px) {
   .welcome {
-    min-height: 720px;
     align-items: flex-start;
-    padding: 55px 24px;
-    background-position: 61% center;
+    padding: 48px 24px;
+    background:
+      linear-gradient(var(--canvas), color-mix(in srgb, var(--canvas) 92%, transparent) 330px, transparent 560px),
+      url("/hero.png") 62% center / cover no-repeat;
   }
-  .welcome::after {
-    background: linear-gradient(180deg, rgba(250, 247, 240, 0.96) 0%, rgba(250, 247, 240, 0.78) 36%, transparent 68%);
-  }
-  .welcome-copy {
-    width: 100%;
-    max-width: 460px;
-  }
-  .welcome h1 {
-    font-size: 52px;
-  }
-  .map-marker {
-    transform: scale(0.84);
-  }
-  .marker-atlas {
-    top: 46%;
-    left: 72%;
-  }
-  .marker-people {
-    top: 57%;
-    left: 48%;
-  }
-  .marker-sword {
-    top: 72%;
-    left: 18%;
-  }
-  .marker-tree {
-    top: 84%;
-    left: 37%;
-  }
-  .art-card {
-    top: auto;
-    right: 24px;
-    bottom: 48px;
-    width: 235px;
-    padding: 21px;
-  }
+  .welcome h1 { font-size: clamp(2rem, 8vw, 3rem); }
   .editor-header h2 {
     font-size: 24px;
   }
@@ -4215,16 +4109,6 @@ function observePanel(panel: HTMLElement) {
 }
 
 @container workbench (max-width: 760px) {
-  .welcome {
-    min-height: 680px;
-    padding-top: 42px;
-  }
-  .welcome h1 {
-    font-size: clamp(43px, 13vw, 56px);
-  }
-  .welcome p {
-    font-size: 14px;
-  }
   .workspace-grid {
     gap: 12px;
     padding: 0 17px 25px;
@@ -4242,34 +4126,6 @@ function observePanel(panel: HTMLElement) {
   }
 }
 
-@container workbench (max-width: 430px) {
-  .welcome {
-    min-height: 650px;
-    padding: 38px 18px;
-  }
-  .welcome h1 {
-    font-size: clamp(40px, 12vw, 50px);
-  }
-  .welcome p {
-    max-width: 34ch;
-  }
-  .marker-sword {
-    left: 8%;
-  }
-  .marker-tree {
-    left: 31%;
-  }
-  .art-card {
-    right: 18px;
-    bottom: 34px;
-    width: 218px;
-    padding: 18px;
-  }
-  .art-card strong {
-    margin: 13px 0 20px;
-    font-size: 18px;
-  }
-}
 .map-reconcile-notice {
   min-width: 0;
   overflow: hidden;

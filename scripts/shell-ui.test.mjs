@@ -213,7 +213,7 @@ assert.match(projectSwitcher, /\$messages\.projectSwitcher\.hint/);
 const english = await read("src/lib/i18n/en.ts");
 assert.match(english, /create: "New project"/);
 assert.match(english, /open: "Open folder"/);
-assert.match(english, /hint: "Projects live in a folder on disk\."/);
+assert.match(english, /hint: "Projects are saved in a folder you choose\."/);
 
 const statusCenter = components.get("src/lib/shell/StatusCenter.svelte");
 assert.match(statusCenter, /aria-live="polite"/);

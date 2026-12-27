@@ -120,6 +120,7 @@ export const project = {
   openDefault: () => invoke<void>("project_open_default"),
   open: (path: string) => invoke<void>("project_open", { path }),
   openDirectory: (path: string) => invoke<ProjectInfo>("project_open_directory", { path }),
+  createExampleCopy: (parent: string) => invoke<string>("project_create_example_copy", { parent }),
   pickDirectory: (title?: string) =>
     invoke<DialogSelection>("plugin:dialog|open", {
       options: { directory: true, multiple: false, ...(title ? { title } : {}) },

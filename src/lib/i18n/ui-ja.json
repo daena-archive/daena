@@ -1,4 +1,9 @@
 {
+  "This replaces the current project’s entries, links, documents and assets. Use only in a disposable test project.": "現在のプロジェクトの項目、リンク、文書、素材を置き換えます。破棄してもよいテスト用プロジェクトでのみ使用してください。",
+  "Replace project content with test data. To explore a separate copy, use Explore Eldermere on the launcher.": "プロジェクトの内容をテストデータに置き換えます。別のコピーを開くには起動画面の「Eldermere を探索」を使ってください。",
+  "Replace project content": "プロジェクトの内容を置き換える",
+  "Creating a copy of Eldermere…": "Eldermere のコピーを作成中…",
+  "Choose where to create the Eldermere folder": "Eldermere フォルダーを作成する場所を選択",
   "Read {0}’s page": "{0} のページを読む",
   "Lore index": "伝承の索引",
   "All pages": "すべてのページ",

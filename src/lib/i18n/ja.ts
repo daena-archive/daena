@@ -23,13 +23,9 @@ export const ja = {
     close: "プロジェクトを閉じる",
   },
   welcome: {
-    overline: "空想の世界を育てる、自分だけの場所",
-    heading: "物語の舞台となる",
-    emphasis: "世界をつくろう。",
-    description: "登場人物、土地、勢力、歴史を、自分の端末でひとつの世界にまとめましょう。",
-    artLine1: "王国が忘れたことを",
-    artLine2: "海は覚えている。",
-    fragments: "断片 · 12",
+    description: "原稿や登場人物、場所をひとつのプロジェクトフォルダーにまとめられます。",
+    explore: "Eldermere を探索",
+    copy: "サンプルプロジェクトのコピーを開きます。",
   },
   settings: {
     application: "アプリケーション",

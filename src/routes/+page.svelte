@@ -3666,6 +3666,16 @@ async function pickAndOpenProject(intent: "create" | "open") {
   }
 }
 
+async function exploreEldermere() {
+  if (ready || projectTransitionBusy) return;
+  await runProjectTransition($ui("Creating a copy of Eldermere…"), async () => {
+    const parent = await project.pickDirectory($ui("Choose where to create the Eldermere folder"));
+    if (typeof parent !== "string" || !parent || ready) return;
+    const copy = await project.createExampleCopy(parent);
+    await openExistingProject(copy);
+  });
+}
+
 async function createProjectDirectory() {
   await pickAndOpenProject("create");
 }
@@ -6323,6 +6333,7 @@ function locationActions(loc: LocationStore) {
       handleArchiveChanged,
       openExternalImport,
       seedExample,
+      exploreEldermere,
       rebuildSearchIndex,
       importPortableCheckpoint,
       flushSnapshotDrafts: () => locations.flushDrafts(),

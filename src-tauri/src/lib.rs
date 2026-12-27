@@ -955,6 +955,7 @@ pub fn run() {
             project_open,
             project_open_directory,
             project_new,
+            project_create_example_copy,
             project_close,
             app_close::app_close_ack,
             app_close::app_close_confirm,

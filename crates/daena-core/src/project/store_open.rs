@@ -64,6 +64,53 @@ impl ProjectStore {
         ))
     }
 
+    /// Materialize the built-in example in a private store. The fixture replaces
+    /// records, so never run it on a user-supplied folder or the active store.
+    pub fn create_example_copy(
+        parent: &Path,
+        records: crate::RecordScopes,
+        defaults: &[(&str, bool)],
+    ) -> Result<PathBuf, CoreError> {
+        let parent = parent.canonicalize()?;
+        for directory in parent.ancestors() {
+            for marker in ["project.json", ".daena", "daena.sqlite"] {
+                if directory.join(marker).try_exists()? {
+                    return Err(CoreError::Validation(
+                        "Choose a folder outside an existing project.".into(),
+                    ));
+                }
+            }
+        }
+        let destination = parent.join("Eldermere");
+        if destination.try_exists()? {
+            return Err(CoreError::Conflict(
+                "Eldermere already exists here. Choose another folder.".into(),
+            ));
+        }
+        let stage = tempfile::Builder::new()
+            .prefix(".daena-example-")
+            .tempdir_in(&parent)?;
+        let copy = stage.path().join("Eldermere");
+        {
+            let mut store = Self::open_directory_with_modules(&copy, records, defaults)?;
+            store.seed_example()?;
+            store.flush_checkpoint("create example")?;
+            store.trusted_checkpoint(&copy)?;
+            crate::storage::FilesystemRepository::open(&copy)?
+                .scan_with_record_scopes(&store.project_record_collections)?;
+        }
+        // Publish on the same volume only after the writer and its lock have closed.
+        #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+        {
+            use rustix::fs::{renameat_with, RenameFlags, CWD};
+            renameat_with(CWD, &copy, CWD, &destination, RenameFlags::NOREPLACE)
+                .map_err(std::io::Error::from)?;
+        }
+        #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+        std::fs::rename(copy, &destination)?;
+        Ok(destination)
+    }
+
     pub fn open_directory(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         Self::open_directory_with_project_records(path, &[])
     }

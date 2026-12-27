@@ -6891,6 +6891,52 @@ fn seed_example_is_repeatable_after_modules_are_initialized() {
 }
 
 #[test]
+fn example_copy_is_distinct_recoverable_and_never_replaces_a_project() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let create = |path: &std::path::Path| {
+        ProjectStore::create_example_copy(
+            path,
+            crate::RecordScopes::default(),
+            &[("daena.maps", true)],
+        )
+    };
+    let path = create(first.path()).unwrap();
+    let project = ProjectStore::open_directory(&path).unwrap();
+    let original = project.list_entities().unwrap();
+    assert_eq!(original.len(), 25);
+    assert_eq!(project.info().unwrap().name, "Eldermere");
+    let metadata = std::fs::read(path.join("project.json")).unwrap();
+    assert!(create(first.path()).is_err());
+    assert!(create(&path.join(".daena")).is_err());
+    assert!(!path.join(".daena/Eldermere").exists());
+    assert_eq!(std::fs::read(path.join("project.json")).unwrap(), metadata);
+    let other = ProjectStore::open_directory(create(second.path()).unwrap()).unwrap();
+    assert!(other
+        .list_entities()
+        .unwrap()
+        .iter()
+        .all(|entry| original.iter().all(|old| old.id != entry.id)));
+    drop(project);
+    std::fs::remove_dir_all(path.join(".daena")).unwrap();
+    let restored = ProjectStore::open_directory(path).unwrap();
+    assert_eq!(restored.list_entities().unwrap().len(), original.len());
+    assert!(restored.get_entity(&original[0].id).unwrap().is_some());
+}
+
+#[test]
+fn example_copy_preserves_occupied_and_invalid_destinations() {
+    let parent = tempfile::tempdir().unwrap();
+    let file = parent.path().join("Eldermere");
+    std::fs::write(&file, "existing work").unwrap();
+    for path in [parent.path(), file.as_path()] {
+        assert!(ProjectStore::create_example_copy(path, Default::default(), &[]).is_err());
+    }
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "existing work");
+    assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn seed_example_survives_reopen() {
     let root = std::env::temp_dir().join(format!("daena-seed-example-{}", Uuid::new_v4()));
     let mut store = ProjectStore::open_directory(&root).unwrap();

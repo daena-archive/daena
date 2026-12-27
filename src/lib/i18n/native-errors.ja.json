@@ -1,4 +1,7 @@
 {
+  "Choose a folder outside an existing project.": "既存のプロジェクトの外にあるフォルダーを選択してください。",
+  "Eldermere already exists here. Choose another folder.": "ここにはすでに Eldermere があります。別のフォルダーを選択してください。",
+  "Close the current project before exploring Eldermere.": "Eldermere を開く前に現在のプロジェクトを閉じてください。",
   "invalid translation locale: {0}": "翻訳ファイルの言語タグを確認してください：{0}",
   "invalid translation catalog {0}: {1}": "翻訳ファイル {0} を読み込めません：{1}",
   "plugin translations exceed 1 MiB": "プラグインの翻訳ファイルは合計1 MiBまでです。",

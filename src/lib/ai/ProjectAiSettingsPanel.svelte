@@ -1,6 +1,6 @@
 <script lang="ts">
 import { ui } from "$lib/i18n/ui";
-import { Bot, Plus, Sparkles, Trash2 } from "@lucide/svelte";
+import { ChevronRight, Plus, Trash2 } from "@lucide/svelte";
 import ImageProviderSettingsCard from "$lib/ai/ImageProviderSettingsCard.svelte";
 import {
   mergePromptTemplates,
@@ -18,6 +18,7 @@ import ProviderConnections from "./ProviderConnections.svelte";
 import type { AiSettings, ConnectionActions } from "$lib/project/types";
 
 let {
+  projectName,
   enabled,
   provider,
   imageProvider,
@@ -43,6 +44,7 @@ let {
   onAiIndexCancel,
   onTemplatesChange,
 }: {
+  projectName: string;
   enabled: boolean;
   provider: AiProviderSettings;
   imageProvider: ImageProviderSettings;
@@ -58,7 +60,7 @@ let {
   aiIndexBusy: boolean;
   aiIndexMessage: string;
   templates: PromptTemplate[];
-  onToggleAi: (enabled: boolean) => void;
+  onToggleAi: (enabled: boolean) => void | Promise<void>;
   onProviderChange: (key: keyof AiProviderSettings, value: string | string[] | number | boolean) => void;
   onImageChange: (key: keyof ImageProviderSettings, value: string | boolean) => void;
   onConnect: () => void;
@@ -68,6 +70,17 @@ let {
   onAiIndexCancel: () => void;
   onTemplatesChange: (templates: PromptTemplate[]) => void;
 } = $props();
+
+let toggling = $state(false);
+async function toggleAi() {
+  if (toggling) return;
+  toggling = true;
+  try {
+    await onToggleAi(!enabled);
+  } finally {
+    toggling = false;
+  }
+}
 
 const messages = $derived(provider.adapter === "anthropic-compatible");
 const nativeStructured = $derived(provider.capabilities.includes("text.generate.structured"));
@@ -195,29 +208,15 @@ function statusCopy() {
 </script>
 
 <div class="ai-panel">
-  <div class="section-heading">
-    <span class="heading-icon"><Sparkles size={17} /></span>
-    <div>
-      <span class="kicker">{$ui("INTELLIGENCE")}</span>
-      <h2>{$ui("AI")}</h2>
-      <p>{$ui("Provider, models, and prompt templates for this project. Choose a saved provider or add a new connection.")}</p>
-    </div>
-  </div>
-
-  <section class="operation-card">
+  <section class="ai-state">
     <div class="split-heading">
-      <div>
-        <strong>{$ui("Use AI in this project")}</strong>
-        <p> {$ui("Requests run through this project's provider. Remote providers still need consent before context leaves this machine.")} </p>
-      </div>
-      <span class:ok={enabled} class="state-pill">{enabled ? $ui("Enabled") : $ui("Off")}</span>
-    </div>
-    <div class="action-row">
-      <button type="button" class={enabled ? "quiet-button" : "primary-button"} onclick={() => onToggleAi(!enabled)}>
-        <Bot size={14} />
+      <h2>{$ui(enabled ? "AI is on for {0}" : "AI is off for {0}", projectName)}</h2>
+      <button type="button" class="quiet-button" disabled={toggling} onclick={toggleAi}>
         {enabled ? $ui("Disable AI") : $ui("Enable AI")}
       </button>
     </div>
+    <p>{$ui("AI tools are optional. Sending project text to a remote provider requires separate permission.")}</p>
+    {#if aiIndexMessage}<p role="status">{aiIndexMessage}</p>{/if}
     {#if remote && enabled}
       {@const remoteAccessCopy = $ui("Allow {0} at {1} to receive this project's instructions, selections, snapshot changes and retrieved text.", provider.name || provider.id, "\u0000").split("\u0000")}
       <div class="sub-operation">
@@ -245,255 +244,277 @@ function statusCopy() {
     {/if}
   </section>
 
-  <section class="operation-card">
-    <ProviderConnections {aiSettings} {actions} active={provider} />
-    {#if provider.endpoint}
-      <div class="field-row">
-        <label class="field"
-          >{$ui("Chat model")}
-          <input
-            value={provider.model}
-            list="ai-model-options"
-            placeholder={messages ? $ui("Enter model ID or connect to list models") : $ui("Connect to list models")}
-            oninput={(event) => onProviderChange("model", event.currentTarget.value)} />
-        </label>
-        {#if !messages}
+  <details>
+    <summary>
+      <span><strong>{$ui("Project provider")}</strong>
+        <small>{provider.endpoint
+          ? [provider.name || provider.id, provider.model].filter(Boolean).join(" · ")
+          : $ui("Choose a connection and models for text.")}</small>
+      </span>
+      <ChevronRight size={16} />
+    </summary>
+    <section class="operation-card">
+      <ProviderConnections {aiSettings} {actions} active={provider} />
+      {#if provider.endpoint}
+        <div class="field-row">
           <label class="field"
-            >{$ui("Embedding model")}
+            >{$ui("Chat model")}
             <input
-              value={provider.embeddingModel}
+              value={provider.model}
               list="ai-model-options"
-              placeholder={$ui("Leave blank to reuse chat")}
-              oninput={(event) => onProviderChange("embeddingModel", event.currentTarget.value)} />
+              placeholder={messages ? $ui("Enter model ID or connect to list models") : $ui("Connect to list models")}
+              oninput={(event) => onProviderChange("model", event.currentTarget.value)} />
           </label>
-        {/if}
-      </div>
-      <label class="field"
-        >{$ui("Chat context window (tokens)")}
-        <input
-          type="number"
-          min="1"
-          max="10000000"
-          step="1"
-          placeholder={$ui("Unknown · use host limit")}
-          value={provider.contextWindow || ""}
-          onchange={(event) => {
-            const input = event.currentTarget;
-            if (input.reportValidity()) onProviderChange("contextWindow", input.valueAsNumber || 0);
-          }} />
-        <small>{$ui("Use the loaded model’s window. Changing the chat model or endpoint clears this limit.")}</small>
-      </label>
-      <datalist id="ai-model-options">
-        {#each aiModels as model}<option value={model}></option>{/each}
-      </datalist>
-      <div class="capability-row">
-        {#if !messages}
-          <label class="check-chip">
-            <input
-              type="checkbox"
-              checked={provider.capabilities.includes("text.embed")}
-              onchange={(event) => toggleCapability("text.embed", event.currentTarget.checked)} />
-            {$ui("Embeddings")}
-          </label>
-        {/if}
-        <label class="check-chip">
+          {#if !messages}
+            <label class="field"
+              >{$ui("Embedding model")}
+              <input
+                value={provider.embeddingModel}
+                list="ai-model-options"
+                placeholder={$ui("Leave blank to reuse chat")}
+                oninput={(event) => onProviderChange("embeddingModel", event.currentTarget.value)} />
+            </label>
+          {/if}
+        </div>
+        <label class="field"
+          >{$ui("Chat context window (tokens)")}
           <input
-            type="checkbox"
-            checked={nativeStructured}
-            disabled={!canUseSchema}
-            onchange={(event) => toggleCapability("text.generate.structured", event.currentTarget.checked)} />
-          {$ui("Structured output")}
+            type="number"
+            min="1"
+            max="10000000"
+            step="1"
+            placeholder={$ui("Unknown · use host limit")}
+            value={provider.contextWindow || ""}
+            onchange={(event) => {
+              const input = event.currentTarget;
+              if (input.reportValidity()) onProviderChange("contextWindow", input.valueAsNumber || 0);
+            }} />
+          <small>{$ui("Use the loaded model’s window. Changing the chat model or endpoint clears this limit.")}</small>
         </label>
-        {#if messages && !canUseSchema}
-          <p>
-            {$ui("Connect to check for native structured output. Daena still validates suggestions when using a JSON prompt.")}
-          </p>
-        {/if}
-      </div>
-      <div class="action-row">
-        <button
-          type="button"
-          class="primary-button"
-          disabled={aiModelsBusy || !provider.endpoint.trim()}
-          onclick={onConnect}>
-          {aiModelsBusy ? $ui("Connecting…") : $ui("Connect")}
-        </button>
-        {#if aiStatus || aiModelsMessage}
-          <span class="status-badge" class:ok={statusReady} role="status">{statusCopy()}</span>
-        {/if}
-      </div>
-    {/if}
-  </section>
-
-  {#if enabled && messages}
-    <section class="operation-card">
-      <div>
-        <strong>{$ui("Keyword retrieval")}</strong>
-        <p>{$ui("Anthropic Messages uses keyword search for project context. Semantic indexing is unavailable.")}</p>
-        {#if aiIndexMessage}<p role="status">{aiIndexMessage}</p>{/if}
-      </div>
-    </section>
-  {:else if enabled}
-    <section class="operation-card">
-      <div>
-        <strong>{$ui("Semantic retrieval")}</strong>
-        <label class="check-chip">
-          <input
-            type="checkbox"
-            checked={automatic}
-            disabled={!automatic && !!indexProblem}
-            onchange={(event) => onProviderChange("automaticIndex", event.currentTarget.checked)} />
-          {$ui("Update automatically after saves")}
-        </label>
-        {#if remote}
-          <p>{$ui("Automatic updates send changed text to this provider and may incur charges. Remote consent is required.")}</p>
-        {/if}
-        {#if indexProblem}<p>{$ui(indexProblem)}</p>{/if}
-        <p role="status">
-          {aiIndexStatus?.message ?? aiIndexStatus?.state ?? $ui("Status not checked")}{aiIndexMessage
-            ? ` · ${aiIndexMessage}`
-            : ""}
-        </p>
-      </div>
-      <div class="action-row">
-        <button type="button" class="quiet-button" onclick={onAiIndexRefresh}>{$ui("Refresh")}</button>
-        <button type="button" class="primary-button" disabled={updating || !!indexProblem} onclick={onAiIndexRebuild}
-          >{updating ? $ui("Building index…") : needsRetry ? $ui("Retry indexing") : $ui("Build semantic index")}</button>
-        {#if updating}<button type="button" class="quiet-button" onclick={onAiIndexCancel}>{$ui("Cancel")}</button>{/if}
-      </div>
-    </section>
-  {/if}
-
-  <ImageProviderSettingsCard settings={imageProvider} onChange={(key, value) => onImageChange(key, value)} />
-
-  <section class="operation-card">
-    <div>
-      <strong>{$ui("Prompt templates")}</strong>
-      <p>{$ui("Task instructions sent with each action. Host safety rules stay in Daena and are not editable.")}</p>
-    </div>
-    <div class="template-layout">
-      <nav class="template-list" aria-label={$ui("Prompt templates")}>
-        {#each templateGroups as group}
-          <p class="list-kicker">{group.label}</p>
-          {#each group.items as template}
-            <button
-              type="button"
-              class:active={template.id === selectedTemplateId}
-              onclick={() => {
-                selectedTemplateId = template.id;
-                renameError = "";
-              }}>
-              <span>{promptDisplayName(group.items, template, $ui)}</span>
-              {#if template.enabled === false}<small>{$ui("off")}</small>{/if}
-            </button>
-          {/each}
-        {/each}
-      </nav>
-      {#if selectedTemplate}
-        <div class="template-editor">
-          <label class="field"
-            >{$ui("Name")}
-            <input value={promptTemplateCopy($ui, selectedTemplate, "label")} onchange={(event) => renameSelected(event.currentTarget)} />
-          </label>
-          {#if renameError}<p role="alert">{$ui(renameError)}</p>{/if}
-          <label class="field"
-            >{$ui("Instruction")} <textarea
-              rows="7"
-              value={promptTemplateCopy($ui, selectedTemplate, "instruction")}
-              oninput={(event) => updateSelected({ instruction: event.currentTarget.value })}></textarea>
-          </label>
-          <div class="capability-row">
+        <datalist id="ai-model-options">
+          {#each aiModels as model}<option value={model}></option>{/each}
+        </datalist>
+        <div class="capability-row">
+          {#if !messages}
             <label class="check-chip">
               <input
                 type="checkbox"
-                checked={selectedTemplate.enabled !== false}
-                onchange={(event) => updateSelected({ enabled: event.currentTarget.checked })} /> {$ui("Show in menus")} </label>
-            {#if selectedTemplate.kind === "editor"}
+                checked={provider.capabilities.includes("text.embed")}
+                onchange={(event) => toggleCapability("text.embed", event.currentTarget.checked)} />
+              {$ui("Embeddings")}
+            </label>
+          {/if}
+          <label class="check-chip">
+            <input
+              type="checkbox"
+              checked={nativeStructured}
+              disabled={!canUseSchema}
+              onchange={(event) => toggleCapability("text.generate.structured", event.currentTarget.checked)} />
+            {$ui("Structured output")}
+          </label>
+          {#if messages && !canUseSchema}
+            <p>
+              {$ui("Connect to check for native structured output. Daena still validates suggestions when using a JSON prompt.")}
+            </p>
+          {/if}
+        </div>
+        <div class="action-row">
+          <button
+            type="button"
+            class="primary-button"
+            disabled={aiModelsBusy || !provider.endpoint.trim()}
+            onclick={onConnect}>
+            {aiModelsBusy ? $ui("Connecting…") : $ui("Connect")}
+          </button>
+          {#if aiStatus || aiModelsMessage}
+            <span class="status-badge" class:ok={statusReady} role="status">{statusCopy()}</span>
+          {/if}
+        </div>
+      {/if}
+    </section>
+
+    {#if enabled && messages}
+      <section class="operation-card">
+        <div>
+          <strong>{$ui("Keyword retrieval")}</strong>
+          <p>{$ui("Anthropic Messages uses keyword search for project context. Semantic indexing is unavailable.")}</p>
+        </div>
+      </section>
+    {:else if enabled}
+      <section class="operation-card">
+        <div>
+          <strong>{$ui("Semantic retrieval")}</strong>
+          <label class="check-chip">
+            <input
+              type="checkbox"
+              checked={automatic}
+              disabled={!automatic && !!indexProblem}
+              onchange={(event) => onProviderChange("automaticIndex", event.currentTarget.checked)} />
+            {$ui("Update automatically after saves")}
+          </label>
+          {#if remote}
+            <p>{$ui("Automatic updates send changed text to this provider and may incur charges. Remote consent is required.")}</p>
+          {/if}
+          {#if indexProblem}<p>{$ui(indexProblem)}</p>{/if}
+          <p role="status">
+            {aiIndexStatus?.message ?? aiIndexStatus?.state ?? $ui("Status not checked")}
+          </p>
+        </div>
+        <div class="action-row">
+          <button type="button" class="quiet-button" onclick={onAiIndexRefresh}>{$ui("Refresh")}</button>
+          <button type="button" class="primary-button" disabled={updating || !!indexProblem} onclick={onAiIndexRebuild}
+            >{updating ? $ui("Building index…") : needsRetry ? $ui("Retry indexing") : $ui("Build semantic index")}</button>
+          {#if updating}<button type="button" class="quiet-button" onclick={onAiIndexCancel}>{$ui("Cancel")}</button>{/if}
+        </div>
+      </section>
+    {/if}
+  </details>
+
+  <details>
+    <summary>
+      <span><strong>{$ui("ComfyUI")}</strong><small>{$ui("Set up image generation separately.")}</small></span>
+      <ChevronRight size={16} />
+    </summary>
+    <ImageProviderSettingsCard settings={imageProvider} onChange={(key, value) => onImageChange(key, value)} />
+  </details>
+
+  <details>
+    <summary>
+      <span><strong>{$ui("Prompt templates")}</strong><small>{$ui("Edit the instructions used by AI tools.")}</small></span>
+      <ChevronRight size={16} />
+    </summary>
+
+    <section class="operation-card">
+      <div>
+        <p>{$ui("Task instructions sent with each action. Host safety rules stay in Daena and are not editable.")}</p>
+      </div>
+      <div class="template-layout">
+        <nav class="template-list" aria-label={$ui("Prompt templates")}>
+          {#each templateGroups as group}
+            <p class="list-kicker">{group.label}</p>
+            {#each group.items as template}
+              <button
+                type="button"
+                class:active={template.id === selectedTemplateId}
+                onclick={() => {
+                  selectedTemplateId = template.id;
+                  renameError = "";
+                }}>
+                <span>{promptDisplayName(group.items, template, $ui)}</span>
+                {#if template.enabled === false}<small>{$ui("off")}</small>{/if}
+              </button>
+            {/each}
+          {/each}
+        </nav>
+        {#if selectedTemplate}
+          <div class="template-editor">
+            <label class="field"
+              >{$ui("Name")}
+              <input value={promptTemplateCopy($ui, selectedTemplate, "label")} onchange={(event) => renameSelected(event.currentTarget)} />
+            </label>
+            {#if renameError}<p role="alert">{$ui(renameError)}</p>{/if}
+            <label class="field"
+              >{$ui("Instruction")} <textarea
+                rows="7"
+                value={promptTemplateCopy($ui, selectedTemplate, "instruction")}
+                oninput={(event) => updateSelected({ instruction: event.currentTarget.value })}></textarea>
+            </label>
+            <div class="capability-row">
               <label class="check-chip">
                 <input
                   type="checkbox"
-                  checked={selectedTemplate.requiresSelection === true}
-                  onchange={(event) => updateSelected({ requiresSelection: event.currentTarget.checked })} /> {$ui("Requires a selection")} </label>
-            {/if}
+                  checked={selectedTemplate.enabled !== false}
+                  onchange={(event) => updateSelected({ enabled: event.currentTarget.checked })} /> {$ui("Show in menus")} </label>
+              {#if selectedTemplate.kind === "editor"}
+                <label class="check-chip">
+                  <input
+                    type="checkbox"
+                    checked={selectedTemplate.requiresSelection === true}
+                    onchange={(event) => updateSelected({ requiresSelection: event.currentTarget.checked })} /> {$ui("Requires a selection")} </label>
+              {/if}
+            </div>
+            <div class="action-row">
+              {#if selectedTemplate.bundled}
+                <button type="button" class="quiet-button" onclick={restoreSelected}>{$ui("Restore default")}</button>
+              {:else}
+                <button type="button" class="quiet-button" onclick={removeSelected}><Trash2 size={14} /> {$ui("Remove")}</button>
+              {/if}
+            </div>
           </div>
-          <div class="action-row">
-            {#if selectedTemplate.bundled}
-              <button type="button" class="quiet-button" onclick={restoreSelected}>{$ui("Restore default")}</button>
-            {:else}
-              <button type="button" class="quiet-button" onclick={removeSelected}><Trash2 size={14} /> {$ui("Remove")}</button>
-            {/if}
-          </div>
-        </div>
-      {/if}
-    </div>
-    <div class="add-custom">
-      <strong>{$ui("Add a template")}</strong>
-      <div class="field-row">
-        <label class="field">{$ui("Name")} <input bind:value={customLabel} placeholder={$ui("House voice")} /></label>
+        {/if}
       </div>
-      {#if duplicateCustom}<p role="alert">{$ui(duplicateName)}</p>{/if}
-      <label class="field"
-        >{$ui("Instruction")} <textarea rows="3" bind:value={customInstruction} placeholder={$ui("Write in this project's voice.")}
-        ></textarea
-        ></label>
-      <button
-        type="button"
-        class="quiet-button"
-        disabled={!customLabel.trim() || !customInstruction.trim() || duplicateCustom}
-        onclick={addCustom}><Plus size={14} /> {$ui("Add template")}</button>
-    </div>
-  </section>
+      <div class="add-custom">
+        <strong>{$ui("Add a template")}</strong>
+        <div class="field-row">
+          <label class="field">{$ui("Name")} <input bind:value={customLabel} placeholder={$ui("House voice")} /></label>
+        </div>
+        {#if duplicateCustom}<p role="alert">{$ui(duplicateName)}</p>{/if}
+        <label class="field"
+          >{$ui("Instruction")} <textarea rows="3" bind:value={customInstruction} placeholder={$ui("Write in this project's voice.")}
+          ></textarea
+          ></label>
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={!customLabel.trim() || !customInstruction.trim() || duplicateCustom}
+          onclick={addCustom}><Plus size={14} /> {$ui("Add template")}</button>
+      </div>
+    </section>
+  </details>
 </div>
 
 <style>
 .ai-panel {
-  display: grid;
-  gap: 16px;
-}
-.section-heading {
-  display: flex;
-  gap: 14px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-}
-.heading-icon {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  flex: 0 0 38px;
-  border-radius: 10px;
-  background: var(--surface-warm);
-  color: var(--accent-dark);
-}
-.kicker,
-.list-kicker {
-  color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-}
-.section-heading h2 {
-  margin: 4px 0 6px;
+  min-width: 0;
+  container: ai-settings / inline-size;
   color: var(--ink);
-  font: 600 19px var(--font-display);
+  font: var(--type-row);
+  overflow-wrap: anywhere;
 }
-.section-heading p,
-.operation-card p {
+.ai-state { padding-bottom: 30px; }
+.ai-state h2 { margin: 0; font: var(--type-section); font-size: 1.4375rem; }
+.ai-state .split-heading { align-items: center; flex-wrap: wrap; }
+.ai-state > p {
+  margin: 12px 0 0;
+  max-width: 54ch;
+  color: var(--secondary-ink);
+  line-height: 1.6;
+}
+.ai-state .sub-operation { margin-top: 14px; }
+details { border-bottom: 1px solid var(--line); }
+summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 0;
+  cursor: pointer;
+}
+summary::-webkit-details-marker { display: none; }
+summary:hover strong, summary :global(svg) { color: var(--link-ink); }
+details[open] summary :global(svg) { transform: rotate(90deg); }
+summary small {
+  display: block;
+  margin-top: 4px;
+  font: var(--type-control);
+  color: var(--secondary-ink);
+}
+.list-kicker {
+  font-size: 12px;
+  font-weight: 700;
+}
+.operation-card p, .sub-operation p {
   margin: 0;
-  color: var(--ink-soft);
-  font-size: 12.5px;
+  color: var(--secondary-ink);
+  font-size: 13px;
   line-height: 1.5;
 }
 .operation-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface-subtle);
+  padding-bottom: 20px;
 }
 .operation-card > div > strong,
 .add-custom > strong {
@@ -517,8 +538,8 @@ function statusCopy() {
   padding: 4px 8px;
   border-radius: 999px;
   background: var(--surface-warm);
-  color: var(--ink-muted);
-  font-size: 10px;
+  color: var(--secondary-ink);
+  font-size: 12px;
   font-weight: 700;
   line-height: 1.3;
 }
@@ -557,7 +578,7 @@ function statusCopy() {
   flex: 1;
   min-width: 0;
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 700;
 }
 .field input {
@@ -575,7 +596,8 @@ function statusCopy() {
 .field textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
-  outline: none;
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: 2px;
 }
 .check-chip {
   display: inline-flex;
@@ -590,39 +612,6 @@ function statusCopy() {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-}
-.primary-button,
-.quiet-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 34px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-}
-.primary-button {
-  border: 1px solid var(--accent-dark);
-  background: var(--accent-dark);
-  color: var(--on-accent);
-}
-.quiet-button {
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink-soft);
-}
-.primary-button:hover:not(:disabled) {
-  filter: brightness(1.05);
-}
-.quiet-button:hover:not(:disabled) {
-  border-color: var(--accent-soft, var(--line-strong, var(--line)));
-  background: var(--surface-warm);
-}
-button:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
 }
 .template-layout {
   display: grid;
@@ -692,7 +681,7 @@ button:disabled {
   padding-top: 14px;
   border-top: 1px solid var(--line);
 }
-@media (max-width: 860px) {
+@container ai-settings (max-width: 580px) {
   .template-layout {
     grid-template-columns: 1fr;
   }

@@ -64,6 +64,12 @@ Snapshot history has its own status, including setup, changes and conflicts.
 A current checkpoint makes no claim about snapshots or external backups.
 If Daena cannot read history, open **Snapshots** to check again.
 
+**Project → AI** shows whether AI is enabled for this project. Expanding
+Project provider, ComfyUI or Prompt templates leaves that setting and remote
+permissions unchanged. Enabling AI requires confirmation. Access for a remote
+text provider is a separate decision for this project and destination.
+Image generation has separate settings.
+
 ## Appearance
 
 **Settings → General** controls display language, color mode, the application

@@ -913,6 +913,7 @@ function observePanel(panel: HTMLElement) {
       {/snippet}
       {#snippet ai()}
         <ProjectAiSettingsPanel
+          projectName={projectInfo?.name ?? $messages.workspace.project}
           enabled={projectInfo?.aiEnabled ?? false}
           provider={aiProvider}
           imageProvider={aiSettings.imageProvider}
@@ -928,7 +929,7 @@ function observePanel(panel: HTMLElement) {
           {aiIndexBusy}
           {aiIndexMessage}
           templates={aiPromptTemplates}
-          onToggleAi={(enabled) => void aiActions.setProjectAiEnabled(enabled)}
+          onToggleAi={aiActions.setProjectAiEnabled}
           onProviderChange={aiActions.updateAiSetting}
           onImageChange={aiActions.updateAiImageSetting}
           onConnect={() => void aiActions.connectAiProvider()}
@@ -953,7 +954,7 @@ function observePanel(panel: HTMLElement) {
   {:else if !ready}
     <section class="welcome">
       <div class="welcome-copy">
-        <h1>Daena Archive</h1>
+        <h1>{$ui("Daena Archive")}</h1>
         <p>{$messages.welcome.description}</p>
         <div class="example">
           <button type="button" aria-describedby="example-description" onclick={administration.exploreEldermere}>

@@ -1,4 +1,10 @@
 {
+  "AI is on for {0}": "{0} では AI がオンです",
+  "AI is off for {0}": "{0} では AI がオフです",
+  "AI tools are optional. Sending project text to a remote provider requires separate permission.": "AI ツールの利用は任意です。リモートプロバイダーにプロジェクトの文章を送信するには、別途許可が必要です。",
+  "Choose a connection and models for text.": "文章に使用する接続とモデルを選択します。",
+  "Set up image generation separately.": "画像生成を個別に設定します。",
+  "Edit the instructions used by AI tools.": "AI ツールが使う指示を編集します。",
   "Could not check history. Open Snapshots to try again.": "履歴を確認できませんでした。スナップショットを開いて再試行してください。",
   "History is not set up for this project.": "このプロジェクトの履歴は未設定です。",
   "Project details": "プロジェクトの詳細",

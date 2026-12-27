@@ -283,8 +283,11 @@ await unmount(settings);
 const panel = mount(Panel, {
   target,
   props: {
+    projectName: "Harbour",
     provider: { ...openai, model: "chat", capabilities: [] },
     enabled: false,
+    onToggleAi: () => assert.fail("expanding a section enabled AI"),
+    onRemoteConsent: () => assert.fail("expanding a section granted access"),
     aiSettings,
     actions,
     aiModels: [],
@@ -293,6 +296,15 @@ const panel = mount(Panel, {
   },
 });
 await settle();
+assert.equal(target.querySelector(".ai-state h2").textContent, "AI is off for Harbour");
+const setup = [...target.querySelectorAll(".ai-panel > details")];
+assert.equal(setup.length, 3);
+for (const row of setup) {
+  assert.equal(row.open, false);
+  row.querySelector("summary").click();
+  await settle();
+}
+assert.equal(target.querySelector(".ai-state h2").textContent, "AI is off for Harbour");
 await click(target.querySelectorAll("article")[1], "Use in project");
 assert.deepEqual(selected, router);
 assert.match(target.textContent, /Embedding model/);

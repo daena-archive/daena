@@ -38,6 +38,9 @@ function createGraphStyles(): HTMLStyleElement {
     .lore-graph-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
     .lore-graph-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
     .lore-graph-toolbar-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+    .lore-graph-toolbar button, .lore-graph-toolbar summary {
+      box-sizing: border-box; display: inline-flex; align-items: center; min-height: var(--control-min-height, 36px);
+    }
     .lore-graph-toolbar button { border: 1px solid var(--control-border); border-radius: 6px; padding: 6px 9px; background: var(--surface); color: var(--secondary-ink); font: 600 13px Inter, ui-sans-serif, system-ui, sans-serif; min-height: var(--control-min-height); cursor: pointer; }
     .lore-graph-toolbar button:hover, .lore-graph-toolbar button:focus-visible { border-color: var(--accent); color: var(--link-ink);  }
     .lore-graph-legend { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; color: var(--secondary-ink); font: 13px Inter, ui-sans-serif, system-ui, sans-serif; }
@@ -63,13 +66,15 @@ function createGraphStyles(): HTMLStyleElement {
     .graph-person small { display: flex; gap: 5px; align-items: center; color: var(--secondary-ink); font: 13px/1.25 system-ui, sans-serif; }
     .graph-person[aria-pressed=true] { color: var(--link-ink); font-size: 23px; }
     .graph-person:focus-visible { outline: 2px solid var(--focus-ring-strong); outline-offset: 6px; }
-    .graph-labels.overview .graph-person:not(:focus-visible, [aria-pressed=true]) { display: flex; justify-content: center; }
-    .graph-labels.overview .graph-person:not(:focus-visible, [aria-pressed=true]) > span { position: absolute; opacity: 0; }
-    .graph-labels.overview .graph-person:not(:focus-visible, [aria-pressed=true]) small { font-size: 0; }
-    .graph-labels.overview .graph-person:not(:focus-visible, [aria-pressed=true]) .graph-icon { transform: scale(4); }
-    .graph-labels.overview .graph-person small { overflow: visible; }
+    .graph-labels.overview .graph-person small { display: none; }
+    .graph-labels.overview .graph-person { background: var(--surface); border-radius: var(--control-radius); padding: 2px; }
+    .graph-labels.overview .graph-person[aria-pressed=true] { background: var(--selection-bg); }
+    .graph-person.crowded:not(:focus-visible) > span { opacity: 0; }
+    .graph-labels.overview .graph-person.crowded { background: transparent; }
+    .graph-person.crowded::before { content: ""; position: absolute; inset: 50% auto auto 50%; background: currentColor; width: 10px; height: 10px; border-radius: 50%; transform: translate(-50%, -50%); }
+    .graph-person[hidden] { display: none; }
     .graph-person.faded { opacity: .35; }
-    .graph-labels em { transform: translate(-50%, -50%); background: var(--surface); color: var(--warning); padding: 2px 6px; font: italic 17px/1.25 var(--font-display, Georgia, serif); white-space: nowrap; }
+    .graph-labels em { transform: translate(-50%, -50%) scale(var(--verb-scale)); background: var(--surface); color: var(--ink); padding: 2px 6px; font: italic 17px/1.25 var(--font-display, Georgia, serif); white-space: nowrap; }
     .lore-graph-details { display: grid; gap: 7px; min-height: 55px; padding: 12px 15px; border-top: 1px solid var(--line); background: var(--surface); color: var(--secondary-ink); font: 14px/1.45 Inter, ui-sans-serif, system-ui, sans-serif; }
     .lore-graph-details strong { color: var(--ink); font: 500 16px/1.1 var(--font-display, Georgia, serif); }
     .lore-graph-details small { color: var(--secondary-ink); }
@@ -129,6 +134,25 @@ function placeSmallNeighbourhood(graph: Core) {
     });
   });
   return true;
+}
+
+// Fit centre positions to the canvas once, before collision resolution.
+// Never change the author's positions on zoom, filter or refresh.
+function spreadAcrossCanvas(graph: Core) {
+  const nodes = graph.nodes().not(".type-hidden");
+  if (nodes.length < 3 || !graph.height() || !graph.width()) return;
+  const bounds = nodes.boundingBox({ includeLabels: false });
+  const aspect = graph.width() / graph.height();
+  const rotate = (bounds.w > bounds.h) !== (aspect > 1);
+  const area = nodes.length * 260 * 180;
+  const width = Math.sqrt(area * aspect);
+  const height = width / aspect;
+  nodes.positions((node) => {
+    const { x, y } = node.position();
+    const u = (x - bounds.x1) / bounds.w;
+    const v = (y - bounds.y1) / bounds.h;
+    return { x: (rotate ? v : u) * width, y: (rotate ? 1 - u : v) * height };
+  });
 }
 
 function separateOverlappingNodes(graph: Core) {
@@ -513,13 +537,16 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       if (!graph) return;
       const hasVisibleEdges = graph.edges().not(".type-hidden").length > 0;
       const placement = performance.now();
-      if (!placeSmallNeighbourhood(graph)) graph.layout({ ...layoutOptions, name: hasVisibleEdges ? "cose" : "grid" }).run();
+      if (!placeSmallNeighbourhood(graph)) {
+        graph.layout({ ...layoutOptions, name: hasVisibleEdges ? "cose" : "grid" }).run();
+        if (hasVisibleEdges) spreadAcrossCanvas(graph);
+      }
       performance.measure("graph:placement", { start: placement });
       const overlap = performance.now();
       separateOverlappingNodes(graph);
       performance.measure("graph:overlap", { start: overlap });
       const visible = visibleElements();
-      if (visible.length > 0) graph.fit(visible, 72);
+      if (visible.length > 0) graph.fit(visible, 48);
     };
 
     const resetFilters = document.createElement("button");
@@ -586,7 +613,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     const fitVisible = () => {
       if (!graph) return;
       const visible = visibleElements();
-      if (visible.length > 0) graph.fit(visible, 72);
+      if (visible.length > 0) graph.fit(visible, 48);
     };
     const resizeObserver = new ResizeObserver(() => {
       if (!graph) return;

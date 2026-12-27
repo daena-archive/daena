@@ -593,7 +593,10 @@ Wiki, Graph, Timeline and Tree labels without changing the entity ID.
 Relationship pickers distinguish namesakes with short IDs. See
 [Details](#details) for editing and unlinking.
 An open Wiki article and World graph refresh after relationship changes in
-another pane. Graph counts show visible entities and links against project
+another pane. Graph fits the initial layout to its canvas. As space narrows, it prioritizes
+the focused entry and its neighbours. Arrow keys reveal the names of crowded
+markers and the details below the plot list connections in words.
+Graph counts show visible entities and links against project
 totals. When filters hide every type, **Show all** restores visibility.
 
 Select a node or focus it with the keyboard to keep its relationship verbs

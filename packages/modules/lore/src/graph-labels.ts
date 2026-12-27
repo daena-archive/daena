@@ -29,12 +29,11 @@ export function graphLabels(
   layer.append(verbs);
   function camera() {
     const { x, y } = graph.pan();
-    layer.classList.toggle("overview", graph.zoom() < 0.5);
     layer.style.transform = `translate(${x}px,${y}px) scale(${graph.zoom()})`;
   }
   function place(node: NodeSingular) {
     const { x, y } = node.position();
-    labels.get(node.id())!.style.transform = `translate(${x}px,${y}px) translate(-50%, -50%)`;
+    labels.get(node.id())!.style.transform = `translate(${x}px,${y}px) translate(-50%, -50%) scale(var(--name-scale))`;
   }
   for (const node of graph.nodes()) {
     const button = document.createElement("button");
@@ -74,14 +73,44 @@ export function graphLabels(
     layer.append(button);
     place(node);
   }
+  type Box = { x: number; y: number; halfWidth: number; halfHeight: number };
+  function intersects(boxes: Box[], box: Box) {
+    return boxes.some((other) => Math.abs(box.x - other.x) < box.halfWidth + other.halfWidth &&
+      Math.abs(box.y - other.y) < box.halfHeight + other.halfHeight);
+  }
+
   function annotate() {
     verbs.replaceChildren();
     const active = graph.nodes(".hovered")[0] ?? graph.nodes(".selected")[0];
+    const zoom = graph.zoom();
+    const scale = Math.max(13 / 21, Math.min(1, zoom)) / zoom;
+    const verbScale = Math.max(13 / 17, Math.min(1, zoom)) / zoom;
+    const overview = zoom < 0.78;
+    layer.classList.toggle("overview", overview);
+    layer.style.setProperty("--name-scale", String(scale));
+    layer.style.setProperty("--verb-scale", String(verbScale));
+
+    // Reserve space for the selection and neighbours first. A crowded
+    // marker stays in the keyboard order and reveals its name on focus.
+    const visible = graph.nodes().not(".type-hidden");
+    const priority = active?.closedNeighborhood("node").intersection(visible);
+    const ordered = active && priority
+      ? [active, ...priority.not(active), ...visible.difference(priority)]
+      : visible;
+    const occupied: Box[] = [];
+    for (const node of ordered) {
+      const button = labels.get(node.id())!;
+      const box = { ...node.position(), halfWidth: node.data("width") * scale / 2, halfHeight: (overview ? 17 : 36) * scale };
+      const crowded = overview && node.id() !== active?.id() && intersects(occupied, box);
+      button.classList.toggle("crowded", crowded);
+      if (!crowded) occupied.push(box);
+    }
     if (!active) return;
-    const occupied = graph.nodes().not(".type-hidden").map((node) => {
-      const { x, y } = node.position();
-      return { x, y, halfWidth: node.outerWidth() / 2, halfHeight: node.outerHeight() / 2 };
-    });
+    for (const node of visible) {
+      if (labels.get(node.id())!.classList.contains("crowded")) {
+        occupied.push({ ...node.position(), halfWidth: 6 * scale, halfHeight: 6 * scale });
+      }
+    }
     for (const edge of active.connectedEdges().not(".type-hidden")) {
       const { x, y } = edge.midpoint();
       const verb = document.createElement("em");
@@ -89,11 +118,15 @@ export function graphLabels(
       verb.style.left = x + "px";
       verb.style.top = y + "px";
       verbs.append(verb);
-      const halfWidth = verb.offsetWidth / 2 + 6;
-      const halfHeight = verb.offsetHeight / 2 + 4;
-      if (occupied.some((box) => Math.abs(x - box.x) < box.halfWidth + halfWidth &&
-        Math.abs(y - box.y) < box.halfHeight + halfHeight)) verb.remove();
-      else occupied.push({ x, y, halfWidth, halfHeight });
+      const halfWidth = (verb.offsetWidth / 2 + 6) * verbScale;
+      const halfHeight = (verb.offsetHeight / 2 + 4) * verbScale;
+      const spot = [0, -1, 1, -2, 2].map((i) => ({ x, y: y + i * halfHeight, halfWidth, halfHeight }))
+        .find((box) => !intersects(occupied, box));
+      if (!spot) verb.remove();
+      else {
+        verb.style.top = spot.y + "px";
+        occupied.push(spot);
+      }
     }
   }
   let frame = 0;
@@ -116,7 +149,7 @@ export function graphLabels(
     });
   };
   graph.on("pan zoom", camera);
-  graph.on("class position", sync);
+  graph.on("class position zoom", sync);
   camera();
   sync();
   signal.addEventListener("abort", () => cancelAnimationFrame(frame));

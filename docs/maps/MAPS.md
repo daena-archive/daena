@@ -906,6 +906,14 @@ from the linked count. An unresolved link offers **Rebind location** and stays u
 until the author chooses a replacement. If links cannot be read, retry
 the lookup before deciding whether a link needs repair.
 
+In the vector editor, **Link location** stays active while picking.
+The strip below the toolbar offers **Cancel** until a pick replaces the
+instruction with its target. Apply or reset edited coordinates before
+linking a point. Feature links keep the feature identity. Choose
+**Link entity** or **Create and link** to add the link to the map draft.
+Save the map to keep it. Creating an entry saves the entry immediately.
+Undo or Discard can remove its map link while keeping the new entry.
+
 Picking a location uses Physical map on generated worlds so the author can
 choose a point or feature. Cancel or Escape ends the pick without writing.
 Rebinding updates the existing location and keeps its identity, role, label

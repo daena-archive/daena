@@ -276,8 +276,14 @@ the modal and keeps the current tab when that tab still applies.
 Relationship fields are grouped by the module that defines them (Lore, Houses,
 Maps, Timeline, Language), not by the current workspace. Groups with no links
 start collapsed and preview up to three field names, followed by a count of
-any additional fields. Edit actions identify the field and linked entry.
-Closing the fields dialog returns focus to the shortcut or button that opened it.
+any additional fields. Each linked row shows the entry name and type.
+For an Encounter, **Add location** or **Add participant** opens the matching
+paged search. For a single-valued field, **Change** replaces the current
+choice. A successful choice closes search and returns focus to its trigger.
+A failed save leaves search open. **Edit details** appears for links with
+editable metadata. **Unlink** removes only the relationship after confirmation.
+Escape closes the nested editor first. Closing the fields dialog returns
+focus to the shortcut or button that opened it.
 Field order stays put when a link is added so the picker does
 not jump. Expanding a group keeps it open while editing. Era links stay in
 Details → Chronology.
@@ -323,7 +329,7 @@ The House dock provides:
 - Open Person; and
 - Archive House.
 
-Archive House does not archive People. Role badges mark leadership roles.
+Archive House leaves its People intact. Roles identify leadership positions.
 
 ### Tree scope
 
@@ -336,7 +342,16 @@ Legend:
 
 - full emphasis = house member;
 - muted = relative outside the house;
-- role badge = head, heir, founder, and so on.
+- role text = head, heir, founder, and so on.
+
+The Root label stays with the starting person as selection moves. Branch
+buttons below the card show hidden relatives. A connection follows the
+displayed cards. Select the connection to review its relationship.
+
+**Edit details** describes parentage in the recorded direction from either
+person. Partners share a symmetric description. For unfamiliar links,
+the arrow runs from the recorded source to the target. **Save details**
+applies the metadata. A conflict leaves the draft available for review.
 
 Disconnected components state `{N} family groups` instead of looking like a
 layout error. Fit all groups by default.
@@ -525,11 +540,19 @@ use Back once in the same tab to return to the same Tree root and person
 dock. Forward opens the person in Lore again. Identity edits refresh Library,
 Wiki, Graph, Timeline and Tree labels without changing the entity ID.
 
-Relationship pickers distinguish namesakes with short IDs. Selecting an
-entry closes the results. Use the linked row's Remove action to unlink it.
+Relationship pickers distinguish namesakes with short IDs. See
+[Details](#details) for editing and unlinking.
 An open Wiki article and World graph refresh after relationship changes in
 another pane. Graph counts show visible entities and links against project
 totals. When filters hide every type, **Show all** restores visibility.
+
+Select a node or focus it with the keyboard to keep its relationship verbs
+visible. Arrow keys move between visible entries. Arrows on the graph mark
+directed relationships. The list below the graph gives the full wording
+even when there is no room for a label between nodes. Type icons remain
+at overview scale. Filtering keeps positions, zoom, pan and any selection
+still visible. **Fit graph** frames visible entries. **Rearrange** recomputes
+placement.
 
 Wiki home starts with a paginated index of active Lore pages. Returning from
 an article highlights the last eligible page read in this Wiki view, its
@@ -572,6 +595,14 @@ the current zoom. With just one point and no visible era, **Fit** centers
 a week on a date-only event or six hours on an explicitly timed event.
 Minor ticks show the month and day or the time so neighboring ticks remain
 distinct in narrow groups. Major labels retain the date context.
+
+Chronology uses UTC for placement. Custom month and year divisions follow
+the selected calendar, including unequal months. A dot marks a date, a
+bar spans an interval and a dashed outline indicates year or month
+precision. Search and layer changes keep the visible interval and any
+eligible selection. Use **Fit** to frame the filtered items. Clustering
+is available from 40 visible events. The chronological outline still
+lists individual events and unplaced items stay available separately.
 
 ### Writing Studio
 
@@ -618,6 +649,9 @@ specialized Overview use the same labels, confirmation text, and mutation
 status. Identity edits refresh the collection, tab title and location tooltip.
 Archive clears specialized state and focuses the remaining collection. Lexicon
 and Grammar record deletion is record management, not entity archive.
+Overview keeps **Native name**, **Language family**, **Writing system**
+and **Notes** with the language. Switching the display language changes
+the labels and preserves authored text.
 
 ### Maps
 
@@ -680,8 +714,9 @@ Built-in fields use one list row with status and an Enable toggle.
 Module totals count each enabled field key once. Creation and Details use
 the project's active field definitions and type restrictions.
 
-When editing a field, **Save** applies the form to the draft. Choose **Save**
-or **Cancel** before switching sections. **Save schema** publishes the draft.
+For field definitions, relationship attributes and Timeline settings, choose
+**Apply to draft** or **Cancel** before switching sections. **Discard**
+abandons unpublished changes. **Save schema** publishes the draft.
 A change of kind is blocked if any populated value, including one on an
 archived entry, is incompatible. Review the affected count and move or clear
 those values before retrying. Narrowing **Applies to** requires review

@@ -589,23 +589,27 @@ onMount(() => {
       {@const source = view}
       <header class="writing-header entry-heading">
         <h2 class="entry-title" title={source.title} ondblclick={requestRename}>{source.title}</h2>
-        <div class="writing-controls">
-          <DocumentMode {mode} onChange={setMode} />
-          {#if !fullscreen}
-            <DetailsToggle
-              bind:element={detailsButton}
-              open={detailsOpen}
-              onToggle={() =>
-                void bridge.publish({
-                  kind: "request-details",
-                  entityId: source.entityId,
-                  token: source.token,
-                  source: "button",
-                })} />
-          {/if}
-          <EntryActions name={source.title} onEdit={requestRename}>
-            <button type="button" onclick={requestArchive}>{ENTITY_ACTIONS.archive}</button>
-          </EntryActions>
+        <div class="editor-header-controls">
+          <div class="document-actions">
+            <DocumentMode {mode} onChange={setMode} />
+            <div class="entry-tools">
+              {#if !fullscreen}
+                <DetailsToggle
+                  bind:element={detailsButton}
+                  open={detailsOpen}
+                  onToggle={() =>
+                    void bridge.publish({
+                      kind: "request-details",
+                      entityId: source.entityId,
+                      token: source.token,
+                      source: "button",
+                    })} />
+              {/if}
+              <EntryActions name={source.title} onEdit={requestRename}>
+                <button type="button" onclick={requestArchive}>{ENTITY_ACTIONS.archive}</button>
+              </EntryActions>
+            </div>
+          </div>
           <span class="writing-status" role="status" aria-live="polite">{statusLabel}</span>
         </div>
       </header>
@@ -731,17 +735,8 @@ onMount(() => {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.writing-controls {
-  display: flex;
-  max-width: 100%;
-  width: max-content;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px 8px;
-}
 .writing-status {
-  flex-basis: 100%;
+  margin-top: 4px;
   text-align: end;
   min-height: 14px;
   color: var(--secondary-ink);

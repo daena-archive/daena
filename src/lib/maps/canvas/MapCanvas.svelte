@@ -147,7 +147,7 @@ let choosing = $state(false);
 let focusTarget = $state.raw<FrameTarget>();
 let switching = $state(false);
 let revealOnReturn = false;
-let opening = $state(false);
+let opening = $state<"choosing" | "reading" | null>(null);
 let importing = $state.raw<{ file: ImportFile; target: string; point?: { x: number; y: number } }>();
 let hover = $state("");
 const items = $derived(frames.map((f) => ({ ...f, map: maps.get(f.mapId)! })));
@@ -169,7 +169,7 @@ const destination = $derived(importing?.target ? maps.get(importing.target) : un
 // Every new preview must read the current stack, even for consecutive
 // imports into the same editor after undo or redo.
 const targetDocument = $derived(importing ? (maps.get(importing.target)?.editor?.importTarget() ?? null) : null);
-const blocked = $derived(presenting || choosing || switching || opening || !!importing);
+const blocked = $derived(presenting || choosing || switching || !!opening || !!importing);
 const noImages = new Map<string, string>();
 const added = $derived(frames.filter((f) => maps.get(f.mapId)?.draft));
 const dirty = $derived(!loading && (JSON.stringify(frames) !== baseline || (!revision && name !== "Untitled canvas")));
@@ -314,11 +314,12 @@ async function beginImport(target = "", path?: string, point?: { x: number; y: n
     failure = $ui("Finish the current edit or select an available frame before importing.");
     return;
   }
-  opening = true;
+  opening = "choosing";
   failure = "";
   try {
     const source = path ?? (await project.pickCanvasFile());
     if (typeof source !== "string" || disposed) return;
+    opening = "reading";
     const file = await project.previewCanvasFile(source);
     if (disposed) return;
     if (map) map.visited = true;
@@ -326,7 +327,7 @@ async function beginImport(target = "", path?: string, point?: { x: number; y: n
   } catch (cause) {
     failure = String(cause);
   } finally {
-    opening = false;
+    opening = null;
   }
 }
 
@@ -791,7 +792,7 @@ function onKey(event: KeyboardEvent) {
           <option value={item.id} disabled={!!editing && item.map.unavailable}>
             {item.map.name}{item.map.archived
               ? $ui(" · Archived")
-              : item.map.draft || item.map.session.current?.isDirty()
+              : item.map.draft || item.map.editor?.isDirty()
                 ? " •"
                 : ""}
           </option>
@@ -847,7 +848,7 @@ function onKey(event: KeyboardEvent) {
                   ? $ui("Unavailable")
                   : item.map.draft
                     ? $ui("New map")
-                    : item.map.session.current?.isDirty()
+                    : item.map.editor?.isDirty()
                       ? $ui("Linked · Unsaved")
                       : $ui("Linked map")}</small
             ></span>
@@ -897,7 +898,7 @@ function onKey(event: KeyboardEvent) {
     importFile={async () => { choosing = false; await tick(); await beginImport(); }} />
   {/if}
   {#if hover}<div class="drop-hint">{hover}</div>{/if}
-  {#if opening}<div role="status">{$ui("Reading map file…")}</div>{/if}
+  {#if opening === "reading"}<div role="status">{$ui("Reading map file…")}</div>{/if}
   {#if importing}
     {#if destination && !targetDocument}
       <div role="status">

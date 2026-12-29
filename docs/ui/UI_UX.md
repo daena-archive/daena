@@ -288,6 +288,11 @@ properties, chronology and calendar settings where available. For example,
 change a person’s occupation while reading their article. **Edit** switches
 to prose editing. Opening Details leaves the document mode unchanged.
 
+A place’s **Population** can be blank or zero. A negative value blocks
+creation or saving the edited count. Correct it or clear the field to resume
+autosave. Older negative counts remain visible for correction and do not
+block unrelated edits.
+
 **More details** opens a modal for the remaining sections. It starts on
 Relationships if applicable, then Profile if available. Otherwise the
 button reads **Manage attachments** and opens Assets. Shortcuts open the
@@ -480,14 +485,18 @@ outline pages by roots and counts all manuscripts in the heading.
 The count and view controls sit above search in every collection. Type
 groups share an icon, label and count. Rows keep namesake context, house
 summaries and manuscript hierarchy where applicable. Flat lists and
-search results keep each entry’s type label and icon. A leading rule marks
+search results keep each entry’s type label and icon. Flat Lore rows leave
+extra space above and below the name and type. A leading rule marks
 the selected entry. A separate outline follows keyboard focus or the search
 match. Long names wrap. The row’s actions menu stays separate from Open.
 
 Each tab group uses its own available width. Its header has compact icons
 for the list (**Manuscripts** or **Entries**) and **Layout**. The selected
-entry’s toolbar has a labelled [Details](#details) button where supported.
-A filled button marks an open pane or menu. When the list covers the selected
+entry’s controls sit at the top right beside the title. Long titles and
+narrow panes can move the controls to the next line. The [Details](#details)
+toggle sits apart from the **Article** and **Edit** modes. **Open canvas**
+and **Open map editor** appear on the left below the map title. A filled
+button marks an open pane or menu. When the list covers the selected
 document, **Show details** is available in Layout.
 
 - **Above 1180 px**, the list and Details are resizable. Writing starts with
@@ -517,7 +526,8 @@ extra controls and returns focus to More.
 **Article** centres the prose in a reading column up to 63 characters wide,
 with 32 px of space above it at desktop scale. Wide tables scroll within the
 column. Tab to a wide table to scroll it with the arrow keys. Switching back
-to **Edit** keeps the separate editing font and wrapping.
+to **Edit** keeps the separate editing font and wrapping. A fine outline
+marks the writing area and strengthens when the text has focus.
 
 When a loaded entry has no prose, Article explains the empty page.
 **Start writing** opens Edit and focuses the document when editing is available.
@@ -768,7 +778,11 @@ first unconfigured question, including any skipped earlier.
 In Lexicon, saving a word without a **Lemma** focuses the required field
 and shows the explanation directly below it. Typing a value clears the error.
 The editor asks the system to leave spelling and case alone in lemmas,
-glosses, word forms, sound symbols and IPA. JSON import warns before
+glosses, word forms, sound symbols, IPA, example words and consonant and
+vowel features. In Sounds, entering a nonblank **Symbol** clears the
+required-field warning immediately. IPA is optional.
+
+JSON import warns before
 adding identical entries, including repeats within the file. The warning
 lists sample row numbers and lemmas. Cancel to edit the file or choose
 **Add including duplicates** to keep all rows. Different senses for the

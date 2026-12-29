@@ -125,7 +125,7 @@ p {
   grid-template-columns: 26px minmax(0, 1fr) 20px;
   gap: 24px;
   min-height: 132px;
-  padding: 24px 8px 24px 0;
+  padding: 24px 12px;
 }
 .choices strong {
   margin-bottom: 6px;

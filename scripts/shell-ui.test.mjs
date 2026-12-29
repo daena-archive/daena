@@ -42,8 +42,8 @@ for (const path of componentPaths) {
 const shell = await read("src/routes/+page.svelte");
 const createActionsStart = shell.indexOf('class="create-dialog-actions"');
 const createActions = shell.slice(createActionsStart, shell.indexOf("</form>", createActionsStart));
-assert.match(createActions, /\{#if rangeProblem\}\s*<p role="alert"/, "the range warning stays with the fixed actions");
-assert.match(createActions, /disabled=\{[^}]*!!rangeProblem\}/, "the same problem disables Create");
+assert.match(createActions, /\{#if fieldProblem\}\s*<p role="alert"/, "the field warning stays with the fixed actions");
+assert.match(createActions, /disabled=\{[^}]*!!fieldProblem\}/, "the same problem disables Create");
 const shellEscape = shell.slice(
   shell.indexOf('if (event.key !== "Escape"'),
   shell.indexOf('window.addEventListener("keydown", onKey, true)'),
@@ -131,6 +131,9 @@ assert.equal(paneControls.match(/<(PanelLeft|LayoutGrid) size=\{15\}[^>]*\/>\s*<
 assert.doesNotMatch(paneControls, /<PanelRight|<DetailsToggle/);
 assert.match(paneControls, /aria-label=\{listLabel\}/);
 const documentActions = locationView.slice(locationView.indexOf('class="document-actions"'), locationView.indexOf("<StatusSummary"));
+const titleBlock = locationView.slice(locationView.indexOf('class="editor-title entry-title"'), locationView.indexOf('class="editor-header-controls"'));
+assert.match(titleBlock, /<h2[\s\S]*openSelectedMapEditor[\s\S]*Open canvas[\s\S]*Open map editor/);
+assert.doesNotMatch(documentActions, /openSelectedMapEditor/);
 assert.match(documentActions, /<DocumentMode[\s\S]*<DetailsToggle[\s\S]*<EntryActions/);
 assert.match(documentActions, /open=\{loc\.layout\.inspector\}/);
 const details = await read("src/lib/entity-lifecycle/DetailsToggle.svelte");

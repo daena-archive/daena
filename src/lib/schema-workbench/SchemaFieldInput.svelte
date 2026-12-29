@@ -18,6 +18,7 @@ let {
   field,
   value = $bindable(),
   required = false,
+  min,
   disabled = false,
   readOnly = false,
   idPrefix = "schema-field",
@@ -35,6 +36,7 @@ let {
   field: FieldDefinition;
   value?: SchemaFieldValue;
   required?: boolean;
+  min?: number;
   disabled?: boolean;
   readOnly?: boolean;
   idPrefix?: string;
@@ -119,6 +121,8 @@ const hasDateValue = $derived(value != null && value !== "");
     <input
       id={inputId}
       type="number"
+      {min}
+      aria-invalid={min !== undefined && Number(value) < min}
       {required}
       disabled={locked}
       readonly={readOnly}

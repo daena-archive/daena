@@ -232,6 +232,7 @@ try {
   const selected = () => interaction(Select).getFeatures().item(0);
   const ring = () => selected().getGeometry().getCoordinates()[0];
   const rectangle = structuredClone(ring());
+  assert.equal(rectangle.length, 5);
   assert.deepEqual(overlayFeature("vertices").getGeometry().getCoordinates(), rectangle);
   assert(button("Remove point").disabled);
   await singleClick(rectangle[2]);
@@ -512,6 +513,7 @@ try {
     }
     await click("Finish");
     assert(document.querySelector(".feature-inspector [aria-label='Feature name']"));
+    assert.match(document.querySelector(".feature-inspector").textContent, /Polygon · 3 vertices/);
     await click("Back to canvas");
     assert.equal(document.querySelectorAll(".ol-viewport").length, 0);
   };
@@ -705,6 +707,11 @@ try {
   assert.equal(session.current.isDirty(), true);
   await click("Save canvas and new maps");
   assert.equal(requests[0], requests[1]);
+  assert.deepEqual(
+    [...document.querySelectorAll(".row-name small")].map((row) => row.textContent.trim()),
+    ["Linked map", "Linked map"],
+    "newly saved frames must drop the draft editor's unsaved label",
+  );
   assert.equal(batch.layout.frames.length, 2);
   const [first, second] = batch.newMaps;
   assert.notEqual(first.id, second.id);
@@ -948,6 +955,24 @@ try {
   assert.match(document.querySelector("dialog").textContent, /Map 1/);
   await modalClick("Cancel");
   assert.equal(session.current.isDirty(), false);
+  const previewVectors = project.previewCanvasFile;
+  project.previewCanvasFile = async () => ({
+    kind: "image", name: "Fit.png", width: 3024, height: 1964,
+    image: { id: crypto.randomUUID(), mimeType: "image/png", data: "AA==" },
+  });
+  await click("Import here");
+  const number = document.querySelector("dialog .numbers input");
+  const exact = Number(number.title);
+  assert.ok(exact > 0 && exact < 1);
+  assert.equal(Number(number.value), Number(exact.toPrecision(6)));
+  number.focus();
+  await update();
+  assert.equal(Number(number.value), exact);
+  number.blur();
+  await update();
+  assert.equal(Number(number.title), exact, "tabbing out must not change the fitted scale");
+  await modalClick("Cancel");
+  project.previewCanvasFile = previewVectors;
   await click("Import here");
   assert.match(document.querySelector("dialog").textContent, /Map 2/);
   await modalClick("Cancel");
@@ -967,6 +992,11 @@ try {
   await click("Undo");
   await click("Back to canvas");
   assert.equal(document.querySelectorAll(".paper path").length, 4);
+  assert.deepEqual(
+    [...document.querySelectorAll(".row-name small")].map((row) => row.textContent.trim()),
+    ["Linked map", "Linked · Unsaved"],
+    "only the linked map with a pending layer edit should be marked unsaved",
+  );
   await unmount(app);
 
   // Copy unsaved shapes into a linked frame. Cancellation leaves the source selected.
@@ -1171,9 +1201,21 @@ try {
 
   app = mount(Canvas, { target: document.body, props });
   await update();
+  let chooseFile;
+  let readFile;
+  project.pickCanvasFile = () => new Promise((resolve) => (chooseFile = resolve));
+  project.previewCanvasFile = () => new Promise((resolve) => (readFile = resolve));
   await click("Import file");
+  assert.doesNotMatch(document.body.textContent, /Reading map file/);
+  chooseFile("Districts.geojson");
+  await update();
+  assert.match(document.body.textContent, /Reading map file/);
+  readFile(vectorFile());
+  await update();
   await modalClick("Cancel");
   assert.equal(session.current.isDirty(), false);
+  project.pickCanvasFile = async () => "Districts.geojson";
+  project.previewCanvasFile = async () => vectorFile();
   await dropOn(document.querySelector('[aria-label="Canvas frames"]'));
   assert.match(document.querySelector("dialog").textContent, /New frame/);
   await modalClick("Create frame");

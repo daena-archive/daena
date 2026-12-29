@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import vm from "node:vm";
 import { Window } from "happy-dom";
 import { compareRuntimeTimestamps } from "../src/lib/date.ts";
+import { populationError } from "../src/lib/lore/place.ts";
 import { en } from "../src/lib/i18n/en.ts";
 import { workspaceModuleId } from "../src/lib/modules/workspace.ts";
 import * as tabs from "../src/lib/navigation/tabs.ts";
@@ -24,6 +25,7 @@ function shell(names, overrides) {
     closingWebviews: false,
     projectTransitionBusy: false,
     calendarDefinitions: {},
+    populationError,
     $messages: en,
     $ui: (source, ...values) =>
       source.replace(/\{(\d+)\}/g, (token, index) => (index < values.length ? String(values[index] ?? "") : token)),
@@ -376,6 +378,14 @@ for (const section of ["language", "writing"]) {
   assert.match(route.error, /unavailable/);
 }
 
+{
+  const route = shell(["createWithOption"], { chronologyRangeError: () => "", projectDiagnostics: [], createBusy: false });
+  const option = { module: { enabled: true }, template: { entityType: "daena.lore:place" } };
+  assert.equal(await route.createWithOption(option, "Haven", { population: "-42" }, "", {}), false);
+  for (const value of [0, "0", "", undefined, 200]) assert.equal(populationError(option.template.entityType, value), "");
+  assert.equal(populationError("custom:place", -42), "");
+}
+
 // A pending review or a new warning during the save leaves creation available to retry.
 for (const alreadyBlocked of [true, false]) {
   const route = shell(["createWithOption", "reviewDuringCreation"], {
@@ -402,7 +412,13 @@ for (const alreadyBlocked of [true, false]) {
     },
   };
   assert.equal(
-    await route.createWithOption({ module: { enabled: true } }, route.name, route.createFieldValues, "", owner),
+    await route.createWithOption(
+      { module: { enabled: true }, template: { entityType: "daena.writing:manuscript" } },
+      route.name,
+      route.createFieldValues,
+      "",
+      owner,
+    ),
     false,
   );
   await route.reviewDuringCreation();
@@ -675,7 +691,7 @@ for (const target of [
   assert.equal(indicator().tone, "success");
   right.hasUnsavedChanges = true;
   assert.equal(indicator().summary, "Unsaved changes");
-  right.dateRangeValidationError = "End date must be on or after the start date.";
+  right.saveValidation = { label: "Correct dates to save", message: "End date must be on or after the start date." };
   right.layout = { inspector: false };
   right.togglePanel = (pane) => {
     right.layout[pane] = !right.layout[pane];
@@ -690,7 +706,7 @@ for (const target of [
   assert.equal(focused, "right");
   assert.equal(right.layout.inspector, true);
   assert.equal(retries, 2, "validation opens Details without retrying");
-  right.dateRangeValidationError = "";
+  right.saveValidation = null;
   right.isSaving = true;
   assert.equal(indicator().summary, "Saving…");
   assert.equal(row("save-b").label, "Saving entry");

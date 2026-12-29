@@ -57,6 +57,8 @@ let request = $state(0);
 let beginnerMode = $state(true);
 
 let symbolInput: HTMLInputElement | undefined = $state();
+let attemptedSave = $state(false);
+const missingSymbol = $derived(attemptedSave && !phonemeDraft.symbol.trim());
 
 let lastLoadedLanguage: string | null = null;
 
@@ -166,12 +168,14 @@ function openFromChart(item: PhonemeValue) {
 
 function addPhoneme() {
   phonemeEditing = null;
+  attemptedSave = false;
   phonemeEditorOpen = true;
   phonemeDraft = emptyPhoneme();
 }
 
 function openPhonemeEditor(record: ModuleRecord<PhonemeValue>) {
   phonemeEditing = record;
+  attemptedSave = false;
   phonemeEditorOpen = true;
   phonemeDraft = normalizePhoneme(record.value);
 }
@@ -187,11 +191,9 @@ async function savePhoneme(): Promise<"ok" | "symbol" | "error" | "none"> {
   if (!selectedLanguage) return "none";
   const ownerLanguageId = selectedLanguage.id;
   phonemeDraft = normalizePhoneme(phonemeDraft);
-  if (!phonemeDraft.symbol) {
-    error = $pluginText("Symbol is required. IPA is optional.");
-    return "symbol";
-  }
+  attemptedSave = true;
   error = "";
+  if (missingSymbol) return "symbol";
   phonemeSaving = true;
   setMutationActive(true);
   try {
@@ -366,8 +368,21 @@ function handleNotesSubmit(event: SubmitEvent) {
       <h3>{$pluginText("Basic information")}</h3>
       <div class="language-section-grid">
         <label class="language-field">
-          <span>{$pluginText("Symbol")}</span>
-          <input name="symbol" bind:this={symbolInput} {...languageInput} bind:value={phonemeDraft.symbol} placeholder={$pluginText("e.g. p, t, k")} />
+          <span id="sound-symbol-label">{$pluginText("Symbol")}</span>
+          <input
+            name="symbol"
+            aria-labelledby="sound-symbol-label"
+            bind:this={symbolInput}
+            {...languageInput}
+            bind:value={phonemeDraft.symbol}
+            aria-invalid={missingSymbol}
+            aria-describedby={missingSymbol ? "sound-symbol-error" : undefined}
+            placeholder={$pluginText("e.g. p, t, k")} />
+          {#if missingSymbol}
+            <small id="sound-symbol-error" class="language-status error" role="alert">
+              {$pluginText("Symbol is required. IPA is optional.")}
+            </small>
+          {/if}
         </label>
         <IpaInput
           name="ipa"
@@ -393,6 +408,7 @@ function handleNotesSubmit(event: SubmitEvent) {
             <span>{$pluginText("Place")}</span>
             <input
               name="place"
+              {...languageInput}
               list="language-place"
               bind:value={phonemeDraft.place}
               placeholder={$pluginText("e.g. bilabial, alveolar")} />
@@ -401,6 +417,7 @@ function handleNotesSubmit(event: SubmitEvent) {
             <span>{$pluginText("Manner")}</span>
             <input
               name="manner"
+              {...languageInput}
               list="language-manner"
               bind:value={phonemeDraft.manner}
               placeholder={$pluginText("e.g. plosive, fricative")} />
@@ -409,6 +426,7 @@ function handleNotesSubmit(event: SubmitEvent) {
             <span>{$pluginText("Voicing")}</span>
             <input
               name="voicing"
+              {...languageInput}
               list="language-voice"
               bind:value={phonemeDraft.voicing}
               placeholder={$pluginText("e.g. voiced, voiceless")} />
@@ -423,6 +441,7 @@ function handleNotesSubmit(event: SubmitEvent) {
             <span>{$pluginText("Height")}</span>
             <input
               name="height"
+              {...languageInput}
               list="language-height"
               bind:value={phonemeDraft.height}
               placeholder={$pluginText("e.g. high, mid, low")} />
@@ -431,6 +450,7 @@ function handleNotesSubmit(event: SubmitEvent) {
             <span>{$pluginText("Backness")}</span>
             <input
               name="backness"
+              {...languageInput}
               list="language-backness"
               bind:value={phonemeDraft.backness}
               placeholder={$pluginText("e.g. front, central, back")} />
@@ -439,6 +459,7 @@ function handleNotesSubmit(event: SubmitEvent) {
             <span>{$pluginText("Rounding")}</span>
             <input
               name="rounding"
+              {...languageInput}
               list="language-rounding"
               bind:value={phonemeDraft.rounding}
               placeholder={$pluginText("e.g. rounded, unrounded")} />
@@ -451,7 +472,7 @@ function handleNotesSubmit(event: SubmitEvent) {
       <h3>{$pluginText("Additional details (optional)")}</h3>
       <label class="language-field">
         <span>{$pluginText("Example word")}</span>
-        <input name="example" bind:value={phonemeDraft.example} placeholder={$pluginText("A word using this sound")} />
+        <input name="example" {...languageInput} bind:value={phonemeDraft.example} placeholder={$pluginText("A word using this sound")} />
       </label>
       <label class="language-field">
         <span>{$pluginText("Notes")}</span>

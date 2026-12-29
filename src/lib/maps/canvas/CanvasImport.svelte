@@ -60,6 +60,14 @@ const first = untrack(() => {
   return file.kind === "image" && target ? fitPlacement(bounds, space, false) : identity;
 });
 let placement = $state<Placement>({ ...first });
+const transformKeys = ["scale", "x", "y"] as const;
+let editingNumber = $state<(typeof transformKeys)[number] | null>(null);
+// Format only the preview. Focusing or tabbing through a fitted transform must
+// leave its exact coordinates intact, including very small positive scales.
+function displayNumber(key: (typeof transformKeys)[number]) {
+  const value = placement[key];
+  return editingNumber === key || !Number.isFinite(value) ? value : Number(value.toPrecision(6));
+}
 let opacity = $state(untrack(() => (file.kind === "position" ? file.ref.opacity : 1)));
 let locked = $state(untrack(() => file.kind === "image"));
 let url = $state(untrack(() => (file.kind === "position" ? file.url : "")));
@@ -294,9 +302,19 @@ onMount(() => {
       {/if}
     </div>
     <div class="row numbers">
-      <label>{$ui("Scale")}<input type="number" step="any" min="0" bind:value={placement.scale} /></label>
-      <label>{$ui("X offset")}<input type="number" step="any" bind:value={placement.x} /></label>
-      <label>{$ui("Y offset")}<input type="number" step="any" bind:value={placement.y} /></label>
+      {#each transformKeys as key}
+        <label>
+          {key === "scale" ? $ui("Scale") : key === "x" ? $ui("X offset") : $ui("Y offset")}
+          <input
+            type="number"
+            step="any"
+            min={key === "scale" ? 0 : undefined}
+            title={String(placement[key])}
+            onfocus={() => (editingNumber = key)}
+            onblur={() => (editingNumber = null)}
+            bind:value={() => displayNumber(key), (value) => (placement[key] = value)} />
+        </label>
+      {/each}
     </div>
     <small
       >{file.kind === "geojson"
@@ -415,8 +433,8 @@ footer {
   margin: 0;
 }
 .numbers label {
-  flex: 1;
-  min-width: 70px;
+  flex: 1 1 14ch;
+  min-width: min(100%, 14ch);
 }
 .numbers input {
   width: 100%;

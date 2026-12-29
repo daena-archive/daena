@@ -1,24 +1,22 @@
 <script lang="ts">
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
-import type { Snippet } from "svelte";
 
 interface Props {
   visible: boolean;
   loading: boolean;
   loadError: string;
-  validationError: string;
+  validationError: { label: string; message: string } | null;
   saving: boolean;
   saveError: string;
   dirty: boolean;
   savedAt: string;
-  actions?: Snippet;
   onRetryLoad: () => void;
   onRetrySave: () => void;
 }
 
 let {
-  visible, loading, loadError, validationError, saving, saveError, dirty, savedAt, actions, onRetryLoad, onRetrySave,
+  visible, loading, loadError, validationError, saving, saveError, dirty, savedAt, onRetryLoad, onRetrySave,
 }: Props = $props();
 </script>
 
@@ -29,7 +27,7 @@ let {
       <span class="status-dot status-warning"></span><span title={$nativeErrorText(loadError)}>{$ui("Could not load entry")}</span>
       <button class="quiet-button" type="button" onclick={onRetryLoad}>{$ui("Retry")}</button>
     {:else if validationError}
-      <span class="status-dot status-warning"></span><span title={$ui(validationError)}>{$ui("Correct dates to save")}</span>
+      <span class="status-dot status-warning"></span><span title={$ui(validationError.message)}>{$ui(validationError.label)}</span>
     {:else if saving}
       <span class="status-dot status-saving"></span> {$ui("Saving…")} {:else if saveError}
       <span class="status-dot status-warning"></span><span title={$nativeErrorText(saveError)}>{$ui("Save paused — retrying")}</span>
@@ -37,7 +35,6 @@ let {
     {:else if dirty}
       <span class="status-dot status-warning"></span> {$ui("Unsaved changes")} {:else if savedAt}
       <span class="status-saved">✓</span> {$ui("Saved {0}", savedAt)} {/if}
-    {#if actions}{@render actions()}{/if}
   </div>
 {/if}
 
@@ -50,6 +47,9 @@ let {
   gap: 4px;
   color: var(--secondary-ink);
   font: var(--type-secondary);
+}
+.editor-status:has(span) {
+  margin-top: 6px;
 }
 .status-dot {
   display: inline-block;

@@ -287,6 +287,7 @@ import {
 } from "$lib/date";
 import { isEmptyFieldValue } from "$lib/fields/persistence";
 import { fieldDisplayValue } from "$lib/fields/values";
+import { populationError } from "$lib/lore/place";
 import { createFieldChanged, defaultCreateFieldValue, isCreateValuePopulated } from "$lib/shell/create-form-values";
 import { friendlyError, rawErrorMessage } from "$lib/shell/errors";
 import { isMapsProviderField } from "$lib/maps/provider-fields";
@@ -3326,11 +3327,11 @@ function statusCenterItems(): StatusCenterItem[] {
       focusShellGroup(group.id);
     };
 
-    if (!store.documentConflict && store.dateRangeValidationError) {
+    if (!store.documentConflict && store.saveValidation) {
       items.push({
         id,
-        label: $ui("Correct dates to save"),
-        detail: `${entry} — ${$ui(store.dateRangeValidationError)}`,
+        label: $ui(store.saveValidation.label),
+        detail: `${entry} — ${$ui(store.saveValidation.message)}`,
         tone: "warning",
         actionLabel: $ui("Details"),
         onAction: () => {
@@ -3924,6 +3925,7 @@ async function createWithOption(
   loc: LocationStore = focusedLocation(),
 ) {
   if (
+    populationError(option.template.entityType, values.population) ||
     chronologyRangeError(values, calendarDefinitions) ||
     projectDiagnostics.length > 0 ||
     createBusy ||
@@ -6755,7 +6757,8 @@ function panelId(group: ShellTabGroup) {
             {@const optionalFields = optionalCreateFields(createOption)}
             {@const hasNote = createOption.template.document !== undefined}
             {@const invalidName = !!name && !name.trim()}
-            {@const rangeProblem = chronologyRangeError(createFieldValues, calendarDefinitions)}
+            {@const fieldProblem = populationError(createOption.template.entityType, createFieldValues.population) ||
+              chronologyRangeError(createFieldValues, calendarDefinitions)}
             {@const parentId = isManuscriptType(createOption.template.entityType) && createRelationshipValues("parent")[0]}
             <form class="create-dialog-form" onsubmit={createEntity}>
               <section class="create-form-panel">
@@ -6792,6 +6795,7 @@ function panelId(group: ShellTabGroup) {
                   <SchemaFieldInput
                     field={item.field}
                     pluginId={createOption.module.id}
+                    min={createOption.template.entityType === "daena.lore:place" && item.field.key === "population" ? 0 : undefined}
                     required={item.required}
                     idPrefix="create"
                     class="create-input-field"
@@ -6874,8 +6878,8 @@ function panelId(group: ShellTabGroup) {
               {/if}
               {#if creationError}<p role="alert" class="create-warning">{creationError}</p>{/if}
               <div class="create-dialog-actions">
-                {#if rangeProblem}
-                  <p role="alert" class="create-range-warning">{$ui(rangeProblem)}</p>
+                {#if fieldProblem}
+                  <p role="alert" class="create-field-warning">{$ui(fieldProblem)}</p>
                 {/if}
                 <button type="button" class="quiet-button" disabled={createBusy} onclick={closeCreateForm}>
                   {$ui("Cancel")}
@@ -6888,7 +6892,7 @@ function panelId(group: ShellTabGroup) {
                     !createOption ||
                     projectDiagnostics.length > 0 ||
                     missingRequiredValues(createOption) ||
-                    !!rangeProblem}>
+                    !!fieldProblem}>
                   {createBusy ? $ui("Creating…") : $ui("Create {0}", label)}
                 </button>
               </div>
@@ -7792,7 +7796,7 @@ function panelId(group: ShellTabGroup) {
   opacity: 0.55;
   cursor: not-allowed;
 }
-.create-range-warning {
+.create-field-warning {
   flex: 1 0 100%;
   margin: 0;
   color: var(--danger);

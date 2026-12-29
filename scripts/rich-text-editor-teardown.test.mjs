@@ -516,7 +516,8 @@ await scenario("partial dates keep their precision and incomplete drafts block s
         if (value === "1500-6") return;
         inputValue(target.querySelector('[aria-label="Starts day"]'), 19, "change");
         assert.match(target.textContent, value ? /Enter a month/ : /Enter a year/);
-        assert.equal(target.querySelector('[aria-label="Starts year"]').checkValidity(), false);
+        assert.equal(target.querySelector('[aria-label="Starts year"]').checkValidity(), !!value);
+        assert.equal(target.querySelector('[aria-label="Starts month"]').checkValidity(), false);
         assert.deepEqual(writes, []);
         inputValue(target.querySelector('[aria-label="Starts month"]'), 6, "change");
         if (!value) inputValue(target.querySelector('[aria-label="Starts year"]'), 1500, "change");

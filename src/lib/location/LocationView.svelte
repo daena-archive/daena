@@ -1475,6 +1475,7 @@ function observePanel(panel: HTMLElement) {
           ? rowContext[entity.id]
           : collectionRowSubtitle(entity)}
         <div
+          class:flat-row={!grouped && loc.section === "lore"}
           class:group-member={grouped}
           class:selected={loc.selected?.id === entity.id}
           class:search-match={activeMatch?.id === entity.id}
@@ -1919,15 +1920,12 @@ function observePanel(panel: HTMLElement) {
                     {/if}
                   {/if}
                 </div>
+                {#if loc.selected && loc.section === "maps"}
+                  <button class="primary-button open-map" type="button" onclick={() => void loc.openSelectedMapEditor()}>
+                    {loc.selected.entity_type === "daena.maps:canvas" ? $ui("Open canvas") : $ui("Open map editor")}
+                  </button>
+                {/if}
               </div>
-              {#snippet editorStatusActions()}
-                {#if loc.section === "maps"}<button
-                    class="quiet-button"
-                    type="button"
-                    onclick={() => void loc.openSelectedMapEditor()}
-                    >{loc.selected?.entity_type === "daena.maps:canvas" ? $ui("Open canvas") : $ui("Open map editor")}</button
-                  >{/if}
-              {/snippet}
               <div class="editor-header-controls">
                 {#if loc.selected}
                   <div class="document-actions">
@@ -1935,31 +1933,32 @@ function observePanel(panel: HTMLElement) {
                       mode={loc.documentMode}
                       disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
                       onChange={(mode) => void loc.setDocumentMode(mode)} />
-                    {#if workspace.workbenchSupportsInspector() && !loc.editorFullscreen}
-                      <DetailsToggle
-                        bind:element={detailsButton}
-                        open={loc.layout.inspector}
-                        onToggle={() => void showPanel("inspector")} />
-                    {/if}
-                    <EntryActions name={loc.selected.name} onEdit={() => void entityActions.openEntityEditDialog()}>
-                      <EntityArchiveAction
-                        entityName={loc.selected.name}
-                        busy={loc.entityMutation.busy}
-                        disabled={loc.selectedLoading || projectDiagnostics.length > 0}
-                        dangerClass="archive-command"
-                        onArchive={() => entityActions.archiveSelected()} />
-                    </EntryActions>
+                    <div class="entry-tools">
+                      {#if workspace.workbenchSupportsInspector() && !loc.editorFullscreen}
+                        <DetailsToggle
+                          bind:element={detailsButton}
+                          open={loc.layout.inspector}
+                          onToggle={() => void showPanel("inspector")} />
+                      {/if}
+                      <EntryActions name={loc.selected.name} onEdit={() => void entityActions.openEntityEditDialog()}>
+                        <EntityArchiveAction
+                          entityName={loc.selected.name}
+                          busy={loc.entityMutation.busy}
+                          disabled={loc.selectedLoading || projectDiagnostics.length > 0}
+                          dangerClass="archive-command"
+                          onArchive={() => entityActions.archiveSelected()} />
+                      </EntryActions>
+                    </div>
                   </div>{/if}
                 <StatusSummary
                   visible={Boolean(loc.selected)}
                   loading={loc.selectedLoading}
                   loadError={loc.selectedLoadError}
                   saving={loc.isSaving}
-                  validationError={loc.dateRangeValidationError}
+                  validationError={loc.saveValidation}
                   saveError={loc.saveError}
                   dirty={loc.hasUnsavedChanges}
                   savedAt={loc.savedAt}
-                  actions={editorStatusActions}
                   onRetryLoad={() => void loc.reloadSelectedFromDisk()}
                   onRetrySave={() => void loc.flushAutoSave()} />
               </div>
@@ -2351,16 +2350,21 @@ function observePanel(panel: HTMLElement) {
                             aria-required={Boolean(definition.required)}
                             checked={fieldInputValue(definition, loc.fields[definition.key]) === true}
                             onchange={(event) =>
-                              loc.updateField(definition, event)} />{:else if definition.type === "number"}<input
+                              loc.updateField(definition, event)} />{:else if definition.type === "number"}
+                          {@const population = loc.selected?.entity_type === "daena.lore:place" && definition.key === "population"}
+                          <input
                             type="number"
+                            min={population ? 0 : undefined}
+                            aria-invalid={population && !!loc.populationProblem}
                             aria-required={Boolean(definition.required)}
                             value={fieldInputValue(definition, loc.fields[definition.key])}
                             placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
-                            onchange={(event) =>
-                              loc.updateField(
-                                definition,
-                                event,
-                              )} />{:else if definition.type === "enum" && definition.options?.length}<select
+                            oninput={population ? (event) => loc.updateField(definition, event) : undefined}
+                            onchange={population ? undefined : (event) => loc.updateField(definition, event)} />
+                          {#if population && loc.populationProblem}
+                            <small role="alert">{$ui(loc.populationProblem)}</small>
+                          {/if}
+                        {:else if definition.type === "enum" && definition.options?.length}<select
                             aria-required={Boolean(definition.required)}
                             multiple={definition.multiple ?? false}
                             value={definition.multiple
@@ -2814,7 +2818,6 @@ function observePanel(panel: HTMLElement) {
   cursor: pointer;
   font-size: 17px;
 }
-.document-actions,
 .workbench-pane-toggles {
   position: relative;
   display: inline-flex;
@@ -2959,16 +2962,10 @@ function observePanel(panel: HTMLElement) {
   padding: 0;
   line-height: 0;
 }
-.editor-header-controls {
-  display: flex;
+.open-map {
+  margin-top: 8px;
   max-width: 100%;
-  align-items: flex-end;
-  flex-direction: column;
-  gap: 7px;
-}
-.document-actions {
-  max-width: 100%;
-  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 .conflict-workbench-actions {
   width: min(560px, 100%);
@@ -3377,6 +3374,12 @@ function observePanel(panel: HTMLElement) {
   color: var(--secondary-ink);
   font: var(--type-secondary);
   overflow-wrap: anywhere;
+}
+.property-field small[role="alert"] {
+  display: block;
+  margin-top: 4px;
+  color: var(--danger);
+  font: var(--type-secondary);
 }
 .property-field b {
   margin-left: 3px;
@@ -3930,6 +3933,9 @@ function observePanel(panel: HTMLElement) {
 .collection-item :global(.entity-glyph) {
   flex: 0 0 24px;
 }
+.flat-row .collection-item-main {
+  padding-block: 8px;
+}
 .group-member {
   margin-inline-start: 8px;
 }
@@ -3995,9 +4001,6 @@ function observePanel(panel: HTMLElement) {
   .editor-header {
     min-height: 62px;
     gap: 10px;
-  }
-  .editor-header-controls {
-    align-items: flex-end;
   }
   .editor-footer {
     align-items: flex-start;

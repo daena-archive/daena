@@ -764,6 +764,10 @@ async function run() {
         for (const button of buttons) {
           fits(`[data-map-create="${button.dataset.mapCreate}"]`);
           const help = document.getElementById(button.getAttribute("aria-describedby").split(" ")[0]);
+          if (!menu) {
+            const inset = button.querySelector("svg").getBoundingClientRect().left - button.getBoundingClientRect().left;
+            check(inset >= 8, "map option icon touches hover edge");
+          }
           if (menu) {
             button.parentElement.querySelector(".map-help").focus();
             await tick();
@@ -818,6 +822,14 @@ async function run() {
     fits(".editor-toolbar");
     check(getComputedStyle(get(".editor-shell")).boxShadow === "none", "nested editor surface");
     check(box(".editor-toolbar button").height >= 36, "short editing action");
+    const content = get(".editor-content");
+    get(".editor-toolbar button").focus();
+    check(getComputedStyle(content).outlineWidth === "1px", "missing editable boundary");
+    const editor = get(".editor-content .ProseMirror");
+    editor.focus();
+    await tick();
+    check(document.activeElement === editor, "editor did not receive focus");
+    check(getComputedStyle(content).outlineWidth === "2px", "missing writing focus indicator");
     check(getComputedStyle(get(".editor-statusbar")).borderTopWidth === "1px", "missing status separator");
   });
   pane.style.paddingInline = "30px";

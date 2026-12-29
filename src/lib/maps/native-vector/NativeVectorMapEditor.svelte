@@ -2302,7 +2302,7 @@ async function exportDraft() {
   }
 }
 
-function isDirty() {
+export function isDirty() {
   return editorState.dirty;
 }
 

@@ -3642,12 +3642,20 @@ $: inTable = editorState?.isActive("table") ?? false;
   padding: 4px;
 }
 .embedded .editor-content {
-  padding-inline: 2px;
+  padding-inline: 12px;
   background: var(--surface);
+  border-radius: var(--control-radius);
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
   overflow-wrap: anywhere;
 }
+.embedded .editor-content:focus-within,
+.embedded .editor-content:has(:global(.ProseMirror-focused)) {
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: -2px;
+}
 .embedded .editor-content.is-empty::before {
-  inset-inline: 2px;
+  inset-inline: 12px;
   color: var(--secondary-ink);
 }
 .embedded .editor-statusbar {

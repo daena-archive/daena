@@ -61,11 +61,25 @@ function checkBox(input) {
   assert.equal(input.checked, !checked);
 }
 const styles = await loadControlStyles(document, resolve(outDir, "controls.css"));
+await render(ui.SchemaFieldInput, {
+  field: { key: "population", label: "Population", type: "number" },
+  min: 0,
+  idPrefix: "create",
+}, async (target) => {
+  const input = target.querySelector("#create-population");
+  for (const value of ["-42", "0", "15", ""]) {
+    input.value = value;
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await ui.tick();
+    assert.equal(input.validity.rangeUnderflow, value === "-42");
+    assert.equal(input.getAttribute("aria-invalid"), String(value === "-42"));
+  }
+});
 const status = {
   visible: true,
   loading: false,
   loadError: "",
-  validationError: "End date must be on or after the start date.",
+  validationError: { label: "Correct dates to save", message: "End date must be on or after the start date." },
   saving: false,
   saveError: "",
   dirty: true,
@@ -75,10 +89,10 @@ const status = {
 };
 await render(ui.StatusSummary, status, (target) => {
   assert.match(target.querySelector('[role="status"]').textContent, /Correct dates to save/);
-  assert.equal(target.querySelector("[title]").title, status.validationError);
+  assert.equal(target.querySelector("[title]").title, status.validationError.message);
   assert.equal(target.querySelector("button"), null);
 });
-await render(ui.StatusSummary, { ...status, validationError: "", saveError: "disk full" }, (target) => {
+await render(ui.StatusSummary, { ...status, validationError: null, saveError: "disk full" }, (target) => {
   assert.match(target.textContent, /Save paused/);
   assert.match(target.querySelector("button").textContent, /Retry now/);
 });
@@ -205,9 +219,27 @@ const languageProps = {
   setMutationActive: noop,
 };
 await render(ui.Sounds, { ...languageProps, context: { records: { list: async () => [] } } }, async (target) => {
+  target.querySelector(".language-mode-toggle").click();
   target.querySelector('[data-guide="language-add-sound"]').click();
   await ui.tick();
-  for (const field of ["symbol", "ipa"]) checkExactInput(target.querySelector(`[name="${field}"]`));
+  for (const field of ["symbol", "ipa", "place", "manner", "voicing", "height", "backness", "rounding", "example"])
+    checkExactInput(target.querySelector(`[name="${field}"]`));
+  target.querySelector('button[type="submit"]').click();
+  await ui.tick();
+  const symbol = target.querySelector('[name="symbol"]');
+  const helper = target.querySelector("small[role=alert]");
+  assert.equal(helper.id, symbol.getAttribute("aria-describedby"));
+  assert.equal(helper.textContent.trim(), "Symbol is required. IPA is optional.");
+  assert.notEqual(style(helper).textTransform, "uppercase");
+  assert.notEqual(style(helper).fontWeight, "700");
+  assert.equal(symbol.getAttribute("aria-invalid"), "true");
+  for (const value of ["  ", "p"]) {
+    symbol.value = value;
+    symbol.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await ui.tick();
+    assert.equal(target.textContent.includes("Symbol is required"), !value.trim());
+  }
+  assert.equal(symbol.getAttribute("aria-invalid"), "false");
 });
 const paradigm = {
   name: "Nouns",

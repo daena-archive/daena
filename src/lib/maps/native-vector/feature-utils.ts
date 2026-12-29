@@ -57,5 +57,21 @@ export function defaultFeatureLabel(feature: VectorFeature): MapLabelV2 {
 }
 
 export function featureVertexCount(feature: VectorFeature) {
-  return (feature.geometry.coordinates.flat(Infinity) as number[]).length / 2;
+  const geometry = feature.geometry;
+  // A GeoJSON ring repeats the first handle at the end, including each hole.
+  const countRings = (rings: number[][][]) =>
+    rings.reduce((count, ring) => count + Math.max(0, ring.length - 1), 0);
+  switch (geometry.type) {
+    case "Point":
+      return 1;
+    case "MultiPoint":
+    case "LineString":
+      return geometry.coordinates.length;
+    case "MultiLineString":
+      return geometry.coordinates.reduce((count, line) => count + line.length, 0);
+    case "Polygon":
+      return countRings(geometry.coordinates);
+    case "MultiPolygon":
+      return geometry.coordinates.reduce((count, rings) => count + countRings(rings), 0);
+  }
 }

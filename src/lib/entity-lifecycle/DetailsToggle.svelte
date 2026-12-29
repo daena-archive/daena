@@ -38,16 +38,16 @@ let {
   padding: 4px 10px;
   border: 1px solid var(--control-border);
   border-radius: var(--control-radius);
-  background: var(--selection-bg);
-  color: var(--link-ink);
+  background: transparent;
+  color: var(--ink);
   font: var(--type-control);
   font-weight: 600;
   cursor: pointer;
 }
 .details-toggle[aria-pressed="true"] {
-  border-color: var(--action-bg);
-  background: var(--action-bg);
-  color: var(--action-ink);
+  border-color: var(--link-ink);
+  background: var(--selection-bg);
+  color: var(--link-ink);
 }
 .details-toggle:hover {
   box-shadow: inset 0 0 0 1px currentColor;

@@ -143,7 +143,9 @@ is a normal [authored vector map](#authored-vector-maps) in Maps. See the
 - **Save canvas and new maps** publishes the listed drafts, their canonical
   sources and the layout together. Before the first save, return to the
   board to name the canvas and its maps. Linking requires a saved map.
-  Removal of an unsaved frame is undoable until layout save.
+  A newly saved frame shows **Linked map** immediately. **Linked · Unsaved**
+  means the linked map itself has pending edits, even when the layout is
+  saved. Removal of an unsaved frame is undoable until layout save.
 - **Save layout** checks the layout revision independently of existing map
   revisions. Each saved map uses its own [history and save](#commands-history-and-saving).
   Saving the layout leaves edits to existing maps pending. Leaving with
@@ -240,7 +242,10 @@ To add content to an existing map, select its frame and choose **Import
 here**, drop on the frame or use **Import file** inside the editor.
 While editing in place, drop files inside the active frame. Return to the
 board to drop on another frame or create a new one. The preview names
-the destination. Review one file at a time. Cancelling leaves the previous
+the destination. **Reading map file…** appears only after a file is chosen.
+The preview rounds scale and offsets for display. Focus a number to see
+its full value. Moving through the controls preserves the exact placement.
+Review one file at a time. Cancelling leaves the previous
 selection and draft intact. Existing maps with
 [read-only base land](#authored-vector-maps) keep that layer.
 
@@ -539,7 +544,9 @@ overrides on each shape. **Use layer style** clears shape style and label
 overrides.
 
 Double-click a selected outline or choose **Edit points**. Handles follow
-the outline and any holes. Drag a handle or click an edge to insert a point.
+the outline and any holes. The vertex count includes each ring’s first
+handle once, so a rectangle has four vertices. Drag a handle or click an
+edge to insert a point.
 Click a handle and choose **Remove point** or press Delete. Alt-click also
 removes a point. Keep at least three points per ring and two per line.
 An edit that crosses a ring or moves a hole outside its outline reverts.

@@ -2424,6 +2424,8 @@
   "Save or undo authored changes before changing the physical epoch.": "地形の年代を変更する前に、編集内容を保存するか、元に戻してください。",
   "Save partnership": "パートナー関係を保存",
   "Save paused": "保存を一時停止中",
+  "Population must be zero or greater.": "人口には0以上の数値を入力してください。",
+  "Correct population to save": "人口を修正すると保存されます",
   "Correct dates to save": "日付を修正すると保存されます",
   "Save paused — retrying": "保存を一時停止しました。再試行中です",
   "Save preset": "プリセットを保存",

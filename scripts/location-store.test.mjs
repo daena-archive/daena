@@ -333,6 +333,36 @@ async function openEntry(fixture, id = "a") {
   timers.clear();
 }
 
+// A negative population is repairable in old projects, but a new invalid edit must never reach saveEntry.
+{
+  const population = { key: "population", label: "Population", type: "number" };
+  const fixture = createFixture({ ctx: { definitions: () => [population] } });
+  fixture.state.entities[0].entity_type = "daena.lore:place";
+  await openEntry(fixture);
+  const { store, concurrency } = fixture;
+  store.fields = { population: -42 };
+  assert.match(store.populationProblem, /zero or greater/);
+  store.updateDocumentBody("edit the story");
+  assert.equal(await store.flushAutoSave(), true);
+  assert.equal(concurrency.saves[0].fields.length, 0);
+  const edit = (value) => store.updateField(population, { currentTarget: { value } });
+  edit("-5");
+  assert.match(store.saveValidation.label, /population/);
+  assert.equal(store.autoSaveTimer, null);
+  assert.equal(await store.flushAutoSave(), false);
+  assert.equal(store.saveError, "");
+  assert.equal(concurrency.saves.length, 1);
+  for (const value of ["0", "42", ""]) {
+    edit(value);
+    assert.equal(store.saveValidation, null);
+    assert.ok(store.autoSaveTimer);
+    assert.equal(await store.flushAutoSave(), true);
+  }
+  assert.equal(concurrency.saves[1].fields[0].value, 0);
+  assert.equal(concurrency.saves[2].fields[0].value, 42);
+  store.destroy();
+}
+
 // A Language mount must never see the manuscript that was active before Quick Open.
 for (const enabled of [true, false]) {
   const fixture = createFixture();

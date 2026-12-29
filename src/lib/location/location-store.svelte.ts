@@ -14,6 +14,7 @@
 import { NativeVectorSession } from "$lib/maps/native-vector/session";
 import { tick, untrack } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
+import { populationError } from "$lib/lore/place";
 import { localizeUi } from "$lib/i18n/ui";
 import type {
   AiEvidence,
@@ -593,6 +594,15 @@ export class LocationStore {
       ? this.rangeProblem
       : "",
   );
+
+  readonly populationProblem = $derived(populationError(this.selected?.entity_type, this.fields.population));
+  readonly saveValidation = $derived.by(() => {
+    if (this.dateRangeValidationError)
+      return { label: "Correct dates to save", message: this.dateRangeValidationError };
+    if (this.dirtyFieldKeys.has("population") && this.populationProblem)
+      return { label: "Correct population to save", message: this.populationProblem };
+    return null;
+  });
 
   readonly inspectorChronologyWarnings = $derived.by(() =>
     [
@@ -1382,7 +1392,7 @@ export class LocationStore {
   scheduleAutoSave(retryDelay?: number) {
     const deadline = this.autoSaveDeadline;
     this.cancelAutoSave();
-    if (this.dateRangeValidationError) return;
+    if (this.saveValidation) return;
     if (!this.selected || !this.ctx.sectionEnabled() || this.documentConflict || this.ctx.projectDiagnostics.length > 0)
       return;
     // Five seconds total including up to 500 ms in the editor and 1 s in Writing.
@@ -1632,7 +1642,7 @@ export class LocationStore {
       return this.saveDocument();
     }
     if (!this.hasUnsavedChanges) return true;
-    if (this.dateRangeValidationError) return false;
+    if (this.saveValidation) return false;
     this.isSaving = true;
     this.saveQueued = false;
     const operation = this.persistDocumentSnapshot();
@@ -1888,7 +1898,7 @@ export class LocationStore {
       selection === this.selectedLoadToken && this.selected?.id === entityId && this.conflictPreview === reviewed;
     try {
       const latest = await this.readConflictPreview(entityId);
-      if (!current() || revision !== this.documentRevision || this.dateRangeValidationError) return;
+      if (!current() || revision !== this.documentRevision || this.saveValidation) return;
       if (
         latest.revision !== reviewed.revision ||
         latest.body !== reviewed.body ||

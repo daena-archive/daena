@@ -51,14 +51,28 @@ See the [development checks](../../README.DEV.md#ui-translation-checks) and
 
 ## Launcher
 
+**Open folder** and **Open another folder** require an existing Daena
+project. **New project** uses an empty folder outside other projects. You
+can create and name a folder in the system picker. The folder name becomes
+the initial project name. Hidden files count toward the empty-folder check.
+See [project folders](../storage/STORAGE.md#opening-and-creating-project-folders).
+
+If a recent folder is missing or contains a different project, Daena shows
+the saved project name and the location it checked. **Locate project** lets
+you choose another folder. Daena checks the project ID and updates the
+shortcut only after a successful open. **Remove from recent** clears the
+shortcut and leaves files untouched. **Cancel** or Escape keeps the shortcut.
+Older shortcuts acquire an ID the first time they open successfully.
+
 **Explore Eldermere** asks for a parent folder and creates a separate
 `Eldermere` project there. Choose a location outside existing projects.
 Daena validates the copy before opening it and refuses to replace an existing
 destination. Canceling leaves the launcher and project files unchanged.
 
-When switching folders, the destination’s status replaces the previous
-project’s checkpoint notifications. If closing or opening fails, Daena
-shows the error so you can retry.
+Daena checks the destination before asking about unsaved edits. The current
+project stays open if the destination fails validation or the current project
+cannot save. After a successful switch, the destination’s status replaces the
+previous project’s checkpoint notifications.
 
 ## Project overview
 

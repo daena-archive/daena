@@ -107,9 +107,16 @@ assert.match(
 );
 assert.match(prepare, /finally \{\s*finalizingClose = false;/);
 assert.match(page, /closingWebview=\{closingWebviews && !!shownWebviewFor\(store\)\}/);
+for (const name of ["pickAndOpenProject", "openRecentProject"]) {
+  const body = between(page, `async function ${name}(`, "\n}\n");
+  assert.match(body, /await switchProjectDirectory\(/);
+  assert.doesNotMatch(body, /project\.close\(/);
+}
+const switching = between(page, "async function switchProjectDirectory(", "\n}\n");
+assert.match(switching, /await project\.inspectDirectory[\s\S]*await prepareProjectClose/);
+assert.doesNotMatch(switching, /project\.close\(/);
 for (const name of [
-  "pickAndOpenProject",
-  "openRecentProject",
+  "switchProjectDirectory",
   "closeProject",
   "importPortableCheckpoint",
   "restoreRecoveryBackup",

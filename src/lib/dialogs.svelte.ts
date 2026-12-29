@@ -35,7 +35,17 @@ type DraftOptions = {
 };
 
 type PendingDraft = DraftOptions & { kind: "draft"; resolve: PendingSave["resolve"] };
-type PendingDialog = PendingConfirm | PendingPrompt | PendingSave | PendingDraft;
+type PendingRecent = {
+  kind: "recent";
+  title: string;
+  message: string;
+  resolve: (value: "locate" | "remove" | null) => void;
+};
+type PendingDialog = PendingConfirm | PendingPrompt | PendingSave | PendingDraft | PendingRecent;
+
+export function recentProjectDialog(title: string, message: string): Promise<"locate" | "remove" | null> {
+  return new Promise((resolve) => enqueue({ kind: "recent", title, message, resolve }));
+}
 
 export function draftLeaveDialog(options: DraftOptions): Promise<"save" | "discard" | null> {
   return new Promise((resolve) => enqueue({ kind: "draft", ...options, resolve }));

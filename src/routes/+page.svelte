@@ -13,6 +13,7 @@ import { appVersion, appVersionSyncFallback } from "$lib/appVersion";
 const logoUrl = "/branding/logo.png";
 import { revokeAllResolvedAssetUrls } from "$lib/assets/resolve";
 import CheckpointReviewDialog from "$lib/CheckpointReviewDialog.svelte";
+import type { RecentProjectSetting as RecentProject } from "$lib/project/types";
 import type { CheckpointChoice, CheckpointReview } from "$lib/project/client";
 import LocationView from "$lib/location/LocationView.svelte";
 import { LocationStore, isRevisionConflict, type PluginNavigationItem } from "$lib/location/location-store.svelte";
@@ -226,7 +227,7 @@ import RelationshipMetadataDialog from "$lib/RelationshipMetadataDialog.svelte";
 import AssetDialog from "$lib/AssetDialog.svelte";
 import ExternalImportDialog from "$lib/ExternalImportDialog.svelte";
 import EntityHoverCard from "$lib/EntityHoverCard.svelte";
-import { confirmDialog, dialogState, promptDialog, saveDiscardDialog } from "$lib/dialogs.svelte";
+import { confirmDialog, dialogState, promptDialog, recentProjectDialog, saveDiscardDialog } from "$lib/dialogs.svelte";
 import DialogHost from "$lib/DialogHost.svelte";
 import loreManifestJson from "../../packages/modules/lore/manifest.json";
 import timelineManifestJson from "../../packages/modules/timeline/manifest.json";
@@ -301,7 +302,6 @@ setShellEntityOpener((entityId, options) => {
 
 type InstalledModule = ProjectModuleManifest;
 type AiFieldSuggestion = { value: unknown; rationale: string; confidence: string };
-type RecentProject = { name: string; root: string };
 type CreateOption = { key: string; module: InstalledModule; template: EntityTemplate };
 type CreateField = { namespace: string; field: FieldDefinition; required: boolean };
 type CreateDialogView = "templates" | "form";
@@ -2972,9 +2972,12 @@ async function persistRecentProjects(next: RecentProject[]) {
     localStorage.setItem(recentProjectsKey, JSON.stringify(next));
   }
 }
-function rememberProject(info: ProjectInfo) {
+function rememberProject(info: ProjectInfo, relocatedFrom?: string) {
   void persistRecentProjects(
-    [{ name: info.name, root: info.root }, ...recentProjects.filter((entry) => entry.root !== info.root)].slice(0, 6),
+    [
+      { name: info.name, root: info.root, projectId: info.projectId },
+      ...recentProjects.filter((entry) => entry.root !== info.root && entry.root !== relocatedFrom),
+    ].slice(0, 6),
   );
 }
 function removeRecentProject(root: string) {
@@ -3515,7 +3518,7 @@ function statusCenterIndicator(items: StatusCenterItem[]): { tone: StatusCenterT
   return { tone: "neutral", summary: $ui("Project status") };
 }
 
-async function finishOpening(info?: ProjectInfo) {
+async function finishOpening(info?: ProjectInfo, relocatedFrom?: string) {
   projectInfo = info ?? (await project.info());
   if (!projectInfo) throw new Error($ui("The project did not return an identity"));
   if (projectInfo.sync.export_error) handlePortableFilesChanged(["checkpoint.json"]);
@@ -3541,7 +3544,7 @@ async function finishOpening(info?: ProjectInfo) {
     }
   }
   await loc.reconcileWorkspaceSection();
-  rememberProject(projectInfo);
+  rememberProject(projectInfo, relocatedFrom);
   await loadEntities();
   await ensureCalendarCache();
   await refreshArchivedCount();
@@ -3645,10 +3648,11 @@ async function prepareProjectClose(onFailedSave?: () => void): Promise<boolean> 
   }
 }
 
-async function openExistingProject(path: string) {
+async function openExistingProject(path: string, expectedProjectId?: string, relocatedFrom?: string) {
   let recoveryNotice = "";
+  let info: ProjectInfo;
   try {
-    await project.openDirectory(path);
+    info = await project.openDirectory(path, expectedProjectId);
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     if (!message.includes("Portable recovery available")) throw cause;
@@ -3660,11 +3664,55 @@ async function openExistingProject(path: string) {
     });
     if (!approved) throw cause;
     const copy = await project.recoverPortableCopy(path);
-    await project.openDirectory(copy);
+    info = await project.openDirectory(copy);
+    // A recovery copy is separate. Keep the original shortcut for a later repair.
+    relocatedFrom = undefined;
     recoveryNotice = `Opened the recovered project at ${copy}. Check the copy against a backup. Original inventory issue — ${details}`;
   }
-  await finishOpening();
+  resetProjectSessionState();
+  await finishOpening(info, relocatedFrom);
   if (recoveryNotice) error = [recoveryNotice, error].filter(Boolean).join(" ");
+}
+
+async function switchProjectDirectory(path: string, intent: "create" | "open", recent?: RecentProject) {
+  let expectedId: string | null;
+  while (true) {
+    let title: string;
+    let message: string;
+    try {
+      expectedId = await project.inspectDirectory(path, intent === "create");
+      if (!recent?.projectId || expectedId === recent.projectId) break;
+      title = $ui("Different project found");
+      message = $ui("This folder contains a different project. Locate “{0}” to update its shortcut.", recent.name);
+    } catch (cause) {
+      if (!recent) throw cause;
+      const missing = rawErrorMessage(cause) === "Project folder not found.";
+      title = missing ? $ui("Project folder not found") : $ui("Cannot open project folder");
+      message = missing
+        ? $ui("“{0}” may have been moved, renamed or deleted, or its drive may be disconnected.", recent.name)
+        : $ui("Daena could not open “{0}”. {1}", recent.name, friendlyError(cause));
+    }
+    const action = await recentProjectDialog(title, message + "\n\n" + path);
+    if (action === "remove") removeRecentProject(recent.root);
+    if (action !== "locate") return;
+    const selection = await project.pickDirectory($ui("Locate project"));
+    if (typeof selection !== "string" || !selection) return;
+    path = selection;
+  }
+
+  if (intent === "open" && projectInfo?.root === path && projectInfo.projectId === expectedId) return;
+  // Ask before the overlay hides the Language webview. Native code validates the
+  // identity again and keeps the current session until the destination is ready.
+  if (!(await prepareProjectClose())) return;
+  await runProjectTransition(intent === "create" ? $messages.projectSwitcher.creating : $messages.projectSwitcher.opening, async () => {
+    if (intent === "create") {
+      const info = await project.create(path);
+      resetProjectSessionState();
+      await finishOpening(info);
+    } else {
+      await openExistingProject(path, expectedId ?? undefined, recent?.root);
+    }
+  });
 }
 
 async function pickAndOpenProject(intent: "create" | "open") {
@@ -3674,16 +3722,7 @@ async function pickAndOpenProject(intent: "create" | "open") {
     const selection = await project.pickDirectory(
       intent === "create" ? $messages.projectSwitcher.chooseNewFolder : $messages.projectSwitcher.chooseExistingFolder,
     );
-    const path = typeof selection === "string" ? selection : null;
-    if (!path) return;
-    // Asked before the transition overlay opens, because the overlay hides the Language webview.
-    if (!(await prepareProjectClose())) return;
-    await runProjectTransition(intent === "create" ? $messages.projectSwitcher.creating : $messages.projectSwitcher.opening, async () => {
-      await project.close();
-      resetProjectSessionState();
-      if (intent === "create") await finishOpening(await project.create(path));
-      else await openExistingProject(path);
-    });
+    if (typeof selection === "string" && selection) await switchProjectDirectory(selection, intent);
   } catch (cause) {
     error = friendlyError(cause);
   }
@@ -3710,12 +3749,11 @@ async function openProjectDirectory() {
 async function openRecentProject(path: string) {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
-  if (!(await prepareProjectClose())) return;
-  await runProjectTransition($messages.projectSwitcher.opening, async () => {
-    await project.close();
-    resetProjectSessionState();
-    await openExistingProject(path);
-  });
+  try {
+    await switchProjectDirectory(path, "open", recentProjects.find((entry) => entry.root === path));
+  } catch (cause) {
+    error = friendlyError(cause);
+  }
 }
 
 async function closeProject() {

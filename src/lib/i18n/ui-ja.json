@@ -1,4 +1,12 @@
 {
+  "Locate project": "プロジェクトを探す",
+  "Remove from recent": "履歴から削除",
+  "Different project found": "別のプロジェクトが見つかりました",
+  "This folder contains a different project. Locate “{0}” to update its shortcut.": "このフォルダーには別のプロジェクトがあります。「{0}」を探してショートカットを更新してください。",
+  "Project folder not found": "プロジェクトフォルダーが見つかりません",
+  "Cannot open project folder": "プロジェクトフォルダーを開けません",
+  "“{0}” may have been moved, renamed or deleted, or its drive may be disconnected.": "「{0}」は移動、名前の変更、削除が行われたか、保存先のドライブが接続されていない可能性があります。",
+  "Daena could not open “{0}”. {1}": "「{0}」を開けませんでした。{1}",
   "Choose a point or feature on the map.": "地図上の地点または地物を選択してください。",
   "Apply to draft": "下書きに適用",
   "Choose Apply to draft or Cancel before switching sections or saving the schema.": "セクションの切り替えやスキーマの保存の前に、「下書きに適用」または「キャンセル」を選択してください。",

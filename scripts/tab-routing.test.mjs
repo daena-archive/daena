@@ -221,6 +221,9 @@ for (const approved of [false, true]) {
       assert.ok(message.includes(omission));
       return approved;
     },
+    resetProjectSessionState() {
+      assert.ok(approved);
+    },
     finishOpening() {
       route.error = "";
     },
@@ -309,6 +312,77 @@ for (const scenario of ["cancel", "collision", "open", "already open"]) {
   if (scenario === "collision") assert.match(route.error, /occupied/);
 }
 
+// Locating a recent project must keep the old shortcut until an identity-checked open succeeds.
+for (const scenario of ["cancel", "remove", "picker cancelled", "locate", "replaced", "legacy", "locked"]) {
+  const calls = [];
+  const recent = { name: "Atlas", root: "/old", projectId: scenario === "legacy" ? undefined : "atlas" };
+  const route = shell([
+    "openRecentProject", "switchProjectDirectory", "runProjectTransition", "openExistingProject",
+    "rememberProject", "removeRecentProject",
+  ], {
+    Error,
+    projectInfo: null,
+    recentProjects: [recent, { root: "/other", name: "Other" }],
+    persistRecentProjects(next) { route.recentProjects = next; },
+    friendlyError: (error) => error.message,
+    rawErrorMessage: (error) => error.message,
+    project: {
+      inspectDirectory(path, create) {
+        assert.equal(create, false);
+        if (path === "/old" && scenario === "replaced") return "other";
+        if (path === "/old" && scenario !== "legacy") throw new Error("Project folder not found.");
+        return "atlas";
+      },
+      pickDirectory() { return scenario === "picker cancelled" ? null : "/new"; },
+      openDirectory(path, id) {
+        calls.push("open");
+        assert.equal(id, "atlas");
+        if (scenario === "locked") throw new Error("locked");
+        return { root: path, name: "Atlas", projectId: id };
+      },
+    },
+    recentProjectDialog(title, message) {
+      assert.equal(title, scenario === "replaced" ? "Different project found" : "Project folder not found");
+      assert.match(message, /Atlas/);
+      assert.match(message, /\/old/);
+      return scenario === "cancel" ? null : scenario === "remove" ? "remove" : "locate";
+    },
+    prepareProjectClose() { calls.push("guard"); return true; },
+    resetProjectSessionState() { calls.push("reset"); },
+    finishOpening(info, from) { route.rememberProject(info, from); },
+  });
+  await route.openRecentProject("/old");
+  if (["cancel", "remove", "picker cancelled"].includes(scenario)) {
+    assert.deepEqual(calls, []);
+    assert.equal(route.recentProjects[0].root, scenario === "remove" ? "/other" : "/old");
+  } else if (scenario === "locked") {
+    assert.deepEqual(calls, ["guard", "open"]);
+    assert.equal(route.recentProjects[0].root, "/old");
+    assert.equal(route.error, "locked");
+  } else {
+    assert.deepEqual(calls, ["guard", "open", "reset"]);
+    assert.equal(route.recentProjects.length, 2);
+    assert.equal(route.recentProjects[0].projectId, "atlas");
+    assert.equal(route.recentProjects[0].root, scenario === "legacy" ? "/old" : "/new");
+  }
+}
+
+for (const intent of ["create", "open"]) {
+  const route = shell(["pickAndOpenProject", "switchProjectDirectory"], {
+    project: {
+      pickDirectory: () => "/unrelated",
+      inspectDirectory(path, create) {
+        assert.equal(create, intent === "create");
+        throw new Error("invalid destination");
+      },
+    },
+    friendlyError: (error) => error.message,
+    prepareProjectClose() { assert.fail("invalid target must not disturb editors"); },
+  });
+  await route.pickAndOpenProject(intent);
+  assert.equal(route.error, "invalid destination");
+}
+
 // A final checkpoint notification and a delayed status read can straddle project.close().
 {
   let reads = 0;
@@ -342,13 +416,18 @@ for (const name of ["closeProject", "openRecentProject", "pickAndOpenProject", "
     calls.push("attempt");
     if (fail) throw new Error("checkpoint failed");
   }
-  const route = shell([name, "runProjectTransition"], {
+  const route = shell([name, "switchProjectDirectory", "openExistingProject", "runProjectTransition"], {
+    Error,
     projectTransitionBusy: false,
+    projectInfo: { root: "/active" },
+    recentProjects: [],
     friendlyError: String,
     prepareProjectClose: async () => (route.closingWebviews = true),
-    project: { close: attempt, restoreRecoveryBackup: attempt, pickDirectory: async () => "/next" },
+    project: {
+      close: attempt, openDirectory: attempt, restoreRecoveryBackup: attempt,
+      pickDirectory: async () => "/next", inspectDirectory: async () => "next-id",
+    },
     resetProjectSessionState: () => calls.push("reset"),
-    openExistingProject: () => calls.push("open"),
     finishOpening: () => calls.push("open"),
   });
   const result = await route[name]("open");

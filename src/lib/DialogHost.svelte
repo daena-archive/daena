@@ -14,7 +14,7 @@ let lastFocused: Element | null = null;
 $effect(() => {
   const open = dialogState.open;
   const current = dialogState.current;
-  if (!open || !current || current.kind === "draft") return;
+  if (!open || !current || current.kind === "draft" || current.kind === "recent") return;
   lastFocused = document.activeElement;
   const frame = window.requestAnimationFrame(() => {
     if (current.kind === "prompt") promptInput?.focus();
@@ -25,7 +25,7 @@ $effect(() => {
 });
 
 $effect(() => {
-  if (!dialogState.open || dialogState.current?.kind === "draft") return;
+  if (!dialogState.open || dialogState.current?.kind === "draft" || dialogState.current?.kind === "recent") return;
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -70,7 +70,7 @@ function submitPrompt() {
 }
 </script>
 
-{#if dialogState.current?.kind === "draft"}
+{#if dialogState.current?.kind === "draft" || dialogState.current?.kind === "recent"}
   {@const draft = dialogState.current}
   <dialog
     class="dialog-card draft form-dialog"
@@ -84,10 +84,16 @@ function submitPrompt() {
     <div class="dialog-heading form-heading"><strong id="draft-title">{draft.title}</strong></div>
     <p class="dialog-message" id="draft-message">{draft.message}</p>
     <div class="dialog-actions form-actions">
-      <button type="button" class="dialog-cancel" onclick={() => resolveDialog(null)}>{$ui("Keep editing")}</button>
-      <button type="button" class="dialog-cancel discard" onclick={() => resolveDialog("discard")}>{draft.discardLabel}</button>
-      {#if draft.saveLabel}
-        <button type="button" class="dialog-confirm" onclick={() => resolveDialog("save")}>{draft.saveLabel}</button>
+      {#if draft.kind === "recent"}
+        <button type="button" class="dialog-cancel" onclick={() => resolveDialog(null)}>{$messages.dialog.cancel}</button>
+        <button type="button" class="dialog-cancel" onclick={() => resolveDialog("remove")}>{$ui("Remove from recent")}</button>
+        <button type="button" class="dialog-confirm" onclick={() => resolveDialog("locate")}>{$ui("Locate project")}</button>
+      {:else}
+        <button type="button" class="dialog-cancel" onclick={() => resolveDialog(null)}>{$ui("Keep editing")}</button>
+        <button type="button" class="dialog-cancel discard" onclick={() => resolveDialog("discard")}>{draft.discardLabel}</button>
+        {#if draft.saveLabel}
+          <button type="button" class="dialog-confirm" onclick={() => resolveDialog("save")}>{draft.saveLabel}</button>
+        {/if}
       {/if}
     </div>
   </dialog>

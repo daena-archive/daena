@@ -7,6 +7,9 @@ import CalendarEditor from "../../packages/modules/timeline/src/CalendarEditor.s
 import { mountTimeline } from "../../packages/modules/timeline/src/index.ts";
 import "vis-timeline/styles/vis-timeline-graph2d.min.css";
 import Fixture from "./Fixture.svelte";
+import DialogHost from "$lib/DialogHost.svelte";
+import { recentProjectDialog } from "$lib/dialogs.svelte.ts";
+import { setDisplayLanguage } from "$lib/i18n";
 import CollectionFixture from "./CollectionFixture.svelte";
 import ExtensionsPanel from "$lib/plugins/ExtensionsPanel.svelte";
 import { CatalogRefresh } from "$lib/plugins/catalog-refresh.svelte.ts";
@@ -716,6 +719,30 @@ async function calendarRuler() {
   }
 }
 
+async function checkRecentProjectDialog() {
+  pane.replaceChildren();
+  const app = mount(DialogHost, { target: pane });
+  for (const [mode, language] of [["dark", "ja"], ["light", "en"]]) {
+    applyThemePreference(mode, document.documentElement, false);
+    setDisplayLanguage(language);
+    for (const [index, action] of [[0, null], [1, "remove"], [2, "locate"], [-1, null]]) {
+      const response = recentProjectDialog("Project folder not found", "Atlas\n/" + "long-folder".repeat(20));
+      await tick();
+      const dialog = get("dialog[open]");
+      const buttons = dialog.querySelectorAll("button");
+      check(document.activeElement === buttons[0], "recent dialog must focus Cancel");
+      check(buttons[2].textContent === (language === "ja" ? "プロジェクトを探す" : "Locate project"), "Locate label");
+      check(dialog.scrollWidth <= dialog.clientWidth + 1, "long project path overflowed");
+      if (index === -1) dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+      else buttons[index].click();
+      check((await response) === action, "recent dialog resolved the wrong action");
+      await tick();
+      check(!pane.querySelector("dialog[open]"), "recent dialog did not close");
+    }
+  }
+  await unmount(app);
+}
+
 async function checkExtensionDiscovery() {
   pane.replaceChildren();
   let requests = 0;
@@ -891,6 +918,7 @@ async function checkCalendarEditor() {
 
 async function run() {
   checkAppearance();
+  await checkRecentProjectDialog();
   await checkExtensionDiscovery();
   await compareCollections();
   await readArticle();

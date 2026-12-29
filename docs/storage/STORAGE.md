@@ -224,6 +224,15 @@ recovery copy in application data, or keeping the window open. Saving a
 recovery copy keeps the window open and includes only committed edits.
 The copy can fail too, for example when the destination is full.
 
+If the project folder is missing, restore it to the displayed path and
+choose **Retry**, or **Keep open** while locating it. In this case
+**Quit without saving** replaces the unavailable recovery copy action.
+This can permanently lose changes. Daena checks that the same project
+folder is still missing before skipping the final checkpoint. An access
+error, a missing database inside an existing folder or a failed export
+does not enable this option. If saving a draft failed, restoring the
+folder requires a new close request so the editor can save again.
+
 The [save reliability plan](../plans/save-reliability.md) tracks remaining
 module, recovery, durability and shutdown checks.
 

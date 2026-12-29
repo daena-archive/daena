@@ -279,7 +279,7 @@ pub(crate) fn on_close_requested(window: &tauri::Window) {
         let discard =
             answer == MessageDialogResult::No || answer == MessageDialogResult::Custom(QUIT.into());
         if answer_timeout(generation, discard, repeated) {
-            if let Err(error) = run_confirmed_close(app.clone(), window.clone()) {
+            if let Err(error) = run_confirmed_close(app.clone(), window.clone(), None) {
                 app.dialog()
                     .message(error)
                     .parent(&window)
@@ -290,21 +290,47 @@ pub(crate) fn on_close_requested(window: &tauri::Window) {
     });
 }
 
+pub(crate) fn project_folder_missing(root: &str) -> bool {
+    let path = std::path::Path::new(root);
+    path.is_absolute() && matches!(path.try_exists(), Ok(false))
+}
+
+pub(crate) fn require_checkpoint(root: &str, discard_root: Option<&str>) -> Result<bool, String> {
+    match (project_folder_missing(root), discard_root) {
+        (true, Some(confirmed)) if confirmed == root => Ok(false),
+        (_, Some(_)) => Err("The project folder changed. Retry closing the project.".into()),
+        (true, None) => Err(format!("The project folder is missing at {root}.")),
+        (false, None) => Ok(true),
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) enum CloseAction {
     Retry,
     Recovery,
+    DiscardMissing(String),
     Cancel,
 }
 
 pub(crate) fn finish_close(
-    mut close: impl FnMut() -> Result<(), String>,
+    failed_save_root: Option<&str>,
+    mut close: impl FnMut(Option<&str>) -> Result<(), String>,
     mut decide: impl FnMut(&str) -> CloseAction,
     recover: impl FnOnce() -> Result<String, String>,
 ) -> Result<(), String> {
-    while let Err(error) = close() {
+    // A failed draft must go back through the editor guards after restoration.
+    // Only explicit abandonment of the same absent project can end this request.
+    if let Some(root) = failed_save_root {
+        let error = "A draft could not be saved. Restore the project folder and try closing again.";
+        return match decide(error) {
+            CloseAction::DiscardMissing(confirmed) if confirmed == root => close(Some(root)),
+            _ => Err(error.into()),
+        };
+    }
+    while let Err(error) = close(None) {
         match decide(&error) {
             CloseAction::Retry => continue,
+            CloseAction::DiscardMissing(root) => return close(Some(&root)),
             CloseAction::Cancel => return Err(error),
             CloseAction::Recovery => {
                 let message = match recover() {
@@ -323,7 +349,11 @@ pub(crate) fn finish_close(
 }
 
 /// Runs on a blocking worker. Only successful teardown permits destruction.
-fn run_confirmed_close(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String> {
+fn run_confirmed_close(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    failed_save_root: Option<String>,
+) -> Result<(), String> {
     ON_CLOSE_THREAD.with(|flag| flag.set(true));
     let mut close_worker = CloseWorkerGuard {
         destroy_scheduled: false,
@@ -336,7 +366,8 @@ fn run_confirmed_close(app: tauri::AppHandle, window: tauri::Window) -> Result<(
     let watcher = app.state::<SharedProjectWatcher>();
     let image_jobs = app.state::<SharedImageGeneration>();
     finish_close(
-        || {
+        failed_save_root.as_deref(),
+        |discard_root| {
             close_project_for_app(
                 &app,
                 core.inner(),
@@ -345,14 +376,40 @@ fn run_confirmed_close(app: tauri::AppHandle, window: tauri::Window) -> Result<(
                 ai_runtime.inner(),
                 watcher.inner(),
                 image_jobs.inner(),
+                discard_root,
             )
         },
         |error| {
             const RETRY: &str = "Retry";
-            const RECOVER: &str = "Save recovery copy";
-            let message = format!(
-                "{error}\n\nRetry closing or save a recovery copy and keep working. Recovery includes committed data only."
-            );
+            const QUIT: &str = "Quit without saving";
+            let missing = crate::current_session(core.inner())
+                .ok()
+                .and_then(|session| {
+                    let service = session.core.lock().ok()?;
+                    let root = service.info()?.root;
+                    project_folder_missing(&root).then_some(root)
+                });
+            if failed_save_root.is_some() && failed_save_root != missing {
+                return CloseAction::Cancel;
+            }
+            let alternative = if missing.is_some() {
+                QUIT
+            } else {
+                "Save recovery copy"
+            };
+            let message = if let Some(root) = &failed_save_root {
+                format!(
+                    "A draft could not be saved because the project folder is missing at {root}. Keep the window open, restore the folder and try closing again.\n\nQuitting without saving discards all unsaved drafts and plugin edits. Daena cannot make a recovery copy."
+                )
+            } else if let Some(root) = &missing {
+                format!(
+                    "The project folder is missing at {root}. Restore it to this location and retry.\n\nDaena cannot save a recovery copy from the missing folder. Quitting without saving may permanently lose changes."
+                )
+            } else {
+                format!(
+                    "{error}\n\nRetry closing or save a recovery copy and keep working. Recovery includes committed data only."
+                )
+            };
             let answer = app
                 .dialog()
                 .message(message)
@@ -360,9 +417,19 @@ fn run_confirmed_close(app: tauri::AppHandle, window: tauri::Window) -> Result<(
                 .title("Could not close the project")
                 .kind(MessageDialogKind::Warning)
                 .buttons(MessageDialogButtons::YesNoCancelCustom(
-                    RETRY.into(),
-                    RECOVER.into(),
-                    "Keep open".into(),
+                    if failed_save_root.is_some() {
+                        "Keep open"
+                    } else {
+                        RETRY
+                    }
+                    .into(),
+                    alternative.into(),
+                    if failed_save_root.is_some() {
+                        "Cancel"
+                    } else {
+                        "Keep open"
+                    }
+                    .into(),
                 ))
                 .blocking_show_with_result();
             if answer == MessageDialogResult::Yes
@@ -370,9 +437,9 @@ fn run_confirmed_close(app: tauri::AppHandle, window: tauri::Window) -> Result<(
             {
                 CloseAction::Retry
             } else if answer == MessageDialogResult::No
-                || answer == MessageDialogResult::Custom(RECOVER.into())
+                || answer == MessageDialogResult::Custom(alternative.into())
             {
-                CloseAction::Recovery
+                missing.map_or(CloseAction::Recovery, CloseAction::DiscardMissing)
             } else {
                 CloseAction::Cancel
             }
@@ -454,17 +521,27 @@ pub(crate) fn app_close_ack(window: tauri::Window) -> Result<(), String> {
         .ok_or_else(|| "Close request expired".to_string())
 }
 
-/// The shell has saved and its leave guards agree, so the held close may proceed.
+/// A failed save permits only the missing-folder decision, never a normal close.
 #[tauri::command]
 pub(crate) async fn app_close_confirm(
     window: tauri::Window,
     app: tauri::AppHandle,
+    failed_save_root: Option<String>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
+    if failed_save_root
+        .as_deref()
+        .is_some_and(|root| !project_folder_missing(root))
+    {
+        cancel_close();
+        return Ok(());
+    }
     if confirm_close() {
-        return tauri::async_runtime::spawn_blocking(move || run_confirmed_close(app, window))
-            .await
-            .map_err(|error| error.to_string())?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            run_confirmed_close(app, window, failed_save_root)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
     }
     Err("Close request is no longer active".into())
 }

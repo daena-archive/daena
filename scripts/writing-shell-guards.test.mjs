@@ -244,7 +244,7 @@ for (const [name, through, owner] of navigatesThroughGuardedPath) {
   assert.ok(flush >= 0 && flush < opening.indexOf("await this.releasePluginView()"), "save before teardown");
   assert.ok(flush < opening.indexOf("this.selected = map"), "save before replacing the entry");
   const closeRequested = between(".onCloseRequested(async (event) => {", ".then((cleanup) => {");
-  assert.match(closeRequested, /await prepareProjectClose\(\)/);
+  assert.match(closeRequested, /await prepareProjectClose\(\(\) => \(failedSave = true\)\)/);
   const prepare = functionBody("prepareProjectClose");
   assert.ok(
     prepare.includes("await locations.guard()") &&
@@ -432,7 +432,7 @@ const shellEditorGuard = "(loc.mapSurfaceOpen || loc.workbenchPaneVisibility.con
   // Lore, Maps and the Writing types the webview does not handle keep the shell editor.
   assert.match(
     locationView,
-    /placeholder=\{loc\.section === "writing"\s*\? \$ui\("Write this \{0\}…", workspace\.createLabel\(\)\)\s*: loc\.section === "maps"/,
+    /placeholder=\{loc\.section === "writing" && loc\.selected\?\.entity_type\?\.startsWith\("daena\.writing:"\)\s*\? \$ui\("Write this \{0\}…", workspace\.entityTypeLabel\(loc\.selected\.entity_type\)\)\s*: loc\.section === "maps"/,
   );
   assert.match(locationView, /\$messages\.workspace\.writeEntry/);
 }

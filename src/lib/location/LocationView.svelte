@@ -794,7 +794,7 @@ function observePanel(panel: HTMLElement) {
   data-tab-id={activeTabId}
   id={panelId}
   aria-labelledby={`shell-tab-${activeTabId}`}
-  class:fill-surface={Boolean(loc.sandboxView) || languagePaneShown || writingWebviewShown || loc.mapSurfaceOpen}>
+  class:fill-surface={Boolean(loc.sandboxView) || languagePaneShown || loc.writingSurface || loc.mapSurfaceOpen}>
   {#snippet workspaceViewSwitcher()}
     <WorkspaceViewNav
       label={$messages.workspace.views}
@@ -1365,7 +1365,7 @@ function observePanel(panel: HTMLElement) {
     <section
       class:map-surface-expanded={loc.mapSurfaceOpen}
       class:language-surface={languagePaneShown}
-      class:writing-surface={writingWebviewShown}
+      class:writing-surface={loc.writingSurface}
       class:covered={loc.layout.covered && !loc.mapSurfaceOpen}
       class="workspace-grid"
       style={workspace.workspaceGridStyle()}>
@@ -1484,7 +1484,7 @@ function observePanel(panel: HTMLElement) {
             type="button"
             class="collection-item-main"
             data-collection-id={entity.id}
-            aria-current={loc.selected?.id === entity.id ? "true" : undefined}
+            aria-current={loc.selected?.id === entity.id ? "page" : undefined}
             onclick={(event) => void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
             onauxclick={(event) => {
               if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
@@ -1505,6 +1505,9 @@ function observePanel(panel: HTMLElement) {
               <strong>{entity.name}</strong>
               {#if subtitle}<small>{subtitle}</small>{/if}
             </span>
+            {#if loc.section === "timeline" && loc.selected?.id === entity.id}
+              <ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
+            {/if}
           </button>
           <EntityRowActions
             {focused}
@@ -2159,8 +2162,8 @@ function observePanel(panel: HTMLElement) {
                       onAiRequest={loc.openAiAction}
                       onSaveRequest={() => void loc.flushAutoSave()}
                       onFullscreenChange={loc.setEditorFullscreen}
-                      placeholder={loc.section === "writing"
-                        ? $ui("Write this {0}…", workspace.createLabel())
+                      placeholder={loc.section === "writing" && loc.selected?.entity_type?.startsWith("daena.writing:")
+                        ? $ui("Write this {0}…", workspace.entityTypeLabel(loc.selected.entity_type))
                         : loc.section === "maps"
                           ? $ui("Describe this map and the world it contains…")
                           : $messages.workspace.writeEntry} />
@@ -2576,11 +2579,27 @@ function observePanel(panel: HTMLElement) {
           <div class="fields-tab">
             <div class="section-title">
               <h3>{$messages.inspector.backlinks}</h3>
-              <span>{inspector.backlinkRelationships().length}</span>
+              {#if loc.documentBacklinks}<span>{inspector.backlinkRelationships().length + loc.documentBacklinks.length}</span>{/if}
             </div>
-            {#if inspector.backlinkRelationships().length === 0}<p class="inspector-group-empty">
+            {#if loc.documentBacklinksError}
+              <p role="alert">{$nativeErrorText(loc.documentBacklinksError)}</p>
+            {:else if !loc.documentBacklinks}
+              <p role="status">{$ui("Loading…")}</p>
+            {/if}
+            {#if inspector.backlinkRelationships().length === 0 && loc.documentBacklinks?.length === 0}<p class="inspector-group-empty">
                 {$messages.inspector.noBacklinks}
               </p>{:else}<div class="relationship-detail-list backlink-list" aria-label={$messages.inspector.backlinks}>
+                {#each loc.documentBacklinks ?? [] as source (source.id)}
+                  <div class="relationship-detail-row">
+                    <button
+                      type="button"
+                      class="relationship-detail-copy related-item-trigger"
+                      data-entity-id={source.id}
+                      aria-label={$ui("Preview {0}", source.name)}>
+                      <strong>{source.name}</strong><small>{workspace.entityTypeLabel(source.entity_type)} · {$ui("Document link")}</small>
+                    </button>
+                  </div>
+                {/each}
                 {#each inspector.backlinkRelationships() as relationship (relationship.id)}<div
                     class="relationship-detail-row">
                     <button
@@ -2763,12 +2782,16 @@ function observePanel(panel: HTMLElement) {
   padding-bottom: 0;
 }
 .workspace-grid.language-surface :global(.collection-panel),
+.workspace-grid.writing-surface :global(.editor-panel:not(.editor-fullscreen)),
 .workspace-grid.writing-surface :global(.collection-panel),
 .workspace-grid.writing-surface :global(.inspector-panel) {
   min-height: 0;
   border-bottom: 0;
   border-bottom-right-radius: 0;
   border-bottom-left-radius: 0;
+}
+.workspace-grid.writing-surface :global(.editor-panel:not(.editor-fullscreen)) {
+  overflow: auto;
 }
 .language-mount,
 .writing-mount {

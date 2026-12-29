@@ -161,6 +161,7 @@ function createFixture(overrides = {}) {
   };
   const concurrency = { current: 0, max: 0, saves: [] };
   const project = {
+    documentBacklinks: async () => [],
     listDocuments: async (id) => [
       { entity_id: id, body: state.storedDocuments[id] ?? "", format: "markdown", revision: state.storedRevision[id] },
     ],
@@ -724,6 +725,69 @@ for (const [value, expected] of [["0001-01-01", "0001-01-01"], ["1-1-1", ""], ["
   assert.equal(store.autoSaveFailureCount, 1);
   assert.equal([...timers.values()][0].ms, 2000, "a failed save retries after the first backoff step");
   timers.clear();
+  store.destroy();
+}
+
+// A rail return resumes the live event without changing explicit history or reopening an archive.
+{
+  const fixture = createFixture();
+  const { state, store } = fixture;
+  const type = "daena.timeline:event";
+  state.entities[0].entity_type = type;
+  state.sectionByType[type] = "timeline";
+  state.collectionTabs.timeline = [{ id: "events", entityTypes: [type] }];
+  await store.switchSection("timeline", true);
+  await openEntry(fixture);
+  await store.switchSection("houses", true);
+  assert.equal(store.selected, null);
+  await store.switchSection("timeline", true);
+  assert.equal(store.selected?.id, "a");
+  assert.equal(store.documentBody, "body a");
+  await store.switchSection("houses", true);
+  await store.switchSection("timeline");
+  assert.equal(store.selected, null);
+  await openEntry(fixture);
+  await store.switchSection("houses", true);
+  state.entities[0].deleted = true;
+  await store.switchSection("timeline", true);
+  assert.equal(store.selected, null);
+  store.destroy();
+}
+
+{
+  const fixture = createFixture();
+  const { state, store, project } = fixture;
+  const slow = deferred();
+  state.ready = true;
+  state.projectInfo = { root: "/test" };
+  store.projectHomeOpen = false;
+  store.fieldsDialogOpen = true;
+  project.documentBacklinks = async (id) => id === "a" ? slow.promise : [entity("article")];
+  await openEntry(fixture);
+  await openEntry(fixture, "b");
+  await tick();
+  slow.resolve([entity("stale")]);
+  await tick();
+  assert.deepEqual(store.documentBacklinks.map((item) => item.id), ["article"]);
+  assert.deepEqual(plain(store.relationships), []);
+  store.destroy();
+}
+
+{
+  const fixture = createFixture();
+  const { state, store } = fixture;
+  state.ready = true;
+  state.projectInfo = { root: "/test" };
+  store.projectHomeOpen = false;
+  state.section = "writing";
+  state.entities[0].entity_type = "daena.writing:manuscript";
+  state.entities[1].entity_type = "daena.lore:person";
+  await openEntry(fixture);
+  assert.equal(store.writingSurface, true);
+  assert.equal(store.writingEntrySelected, true);
+  await openEntry(fixture, "b");
+  assert.equal(store.writingSurface, true);
+  assert.equal(store.writingEntrySelected, false);
   store.destroy();
 }
 

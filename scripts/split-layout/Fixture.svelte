@@ -5,7 +5,7 @@ import TreeSurface from "$lib/houses/TreeSurface.svelte";
 import ProjectCenter from "$lib/ProjectCenter.svelte";
 import SchemaSettingsPanel from "$lib/SchemaSettingsPanel.svelte";
 import manifest from "../../packages/modules/lore/manifest.json";
-let { surface, person } = $props();
+let { surface, person, treeContext } = $props();
 const labels = $derived(surface === "tree" ? ["Houses", "Tree"] : ["Library", "Wiki", "Graph"]);
 const empty = async () => ({ items: [], total: 0 });
 const context = {
@@ -29,7 +29,7 @@ const context = {
     iconForType={() => ({ icon: "user" })}
     initialEntityId={surface === "wiki" ? person.id : null} />
 {:else if surface === "tree"}
-  <TreeSurface {nav} {context} projectId="p" initialRootId={person.id} />
+  <TreeSurface {nav} context={treeContext ?? context} projectId="p" initialRootId={person.id} />
 {:else}
   <ProjectCenter section="fields" summary={{ name: "Project", sync: {} }}>
     {#snippet fields()}

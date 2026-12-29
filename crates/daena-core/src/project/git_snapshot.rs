@@ -113,7 +113,6 @@ fn copy_file(
 }
 
 fn missing_links(snapshot: &ProjectSnapshot) -> Vec<String> {
-    use pulldown_cmark::{Event, Parser, Tag};
     let names: BTreeMap<_, _> = snapshot
         .entities
         .iter()
@@ -124,18 +123,8 @@ fn missing_links(snapshot: &ProjectSnapshot) -> Vec<String> {
         if !doc.body.contains("]](") && !doc.body.contains("daena://entity/") {
             continue;
         }
-        for (event, range) in Parser::new(&doc.body).into_offset_iter() {
-            let Event::Start(Tag::Link { dest_url, .. }) = event else {
-                continue;
-            };
-            let id = if let Some(id) = dest_url.strip_prefix("daena://entity/") {
-                id
-            } else if doc.body[range].starts_with("[[") {
-                dest_url.as_ref()
-            } else {
-                continue;
-            };
-            if !names.contains_key(id) && Uuid::parse_str(id).is_ok() {
+        for id in markdown_entity_targets(&doc.body) {
+            if !names.contains_key(id.as_str()) && Uuid::parse_str(&id).is_ok() {
                 let name = names
                     .get(doc.entity_id.as_str())
                     .copied()

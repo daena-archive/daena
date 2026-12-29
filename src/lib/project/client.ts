@@ -164,6 +164,7 @@ export const project = {
   // Answers the main window's held close request (src-tauri/src/app_close.rs).
   appCloseAck: () => invoke<void>("app_close_ack"),
   appCloseConfirm: () => invoke<void>("app_close_confirm"),
+  appCloseAfterFailedSave: (failedSaveRoot: string) => invoke<void>("app_close_confirm", { failedSaveRoot }),
   appCloseCancel: () => invoke<void>("app_close_cancel"),
   info: () => invoke<ProjectInfo | null>("project_info"),
   setAiEnabled: (enabled: boolean) => invoke<ProjectInfo>("project_set_ai_enabled", { enabled }),
@@ -333,6 +334,8 @@ export const project = {
       expected_revision: options?.expectedRevision ?? null,
       request_id: requestId(options),
     }),
+  documentBacklinks: (entityId: string) =>
+    invoke<Pick<Entity, "id" | "name" | "entity_type">[]>("project_document_backlinks", { entityId }),
   listDocuments: (entityId: string) => invoke<Document[]>("project_list_documents", { entityId }),
   saveDocument: (
     entityId: string,

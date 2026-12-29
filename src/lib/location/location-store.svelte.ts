@@ -344,6 +344,7 @@ export class LocationStore {
   section = $state<WorkspaceSection>("lore");
   writingView = $state<WritingView>("manuscripts");
   timelineView = $state<TimelineView>("events");
+  private lastTimelineEventId: string | null = null;
   loreGuideHint = $state(0);
   timelineGuideHint = $state(0);
   languagePane = $state<LanguagePane>("overview");
@@ -385,6 +386,8 @@ export class LocationStore {
   documentMode = $state<"read" | "edit">("edit");
   fields = $state<Record<string, unknown>>({});
   relationships = $state<Relationship[]>([]);
+  documentBacklinks = $state<Pick<Entity, "id" | "name" | "entity_type">[] | null>(null);
+  documentBacklinksError = $state("");
   eraContexts = $state<EraContext[]>([]);
   assets = $state<Asset[]>([]);
   assetBusyId = $state<string | null>(null);
@@ -616,6 +619,11 @@ export class LocationStore {
       ),
       this.rangeProblem,
     ].filter(Boolean),
+  );
+
+  readonly writingSurface = $derived.by(() =>
+    this.section === "writing" && this.ctx.ready && !this.projectHomeOpen && !this.showSettings &&
+      !this.hostView && !this.sandboxView && !this.loreWikiOpen,
   );
 
   /**
@@ -1161,6 +1169,28 @@ export class LocationStore {
         };
       });
 
+      // Only scan saved documents while a backlink count or list is visible.
+      $effect(() => {
+        const id = this.selected?.id;
+        const visible = this.fieldsDialogOpen || this.layout.inspector;
+        void this.collectionRefreshEpoch;
+        this.documentBacklinks = null;
+        this.documentBacklinksError = "";
+        if (!id || !visible || !this.ctx.ready || this.projectHomeOpen) return;
+        let cancelled = false;
+        void this.ctx.project.documentBacklinks(id).then(
+          (sources) => {
+            if (!cancelled) this.documentBacklinks = sources;
+          },
+          (cause) => {
+            if (!cancelled) this.documentBacklinksError = friendlyError(cause);
+          },
+        );
+        return () => {
+          cancelled = true;
+        };
+      });
+
       // The shell owns pane visibility, including layout changes while the editor stays mounted.
       $effect(() => {
         if (this.writingLoadStatus !== "sent" || !this.writingLoad || !this.writingWebview.ready) return;
@@ -1693,6 +1723,9 @@ export class LocationStore {
     if (destination) this.showEntryWorkspace(destination);
     this.selected = entity;
     this.applyCollectionTabForEntityType(entity.entity_type);
+    if (this.section === "timeline") {
+      this.lastTimelineEventId = entity.entity_type === "daena.timeline:event" ? entity.id : null;
+    }
     if (!restoring && reveal) this.revealEntry(entity);
     this.hasUnsavedChanges = false;
     this.documentConflict = null;
@@ -2273,6 +2306,7 @@ export class LocationStore {
   }
 
   resetProjectWorkbench() {
+    this.lastTimelineEventId = null;
     this.resetLayoutView();
     this.beforeSearch.delete(this.collectionQuery);
     this.inactiveWorkbenches.clear();
@@ -2941,11 +2975,18 @@ export class LocationStore {
     }
   }
 
-  async switchSection(next: WorkspaceSection) {
+  async switchSection(next: WorkspaceSection, fromSidebar = false) {
+    // History and new tabs supply their own destination. Only a sidebar
+    // return to Events should resume the event this pane was reading.
+    const resume = fromSidebar && !this.restoring && next === "timeline" && this.section !== next
+      && this.timelineView === "events" && this.lastTimelineEventId;
+    const event = resume ? await this.resolveShellEntity(resume) : null;
+    const resumeEvent = event?.entity_type === "daena.timeline:event" ? event : null;
     // A tree keeps its root even across sections. Home and settings can also
     // cover a selection that has since become live in the other group.
     const redirectsRetainedEntry = () => {
       if (this.restoring) return false;
+      if (resumeEvent) return this.ctx.redirectEntry(resumeEvent.id);
       const target =
         next === "houses" && this.housesView === "tree"
           ? this.treeRootId
@@ -2973,6 +3014,7 @@ export class LocationStore {
     this.queueCollectionScroll(next, this.collectionScrollBySection[next] ?? 0);
     this.projectHomeOpen = false;
     if (sectionChanged) this.clearSelection();
+    if (resumeEvent) await this.selectEntity(resumeEvent, false);
   }
 
   openProjectHome = async () => {
@@ -3020,6 +3062,7 @@ export class LocationStore {
     this.ctx.recordShellDeparture(departure);
     this.projectHomeOpen = false;
     this.timelineView = resolved;
+    this.lastTimelineEventId = null;
     this.clearSelection();
     this.collectionQuery.textSearch = "";
   }

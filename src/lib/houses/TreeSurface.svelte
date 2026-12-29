@@ -164,8 +164,9 @@ let latestLayoutGraph: ReturnType<typeof buildLayoutGraph> | null = null;
 let appliedInitial: string | null = null;
 let appliedRestore = 0;
 let appliedKinshipRefresh = -1;
-let rawPeople: FamilyPerson[] = [];
-let rawRelationships: Relationship[] = [];
+let rawPeople = $state.raw<FamilyPerson[]>([]);
+let rawRelationships = $state.raw<Relationship[]>([]);
+let linkNotice = $state<{ person: EntitySummary | null; warning: string } | null>(null);
 let collected = new Map<string, Relationship>();
 let houses = $state<{ id: string; name: string }[]>([]);
 let houseId = $state<string | null>(null);
@@ -880,8 +881,10 @@ function coParentsFor(personId: string) {
   return partners.length === 1 ? partners : [];
 }
 
-async function afterLink() {
+async function afterLink(person: EntitySummary | null, warning: string) {
   if (!rootId) return;
+  linkNotice = person || warning ? { person, warning } : null;
+  const selection = selectedPersonId;
   const parentId = member?.id;
   const role = member?.role;
   const nextExpansions = [...expansions];
@@ -900,6 +903,10 @@ async function afterLink() {
   queueFocusPerson(parentId ?? selectedPersonId ?? rootId);
   if (houseId) await loadHouse(houseId, false, false, houseName);
   else await loadRoot(rootId, false, nextExpansions);
+  if (selection && people.has(selection)) {
+    selectedPersonId = selection;
+    selectedRelationshipId = null;
+  }
   notifyKinshipChanged();
 }
 
@@ -968,6 +975,7 @@ async function refreshKinshipData() {
 }
 
 function clearView() {
+  linkNotice = null;
   cancelLoad();
   loading = false;
   error = "";
@@ -1278,8 +1286,20 @@ function applyRelationshipDelete(id: string) {
     </div>
   {/if}
 
-  {#if rootId && (error || layoutFailed)}
+  {#if rootId && (error || layoutFailed || linkNotice)}
     <div class="family-status">
+      {#if linkNotice}
+        {@const person = linkNotice.person}
+        <div class="status-alert" class:warning={!!linkNotice.warning} role={linkNotice.warning ? "alert" : "status"}>
+          <span class="status-text">
+            {linkNotice.warning || $ui("Person created and linked. Open in Lore to add dates, portrait, and details.")}
+          </span>
+          {#if person}
+            <button type="button" class="quiet-button pill" onclick={() => onOpenEntity(person.id)}>{$ui("Open in Lore")}</button>
+          {/if}
+          <button type="button" class="quiet-button pill" onclick={() => (linkNotice = null)}>{$ui("Dismiss")}</button>
+        </div>
+      {/if}
       {#if error}
         <div class="status-alert error" role="alert">
           <span class="status-dot"></span>
@@ -1509,7 +1529,7 @@ function applyRelationshipDelete(id: string) {
               : null;
         return path ? formatParentCycleMessage(path, (id) => people.get(id)?.name ?? id) : false;
       }}
-      onLinked={() => void afterLink()}
+      onLinked={(_, person, warning) => void afterLink(person, warning)}
       onCreatedPerson={() => {}}
       {onOpenEntity}
       onClose={() => {

@@ -6734,7 +6734,8 @@ fn close_handshake_failed_checkpoint_requires_successful_retry_for_teardown() {
     use crate::app_close::{finish_close, CloseAction};
     let mut attempts = 0;
     finish_close(
-        || {
+        None,
+        |_| {
             attempts += 1;
             if attempts == 1 {
                 Err("disk full".into())
@@ -6749,7 +6750,8 @@ fn close_handshake_failed_checkpoint_requires_successful_retry_for_teardown() {
     assert_eq!(attempts, 2);
     assert_eq!(
         finish_close(
-            || Err("denied".into()),
+            None,
+            |_| Err("denied".into()),
             |_| CloseAction::Cancel,
             || panic!()
         )
@@ -6758,13 +6760,82 @@ fn close_handshake_failed_checkpoint_requires_successful_retry_for_teardown() {
     );
     for recovery in [Ok("saved-copy".to_owned()), Err("out of space".to_owned())] {
         let error = finish_close(
-            || Err("conflict".into()),
+            None,
+            |_| Err("conflict".into()),
             |_| CloseAction::Recovery,
             || recovery.clone(),
         )
         .unwrap_err();
         assert!(error.contains("saved-copy") || error.contains("out of space"));
     }
+}
+
+#[test]
+fn close_handshake_failed_draft_never_falls_through_to_normal_close() {
+    use crate::app_close::{finish_close, CloseAction};
+    for action in [
+        CloseAction::Cancel,
+        CloseAction::Retry,
+        CloseAction::Recovery,
+        CloseAction::DiscardMissing("other".into()),
+    ] {
+        let mut action = Some(action);
+        assert!(finish_close(
+            Some("missing"),
+            |_| panic!("failed draft must stay open"),
+            |_| action.take().unwrap(),
+            || panic!(),
+        )
+        .is_err());
+    }
+    finish_close(
+        Some("missing"),
+        |confirmed| {
+            assert_eq!(confirmed, Some("missing"));
+            Ok(())
+        },
+        |_| CloseAction::DiscardMissing("missing".into()),
+        || panic!(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn close_handshake_only_discards_the_confirmed_still_missing_folder() {
+    use crate::app_close::{finish_close, require_checkpoint, CloseAction};
+    let root = std::env::temp_dir().join(format!("daena-close-{}", uuid::Uuid::new_v4()));
+    let moved = root.with_extension("moved");
+    let mut core = CoreService::new();
+    let info = core.open_directory(trusted_shell(), &root).unwrap();
+    let path = info.root.as_str();
+    core.project(trusted_shell())
+        .unwrap()
+        .flush_checkpoint("before move")
+        .unwrap();
+    assert!(require_checkpoint(path, None).unwrap());
+    std::fs::rename(&root, &moved).unwrap();
+    assert!(require_checkpoint(path, None).is_err());
+    assert!(require_checkpoint(path, Some("another project")).is_err());
+    finish_close(
+        None,
+        |confirmed| {
+            let current = core.info().unwrap().root;
+            assert!(!require_checkpoint(&current, confirmed)?);
+            core.close_without_flush(trusted_shell())
+                .map_err(|err| err.to_string())
+        },
+        |_| CloseAction::DiscardMissing(path.into()),
+        || panic!("no recovery possible"),
+    )
+    .unwrap();
+    assert!(core.info().is_none());
+    assert!(!root.exists());
+    std::fs::rename(&moved, &root).unwrap();
+    assert!(require_checkpoint(path, Some(path)).is_err());
+    assert!(require_checkpoint(path, None).unwrap());
+    core.open_directory(trusted_shell(), &root).unwrap();
+    core.close(trusted_shell()).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

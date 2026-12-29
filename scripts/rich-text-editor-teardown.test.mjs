@@ -1950,6 +1950,8 @@ await scenario("Tree retries a partial creation with entity-only reads and one n
       },
     },
   };
+  let linkedPerson;
+  let closed = false;
   await renderDialog(
     harness.FamilyMemberDialog,
     {
@@ -1959,10 +1961,10 @@ await scenario("Tree retries a partial creation with entity-only reads and one n
       currentRevision: "old",
       excludeIds: [],
       role: "parent",
-      onLinked() {},
+      onLinked(_, person) { linkedPerson = person; },
       onCreatedPerson() {},
       onOpenEntity() {},
-      onClose() {},
+      onClose() { closed = true; },
     },
     async (target, click) => {
       click("Create person");
@@ -1970,8 +1972,11 @@ await scenario("Tree retries a partial creation with entity-only reads and one n
       click("Create and link");
       await wait(5);
       assert.match(target.textContent, /temporary failure/);
+      assert.equal(closed, false);
       click("Retry relationship");
       await wait(5);
+      assert.equal(closed, true);
+      assert.equal(linkedPerson.id, "ari");
       assert.equal(creates, 1);
       assert.equal(attempts.length, 2);
       assert.equal(attempts[1][0].sourceId, "ari");

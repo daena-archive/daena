@@ -309,7 +309,13 @@ the modal and keeps the current tab when that tab still applies.
 | Profile        | Profile editor and, for events, Profile Changes       | Lore-capable types or timeline events |
 | Assets         | Attachments                                           | Always                              |
 | Maps           | Entity map pins                                       | Maps is enabled                     |
-| Backlinks      | Incoming links not covered by relationship fields     | Always                              |
+| Backlinks      | Document links and other incoming relationships       | Always                              |
+
+Backlinks lists each other active entry that links to the selected entry
+in its saved document once, even when several @ mentions use different
+labels. Code examples and ordinary text do not count. Edit the source
+document to change these links. Incoming relationships appear separately
+when no relationship field already displays them.
 
 Relationship fields are grouped by the module that defines them (Lore, Houses,
 Maps, Timeline, Language), not by the current workspace. Groups with no links
@@ -376,6 +382,18 @@ corresponding Link button. Notes belong to the relationship. An empty
 house keeps its first membership actions in the center. The dock adds
 member tools after the first link. Each root list offers search once it
 has candidates. A failed search keeps its query available.
+
+Creating or linking a relative updates **On this tree** and removes that
+relative from the matching **Link existing** choices. A creation notice
+offers **Open in Lore** without interrupting the next edit. If creating
+the person succeeds but linking fails, retry the relationship without
+creating another person. A partial link to one parent identifies the
+parent whose link failed.
+
+A shared branch represents matching parent types. When the types differ,
+each parent has a separate branch to the child, including a dashed line
+for an adoptive parent. Single-parent children of a couple member share
+the row with children of the couple when the layout permits.
 
 The House dock provides:
 
@@ -662,6 +680,14 @@ Date, era, and participant relationships survive identity edits. The chronology
 view updates after create, archive, restore, or type change. Type chips and
 filters show schema names, not raw type IDs.
 
+The selected event has a page marker beside its list row. The sidebar
+[returns to the event](TABS.md) when there is no open Timeline tab and
+the event is still available.
+
+**Configure calendar** arranges months down two columns in wide dialogs
+and down one column in narrow dialogs. Moving up or down follows month
+order. Long names remain editable in either layout.
+
 In a calendar’s Details, **Add era** opens a name field. **Create era**
 saves the named era linked to that calendar and opens it in Events.
 **Cancel** or Escape in the name field leaves the calendar unchanged.
@@ -744,7 +770,8 @@ the editor run the shell's own dialogs and navigation, full screen fills the
 window, and errors and diagnostics show in a strip above the editor. Every
 exit from the pane saves first and stays put if the save fails. Other
 entity types in a Writing tab, and Lore and Maps entries, keep the shell
-editor.
+editor. Following a link to a Person keeps the columns at the same
+height and uses the same empty editor prompt as opening that Person in Lore.
 
 Manuscripts stay one type. Parent, contents, revisions, and world links are
 optional relationships. A sketch or short story is a manuscript with no parent.
@@ -781,6 +808,10 @@ The editor asks the system to leave spelling and case alone in lemmas,
 glosses, word forms, sound symbols, IPA, example words and consonant and
 vowel features. In Sounds, entering a nonblank **Symbol** clears the
 required-field warning immediately. IPA is optional.
+
+Writing system coverage counts a sound only when its mapping has a written
+form. Paradigm matches and affixes use literal text. For example, adding
+the suffix `s` to `zara` gives `zaras`, while `-s` gives `zara-s`.
 
 JSON import warns before
 adding identical entries, including repeats within the file. The warning

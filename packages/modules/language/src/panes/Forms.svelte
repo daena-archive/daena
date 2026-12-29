@@ -451,7 +451,7 @@ async function handleSubmit(event: SubmitEvent) {
       <div class="language-form-section-header">
         <div>
           <h3>{$pluginText("Rules")}</h3>
-          <p>{$pluginText("Define how forms are generated from the stem. More specific suffix matches win.")}</p>
+          <p>{$pluginText("Enter affixes exactly as written. Include a hyphen only if it appears in the word. More specific suffix matches win.")}</p>
         </div>
         <button type="button" class="language-button secondary" onclick={addRule}>{$pluginText("Add rule")}</button>
       </div>
@@ -496,7 +496,7 @@ async function handleSubmit(event: SubmitEvent) {
                   <input
                     name={`rule-match-${index}`}
                     {...languageInput} bind:value={rule.match}
-                    placeholder={$pluginText("e.g. -ar (matches verbs ending in -ar)")} />
+                    placeholder={$pluginText("e.g. ar (matches verbs ending in ar)")} />
                 </label>
                 <label class="language-field">
                   <span>{$pluginText("Notes (optional)")}</span>
@@ -554,7 +554,7 @@ async function handleSubmit(event: SubmitEvent) {
                                 <input
                                   name={`op-from-${index}-${operationIndex}`}
                                   {...languageInput} bind:value={operation.from}
-                                  placeholder={$pluginText("e.g. -ar")} />
+                                  placeholder={$pluginText("e.g. ar")} />
                               </label>
                             {/if}
                             <label class="language-field">
@@ -563,10 +563,10 @@ async function handleSubmit(event: SubmitEvent) {
                                 name={`op-value-${index}-${operationIndex}`}
                                 {...languageInput} bind:value={operation.value}
                                 placeholder={operation.op === "prefix"
-                                  ? $pluginText("e.g. un-")
+                                  ? $pluginText("e.g. un")
                                   : operation.op === "suffix"
-                                    ? $pluginText("e.g. -ed")
-                                    : $pluginText("e.g. -ó")} />
+                                    ? $pluginText("e.g. ed")
+                                    : $pluginText("e.g. ó")} />
                             </label>
                           </div>
                           <button

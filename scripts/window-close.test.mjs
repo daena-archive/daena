@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 // The close handler must answer on every branch:
 // - the default is prevented before anything else, so the JS wrapper never destroys the window itself;
 // - no project open: confirm straight away;
-// - a failed save, a refused leave guard, or an exception: cancel, which keeps the window open;
+// - only a failed save can ask for the missing-folder choice. Other refusals keep the window open.
 // - every check passed: confirm, which hands the teardown to Rust.
 
 const root = resolve(import.meta.dirname, "..");
@@ -44,7 +44,8 @@ assert.match(
 
 const branches = [
   ["no project open", /if \(!ready\) \{\s*await project\.appCloseConfirm\(\);\s*return;\s*\}/],
-  ["save or leave guard refuses", /if \(!\(await prepareProjectClose\(\)\)\) \{\s*await keepWindowOpen\(\);\s*return;/],
+  ["failed save is restricted to the same missing folder, other refusals cancel",
+    /if \(!\(await prepareProjectClose\(\(\) => \(failedSave = true\)\)\)\) \{\s*if \(failedSave && root\) await project\.appCloseAfterFailedSave\(root\);\s*else await keepWindowOpen\(\);\s*return;/],
   ["every check passed", /await project\.appCloseConfirm\(\);\s*\} catch \(cause\)/],
   ["exception", /\} catch \(cause\) \{[\s\S]*?await keepWindowOpen\(\);\s*\} finally/],
 ];
@@ -60,7 +61,7 @@ for (const step of ["flushAutoSave", "canLeaveLanguageSection", "resolveDirtyMap
   assert.ok(guard.includes(`if (!(await store.${step}())) return`), `a refused ${step} stops the leave`);
 }
 assert.doesNotMatch(guard, /releasePluginView|destroy\(|closeNativePluginWebviews/);
-assert.match(handler, /await prepareProjectClose\(\)[\s\S]*?await project\.appCloseConfirm\(\)/);
+assert.match(handler, /await prepareProjectClose\([\s\S]*?await project\.appCloseConfirm\(\)/);
 assert.match(page, /if \(!locations\.hasPendingChanges\(\)\) return;\s*event\.preventDefault\(\);/);
 assert.match(groups, /!this\.draftsClean\(stores\) \|\| stores\.some\(\(store\) => store\.hasDirtyMap\(\)\)/);
 assert.match(groups, /stores\.every\(\(store\) => !store\.hasUnsavedChanges && !store\.hasPendingWritingDraft\)/);

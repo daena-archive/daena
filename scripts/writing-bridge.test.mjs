@@ -595,7 +595,7 @@ assert.deepEqual(writingConflictMessage("e1", { diagnostics: ["Portable files ch
   assert.match(locationView, /\{#if loc\.aiRewriteOpen\}/, "the shell's own dialog is still there for the old editor");
   // Closing the window flushes through the same path.
   const closeRequested = between(".onCloseRequested(async (event) => {", ".then((cleanup) => {");
-  assert.match(closeRequested, /await prepareProjectClose\(\)/);
+  assert.match(closeRequested, /await prepareProjectClose\(\(\) => \(failedSave = true\)\)/);
   assert.match(between("async function prepareProjectClose(", "\n}\n"), /await locations\.guard\(\)/);
   const groups = fs.readFileSync("src/lib/location/location-groups.ts", "utf8");
   assert.match(

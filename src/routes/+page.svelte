@@ -2020,9 +2020,9 @@ function pluginNavigationItemByKey(key: string): PluginNavigationItem | null {
   return pluginViews().find((item) => item.key === key) ?? null;
 }
 
-async function openNavigationItem(item: NavigationItem, loc: LocationStore = focusedLocation()) {
+async function openNavigationItem(item: NavigationItem, loc: LocationStore = focusedLocation(), resume = false) {
   if (item.kind === "workspace") {
-    await loc.switchSection(item.section);
+    await loc.switchSection(item.section, resume);
     return;
   }
   await loc.openPluginView(item);
@@ -2057,7 +2057,7 @@ function openSidebarNavigationItem(key: string, intent: OpenIntent = "current") 
     void switchToTab(existing.id);
     return;
   }
-  void openNavigationItem(item);
+  void openNavigationItem(item, focusedLocation(), true);
 }
 
 function openHomeWithIntent(intent: OpenIntent) {
@@ -3605,7 +3605,7 @@ async function hideWebviews(stores: LocationStore[]) {
 }
 
 /** Guard both groups, including a folded editor, before the overlay hides a Language prompt. */
-async function prepareProjectClose(): Promise<boolean> {
+async function prepareProjectClose(onFailedSave?: () => void): Promise<boolean> {
   // A confirmation (including Restore) belongs to the project that opened it.
   if (dialogState.open || shellNavigationBusy || projectTransitionBusy || closingWebviews) return false;
   shellNavigationBusy = true;
@@ -3613,13 +3613,17 @@ async function prepareProjectClose(): Promise<boolean> {
   try {
     const refusal = await locations.guard();
     if (refusal) {
-      if (refusal === "save") error = "The project stayed open because a draft could not be saved.";
+      if (refusal === "save") {
+        error = "The project stayed open because a draft could not be saved.";
+        onFailedSave?.();
+      }
       return false;
     }
     // Leave prompts need live children. Freeze input only once they finish, keeping
     // the bridges attached until even the last debounced Writing edit is saved.
     finalizingClose = true;
     if (!(await locations.finishNativeEdits())) {
+      onFailedSave?.();
       error = "The project stayed open because the last edits could not be confirmed.";
       return false;
     }
@@ -5886,8 +5890,11 @@ onMount(() => {
           await project.appCloseConfirm();
           return;
         }
-        if (!(await prepareProjectClose())) {
-          await keepWindowOpen();
+        const root = projectInfo?.root;
+        let failedSave = false;
+        if (!(await prepareProjectClose(() => (failedSave = true)))) {
+          if (failedSave && root) await project.appCloseAfterFailedSave(root);
+          else await keepWindowOpen();
           return;
         }
         await project.appCloseConfirm();
@@ -6160,7 +6167,11 @@ function locationActions(loc: LocationStore) {
         label: labels.maps,
         count: loc.mapLocations.filter((location) => location.resolution !== "unresolved").length,
       });
-    tabs.push({ id: "backlinks", label: labels.backlinks, count: backlinkRelationships().length });
+    tabs.push({
+      id: "backlinks",
+      label: labels.backlinks,
+      count: loc.documentBacklinks ? backlinkRelationships().length + loc.documentBacklinks.length : undefined,
+    });
     return tabs;
   }
   function openFieldsDialog(tab?: EntityFieldsTabId) {
@@ -6597,7 +6608,7 @@ function panelId(group: ShellTabGroup) {
     class:sandbox-active={Boolean(loc.sandboxView)}
     class:map-surface-open={loc.mapSurfaceOpen}
     class:language-surface={languagePaneShown}
-    class:writing-surface={writingWebviewShown}
+    class:writing-surface={loc.writingSurface}
     class:split={splitAt !== null}
     {@attach observeMain}
     class="app-main">

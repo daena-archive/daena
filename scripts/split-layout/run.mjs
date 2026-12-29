@@ -15,7 +15,7 @@ await build({
   logLevel: "warn",
   plugins: [
     {
-      // One root at the origin needs no worker or edge routing.
+      // Test the Tree panels independently of the worker. Projection tests run the real layout engine.
       name: "single-node-layout",
       load(id) {
         if (id.endsWith("/houses/elk.ts"))

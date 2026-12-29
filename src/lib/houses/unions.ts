@@ -117,8 +117,14 @@ export function buildLayoutGraph(graph: GenealogyGraph, visibleIds: Iterable<str
   for (const childId of [...visible].sort(compareId)) {
     const rawParents = [...(graph.parentsByChild.get(childId) ?? [])].filter((id) => visible.has(id));
     const parents = rawParents.filter((id) => !arePartners(partnerPairs, id, childId)).sort(compareId);
-    if (parents.length === 1) {
-      attachDirectParent(edges, graph, parents[0], childId);
+    // A shared stem can only carry one stroke style and one relationship target.
+    const kinds = new Set(
+      (graph.parentRelationshipsByChild.get(childId) ?? [])
+        .filter((link) => parents.includes(link.sourceId))
+        .map((link) => link.parentKind),
+    );
+    if (parents.length === 1 || kinds.size > 1) {
+      for (const parentId of parents) attachDirectParent(edges, graph, parentId, childId);
     } else if (parents.length >= 2) {
       const sharedUnion = reusableParentUnion(unions, parents, childId);
       if (sharedUnion) {

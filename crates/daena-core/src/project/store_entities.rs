@@ -1855,6 +1855,31 @@ impl ProjectStore {
         Ok(saved)
     }
 
+    pub fn document_backlinks(&self, entity_id: &str) -> Result<Vec<DocumentBacklink>, CoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT e.id,e.name,e.entity_type,d.body FROM documents d JOIN entities e ON e.id=d.entity_id
+             WHERE e.deleted=0 AND e.id<>?1 AND instr(d.body,?1)>0
+             ORDER BY e.name COLLATE NOCASE,e.id",
+        )?;
+        let mut rows = statement.query([entity_id])?;
+        let mut sources = Vec::<DocumentBacklink>::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if sources.last().is_some_and(|source| source.id == id) {
+                continue;
+            }
+            let body: String = row.get(3)?;
+            if markdown_entity_targets(&body).any(|target| target == entity_id) {
+                sources.push(DocumentBacklink {
+                    id,
+                    name: row.get(1)?,
+                    entity_type: row.get(2)?,
+                });
+            }
+        }
+        Ok(sources)
+    }
+
     pub fn list_documents(&self, entity_id: String) -> Result<Vec<Document>, CoreError> {
         self.list_documents_unchecked(entity_id)
     }

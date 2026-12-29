@@ -84,6 +84,9 @@ assert.deepEqual(orthographyCoverage(orthography, ["sound-sh", "sound-k", "sound
   total: 3,
   unmapped: ["sound-ng"],
 });
+const blankMapping = { ...orthography, mappings: [{ ...orthography.mappings[0], writtenForm: "  " }] };
+assert.deepEqual(orthographyCoverage(blankMapping, ["sound-sh"]), { represented: 0, total: 1, unmapped: ["sound-sh"] });
+assert.equal(countPhonemeReferences(blankMapping, "sound-sh"), 1);
 assert.equal(validateOrthography(orthography), null);
 assert.equal(
   validateOrthography({ ...orthography, mappings: [{ ...orthography.mappings[0], writtenForm: "" }] }),

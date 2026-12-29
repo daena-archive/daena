@@ -554,6 +554,22 @@ export function placeUnions(graph: PositionedGraph): PositionedGraph {
     const unions = ids.map((id) => byId.get(id)).filter((node): node is PositionedNode => node?.kind === "union");
     placeChainChildren(unions, byId, next);
   }
+  // ELK gives direct links one less layer than children routed through a union.
+  // Align them before collision resolution so siblings share a row without overlapping.
+  const directRows = new Map<string, number>();
+  const partnered = partneredIds(nodes);
+  const unionChildren = new Set(next.edges.filter((edge) => edge.role === "child").map((edge) => edge.target));
+  for (const edge of next.edges) {
+    if (edge.role !== "direct-parent" || unionChildren.has(edge.target) || partnered.has(edge.target)) continue;
+    const parent = byId.get(edge.source);
+    if (!parent || !partnered.has(parent.id)) continue;
+    const row = parent.y + parent.height + CHILD_GAP_Y;
+    directRows.set(edge.target, Math.max(directRows.get(edge.target) ?? row, row));
+  }
+  for (const [id, y] of directRows) {
+    const child = byId.get(id);
+    if (child) child.y = y;
+  }
   placeExtraParents(next, byId);
   resolveCollisions(next, byId);
   return next;

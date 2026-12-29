@@ -49,6 +49,7 @@ let error = $state("");
 let open = $state(false);
 let saving = $state(false);
 let deciding = false;
+let backdropPressed = false;
 let initialDraft = "";
 let loading = $state(true);
 let loadFailed = $state(false);
@@ -455,8 +456,10 @@ $effect(() => {
       if (helpOpen) hideHelp();
       else void requestClose();
     }}
+    onpointerdown={(event) => (backdropPressed = event.target === event.currentTarget)}
     onclick={(event) => {
-      if (event.target === event.currentTarget) void requestClose();
+      if (backdropPressed && event.target === event.currentTarget) void requestClose();
+      backdropPressed = false;
     }}>
     <div class="calendar-modal" inert={saving}>
       <div class="calendar-modal-heading">
@@ -504,7 +507,7 @@ $effect(() => {
           {#if draft.months.length === 0}
             <p class="calendar-note">{$pluginText("No months yet. Choose a preset or add months to define the year.")}</p>
           {:else}
-            <ol class="months">
+            <ol class="months" style:--month-rows={Math.ceil(draft.months.length / 2)}>
               {#each draft.months as month, index (month.id)}
                 <li>
                   <input
@@ -1131,6 +1134,17 @@ $effect(() => {
 }
 .calendar-modal-body .months li { grid-template-columns: minmax(0, 1fr) 72px max-content auto; }
 .unit-actions { display: flex; }
+@container calendar-editor (min-width: 760px) {
+  .calendar-modal-body .months {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(var(--month-rows), auto);
+    grid-auto-flow: column;
+    column-gap: 20px;
+  }
+  .calendar-modal-body .months li {
+    grid-template-columns: minmax(0, 1fr) 62px max-content auto;
+  }
+}
 .calendar-modal-body .calendar-season {
   grid-template-columns: minmax(0, 1fr);
 }

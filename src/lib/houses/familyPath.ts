@@ -6,11 +6,11 @@ type Point = [number, number];
  * nearest clear channel between cards. Never move a person to clear a line. */
 export function familyPath(
   start: Point, end: Point, sideways: boolean, cards: readonly PositionedNode[],
-  source: string, target: string,
+  source: string, target: string, laneOffset = 0,
 ) {
   const [x, y] = start;
   const [u, v] = end;
-  const mid = sideways ? (x + u) / 2 : (y + v) / 2;
+  const mid = sideways ? (x + u) / 2 : (y + v) / 2 + laneOffset;
   const direct: Point[] = sideways ? [start, [mid, y], [mid, v], end] : [start, [x, mid], [u, mid], end];
   const clear = (points: Point[]) => points.every(([a, b], i) => {
     if (!i) return true;

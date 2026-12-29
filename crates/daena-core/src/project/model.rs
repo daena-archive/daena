@@ -52,6 +52,13 @@ pub struct Entity {
     pub revision: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct DocumentBacklink {
+    pub id: String,
+    pub name: String,
+    pub entity_type: Option<String>,
+}
+
 pub const DEFAULT_ENTITY_QUERY_LIMIT: u32 = 50;
 pub const MAX_ENTITY_QUERY_LIMIT: u32 = 200;
 pub const MAX_ENTITY_GET_MANY: usize = 500;

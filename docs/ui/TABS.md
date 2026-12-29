@@ -37,7 +37,9 @@ items, collection rows, Quick Open results, Wiki links and hover cards.
 Some locations have their own controls.
 
 - **Rail.** Click a workspace to return to its most recently used tab. If no
-  tab is open there, the current tab navigates to the workspace. Opening a
+  tab is open there, the current tab navigates to the workspace. Returning
+  to Timeline’s Events list this way reopens the last event viewed in the
+  pane if it is still available. Back and Forward follow history. Opening a
   workspace explicitly in a new tab lets you keep several views of it.
 - **Rich-text references.** Follow a reference with ⌘-click or Ctrl-click.
   Add Shift to open it in a new tab. A missing or archived target leaves

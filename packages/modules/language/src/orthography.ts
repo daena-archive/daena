@@ -137,7 +137,7 @@ export function serializeOrthography(value: OrthographyValue): Record<string, un
 
 export function representedPhonemeIds(value: OrthographyValue): Set<string> {
   return new Set(
-    value.mappings.flatMap((mapping) =>
+    value.mappings.filter((mapping) => mapping.writtenForm.trim()).flatMap((mapping) =>
       mapping.sounds
         .filter((sound): sound is Extract<OrthographySound, { kind: "phoneme" }> => sound.kind === "phoneme")
         .map((sound) => sound.phonemeId),

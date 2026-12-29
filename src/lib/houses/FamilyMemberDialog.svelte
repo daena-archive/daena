@@ -50,7 +50,7 @@ let {
   coParentName?: string;
   otherPerson?: EntitySummary | null;
   wouldCycle?: (otherId: string) => boolean | string | null;
-  onLinked: (relationshipId: string) => void;
+  onLinked: (relationshipId: string, person: EntitySummary | null, warning: string) => void;
   onCreatedPerson: (person: EntitySummary) => void;
   onOpenEntity: (id: string) => void;
   onClose: () => void;
@@ -67,7 +67,6 @@ let partnerStatus = $state<PartnerStatus>("active");
 let customLabel = $state("");
 let notes = $state("");
 let created = $state<EntitySummary | null>(null);
-let linkedOk = $state(false);
 let pendingRequestId = $state<string | null>(null);
 let lastLinkFingerprint = $state("");
 let dialogEl = $state<HTMLElement | null>(null);
@@ -175,9 +174,8 @@ async function performLink(candidate: EntitySummary, requestId: string) {
       }
     }
   }
-  onLinked(relationship.id);
-  if (created) linkedOk = true;
-  else onClose();
+  onLinked(relationship.id, created, error);
+  onClose();
   return true;
 }
 
@@ -257,13 +255,7 @@ $effect(() => {
       <button type="button" class="dialog-close" aria-label={$ui("Close dialog")} disabled={saving} onclick={onClose}
         ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
     </header>
-    {#if linkedOk && created}
-      <p class="hint">{$ui("Person created and linked. Open in Lore to add dates, portrait, and details.")}</p>
-      <div class="actions">
-        <button type="button" class="primary-button" onclick={() => onOpenEntity(created!.id)}>{$ui("Open in Lore")}</button>
-        <button type="button" class="quiet-button" onclick={onClose}>{$ui("Done")}</button>
-      </div>
-    {:else if created && error}
+    {#if created && error}
       <p class="error" role="alert">
         {$ui("{0} was created. The relationship could not be saved. {1}", created.name, $nativeErrorText(error))}
       </p>

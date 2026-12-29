@@ -5829,6 +5829,68 @@ fn search_matches_prefixes() {
 }
 
 #[test]
+fn document_backlinks_follow_saved_links_across_checkpoint_rebuild() {
+    let root = std::env::temp_dir().join(format!("daena-backlinks-{}", Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let create = |name: &str| {
+        store
+            .create_entity(CreateEntity {
+                name: name.into(),
+                entity_type: None,
+            })
+            .unwrap()
+            .id
+    };
+    let target = create("Parent");
+    let article = create("Article");
+    let custom = create("Custom");
+    let protocol = create("Protocol");
+    let save = |id: &str, body: String| {
+        store
+            .save_document(SaveDocument {
+                entity_id: id.to_owned(),
+                body,
+                format: Some("markdown".into()),
+            })
+            .unwrap();
+    };
+    save(&article, format!("[[]]({target}) and [[]]({target})"));
+    save(&custom, format!("[[Alias]]({target})"));
+    save(&protocol, format!("[Name](daena://entity/{target})"));
+    save(&target, format!("[[]]({target})"));
+    save(
+        &create("Examples"),
+        format!("[plain]({target}) `[[]]({target})`\n\n```\n[[x]]({target})\n```"),
+    );
+    let check = |store: &ProjectStore| {
+        let sources = store.document_backlinks(&target).unwrap();
+        assert_eq!(
+            sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["Article", "Custom", "Protocol"]
+        );
+    };
+    check(&store);
+    store.flush_checkpoint("backlinks").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    check(&rebuilt);
+    rebuilt.delete_entity(custom).unwrap();
+    rebuilt
+        .save_document(SaveDocument {
+            entity_id: article,
+            body: "No link".into(),
+            format: Some("markdown".into()),
+        })
+        .unwrap();
+    let remaining = rebuilt.document_backlinks(&target).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, protocol);
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn entity_query_filters_sorts_counts_and_paginates_in_storage() {
     let store = ProjectStore::in_memory().unwrap();
     let alpha = store

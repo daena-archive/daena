@@ -4,6 +4,22 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Only actual Markdown links count. Ignore examples in inline and fenced code.
+pub(super) fn markdown_entity_targets(body: &str) -> impl Iterator<Item = String> + '_ {
+    Parser::new(body)
+        .into_offset_iter()
+        .filter_map(move |(event, range)| {
+            let Event::Start(Tag::Link { dest_url, .. }) = event else {
+                return None;
+            };
+            if let Some(id) = dest_url.strip_prefix("daena://entity/") {
+                return Some(id.to_owned());
+            }
+            let link = &body[range];
+            (link.starts_with("[[") && link.contains("]](")).then(|| dest_url.into_string())
+        })
+}
+
 pub(super) fn markdown_export_stem(value: &str) -> String {
     let mut stem = value
         .chars()

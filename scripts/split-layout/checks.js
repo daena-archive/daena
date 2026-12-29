@@ -3,6 +3,7 @@ import { initializePluginTheme } from "../../packages/modules/plugin-theme.ts";
 import { applyPluginAppearance } from "../../packages/plugin-sdk/src/theme.ts";
 import { applyThemePreference, resolveAppliedTokens } from "$lib/theme.ts";
 import { applyYearPreset, emptyCalendarDefinition } from "../../packages/modules/timeline/src/calendar.ts";
+import CalendarEditor from "../../packages/modules/timeline/src/CalendarEditor.svelte";
 import { mountTimeline } from "../../packages/modules/timeline/src/index.ts";
 import "vis-timeline/styles/vis-timeline-graph2d.min.css";
 import Fixture from "./Fixture.svelte";
@@ -712,6 +713,90 @@ async function calendarRuler() {
   }
 }
 
+async function checkTreeLink() {
+  const records = [person, { ...person, id: "b", name: "Other candidate" }];
+  const links = [];
+  const page = (items) => ({ items, total: items.length, offset: 0, limit: 20, hasMore: false });
+  const treeContext = {
+    modules: { list: async () => [] },
+    fields: { listShared: async () => [] },
+    entities: {
+      query: async ({ types }) => page(records.filter((record) => types.includes(record.type))),
+      getMany: async (ids) => records.filter((record) => ids.includes(record.id)),
+      create: async (input) => {
+        const child = { ...input, id: "child", revision: "1" };
+        records.push(child);
+        return child;
+      },
+    },
+    relationships: {
+      query: async ({ entityIds, relationshipTypes, direction }) => page(links.filter((link) =>
+        relationshipTypes.includes(link.type) &&
+        ((direction !== "incoming" && entityIds.includes(link.sourceId)) ||
+          (direction !== "outgoing" && entityIds.includes(link.targetId))),
+      )),
+      create: async (input) => {
+        const link = { ...input, id: "parent-link", revision: "1" };
+        links.push(link);
+        return link;
+      },
+    },
+  };
+  const app = mount(Fixture, { target: pane, props: { surface: "tree", person, treeContext } });
+  const click = (label) => {
+    const button = [...pane.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+    if (!button) throw Error("Missing Tree action " + label + ": " + pane.textContent.slice(-400));
+    flushSync(() => button.click());
+  };
+  await wait(250);
+  click("Add child");
+  click("Create person");
+  const name = get('[role="dialog"] label input');
+  name.value = "New child";
+  flushSync(() => name.dispatchEvent(new Event("input", { bubbles: true })));
+  click("Create and link");
+  await wait(300);
+  check(!pane.querySelector('[role="dialog"]'), "successful link blocked the tree");
+  check(get(".connections").textContent.includes("New child"), "new child missing from connections");
+  check(get(".family-status").textContent.includes("Open in Lore"), "lost Lore action");
+  click("Add child");
+  await wait(350);
+  const candidates = get('[role="dialog"]').textContent;
+  check(candidates.includes("Other candidate") && !candidates.includes("New child"), "stale child candidates " + candidates);
+  await unmount(app);
+}
+
+async function checkCalendarEditor() {
+  pane.replaceChildren();
+  const editor = mount(CalendarEditor, {
+    target: pane,
+    props: {
+      entityId: "calendar",
+      context: { records: { list: async () => [] }, relationships: { list: async () => [] } },
+      askLeave: async () => null,
+    },
+  });
+  await wait(40);
+  get(".calendar-summary-head button").click();
+  await tick();
+  const presets = [...pane.querySelectorAll(".calendar-presets button")];
+  presets.find((el) => el.textContent.includes("12 × 30")).click();
+  await tick();
+  const months = [...pane.querySelectorAll(".months li")];
+  check(months.length === 12, "calendar preset lost months");
+  const columns = new Set(months.map((row) => row.getBoundingClientRect().left)).size;
+  check(columns === (innerWidth >= 802 ? 2 : 1), "unexpected calendar column count " + columns);
+  check(months.every((row) => row.scrollWidth <= row.clientWidth + 1), "calendar month controls overflow");
+  const first = get(".months input");
+  first.value = "A very long month name in the middle of winter";
+  first.dispatchEvent(new Event("input", { bubbles: true }));
+  first.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  get(".calendar-backdrop").click();
+  await tick();
+  check(get(".months input").value === first.value, "calendar lost the edited month");
+  await unmount(editor);
+}
+
 async function run() {
   checkAppearance();
   await compareCollections();
@@ -719,6 +804,7 @@ async function run() {
   await quickOpen();
   await templateGallery();
   await projectHome();
+  await checkCalendarEditor();
   // WebKit can ignore min-height on a native select even when the CSS matches.
   pane.style.width = "240px";
   pane.innerHTML = `<select class="control-field"><option>Current version</option></select>
@@ -927,6 +1013,7 @@ async function run() {
     get(".has-dock");
     visible();
   });
+  await checkTreeLink();
   for (const foldedCount of [1, 3]) {
     await test(GlobalToolbar, { ready: true, foldedCount }, () => {
       check(
@@ -971,6 +1058,7 @@ async function run() {
   webkit.messageHandlers.timeline.postMessage(480);
   await wait(100);
   check(innerWidth === 480, "Timeline viewport did not resize");
+  await checkCalendarEditor();
   await profileSetup();
   await profileOverview();
   await shortSpans();

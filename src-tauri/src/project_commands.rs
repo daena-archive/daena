@@ -948,6 +948,14 @@ pub(super) async fn project_entry_save_receipt(
 }
 
 #[tauri::command]
+pub(super) async fn project_document_backlinks(
+    state: tauri::State<'_, SharedCore>,
+    entity_id: String,
+) -> Result<Vec<daena_core::DocumentBacklink>, String> {
+    with_read_project(state, move |project| project.document_backlinks(&entity_id)).await
+}
+
+#[tauri::command]
 pub(super) async fn project_list_documents(
     state: tauri::State<'_, SharedCore>,
     entity_id: String,
@@ -1920,6 +1928,7 @@ pub(super) fn close_project_for_app(
     ai_runtime: &ai::SharedAiRuntime,
     watcher: &SharedProjectWatcher,
     image_jobs: &image_generation::SharedImageGeneration,
+    discard_root: Option<&str>,
 ) -> Result<(), String> {
     cancel_physical_jobs(jobs)?;
     cancel_external_import_jobs()?;
@@ -1930,14 +1939,19 @@ pub(super) fn close_project_for_app(
         .lock()
         .map_err(|_| "core lock poisoned".to_string())?;
     let Some(project_id) = service.info().map(|info| info.root) else {
+        if discard_root.is_some() {
+            return Err("The project changed. Retry closing the project.".into());
+        }
         return Ok(());
     };
     // Hold the writer through teardown. No edit can commit between the
     // final barrier and releasing the project.
-    service
-        .project(trusted_shell())
-        .and_then(|project| project.flush_checkpoint("project lifecycle transition"))
-        .map_err(|error| error.to_string())?;
+    if crate::app_close::require_checkpoint(&project_id, discard_root)? {
+        service
+            .project(trusted_shell())
+            .and_then(|project| project.flush_checkpoint("project lifecycle transition"))
+            .map_err(|error| error.to_string())?;
+    }
     let plugin_ids = {
         let mut host = plugins
             .lock()

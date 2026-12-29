@@ -1024,6 +1024,7 @@ pub fn run() {
             project_save_entry,
             project_entry_save_receipt,
             project_list_documents,
+            project_document_backlinks,
             project_set_field,
             project_list_fields,
             project_create_relationship,

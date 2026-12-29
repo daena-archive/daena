@@ -301,6 +301,23 @@ assert.deepEqual(
   layoutAgain.edges.map((edge) => edge.id),
 );
 
+const blendedIds = ["a", "b", "c", "ab", "ac", "single", "mixed"];
+const { graph: blended } = normalizeGenealogy(blendedIds.map((id) => person(id)), [
+  partner("ab-union", "a", "b"), partner("ac-union", "a", "c"),
+  parent("1", "a", "ab"), parent("2", "b", "ab"),
+  parent("3", "a", "ac"), parent("4", "c", "ac"), parent("5", "a", "single"),
+  parent("6", "a", "mixed"), parent("7", "b", "mixed", "adoptive"),
+]);
+const blendedLayout = buildLayoutGraph(blended, blendedIds);
+assert.deepEqual(
+  blendedLayout.edges.filter((edge) => edge.target === "mixed").map((edge) => [edge.source, edge.relationshipId, edge.parentKind]),
+  [["a", "6", "biological"], ["b", "7", "adoptive"]],
+);
+const blendedTree = placeUnions(positionedFromElk(1, blendedLayout, await elkEngine.layout(buildElkGraph(blendedLayout))));
+const siblings = blendedTree.nodes.filter((node) => ["ab", "ac", "single", "mixed"].includes(node.id)).sort((a, b) => a.x - b.x);
+assert.equal(new Set(siblings.map((node) => node.y)).size, 1);
+assert.ok(siblings.slice(1).every((node, i) => node.x >= siblings[i].x + siblings[i].width));
+
 const { graph: unmarriedParents } = normalizeGenealogy(
   [person("mom"), person("dad"), person("kid")],
   [parent("u1", "mom", "kid"), parent("u2", "dad", "kid")],

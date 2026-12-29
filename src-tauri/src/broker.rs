@@ -1522,6 +1522,7 @@ pub(super) async fn project_close(
             &ai_runtime,
             &watcher,
             &image_jobs,
+            None,
         )
     })
     .await

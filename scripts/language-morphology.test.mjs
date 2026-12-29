@@ -43,6 +43,10 @@ assert.equal(normalizeParadigm({ name: "X", kind: "mystery" }).kind, "inflection
 assert.equal(applyOperation("sol", { id: "x", slotId: "s1", op: "prefix", value: "re" }), "resol");
 assert.equal(applyOperation("sol", { id: "x", slotId: "s1", op: "identity" }), "sol");
 
+for (const blank of ["", "   "]) {
+  assert.equal(generatedForm(paradigm, blank, "s1"), null);
+  assert.ok(previewParadigm(paradigm, blank, [], "p1").every((cell) => cell.provenance === "missing"));
+}
 const regular = generatedForm(paradigm, "sol", "s1");
 assert.equal(regular?.form, "solo");
 assert.equal(regular?.rule.name, "default");

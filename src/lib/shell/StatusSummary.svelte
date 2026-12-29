@@ -7,6 +7,7 @@ interface Props {
   visible: boolean;
   loading: boolean;
   loadError: string;
+  validationError: string;
   saving: boolean;
   saveError: string;
   dirty: boolean;
@@ -16,8 +17,9 @@ interface Props {
   onRetrySave: () => void;
 }
 
-let { visible, loading, loadError, saving, saveError, dirty, savedAt, actions, onRetryLoad, onRetrySave }: Props =
-  $props();
+let {
+  visible, loading, loadError, validationError, saving, saveError, dirty, savedAt, actions, onRetryLoad, onRetrySave,
+}: Props = $props();
 </script>
 
 {#if visible}
@@ -26,6 +28,8 @@ let { visible, loading, loadError, saving, saveError, dirty, savedAt, actions, o
       <span class="status-dot status-saving"></span> {$ui("Loading…")} {:else if loadError}
       <span class="status-dot status-warning"></span><span title={$nativeErrorText(loadError)}>{$ui("Could not load entry")}</span>
       <button class="quiet-button" type="button" onclick={onRetryLoad}>{$ui("Retry")}</button>
+    {:else if validationError}
+      <span class="status-dot status-warning"></span><span title={$ui(validationError)}>{$ui("Correct dates to save")}</span>
     {:else if saving}
       <span class="status-dot status-saving"></span> {$ui("Saving…")} {:else if saveError}
       <span class="status-dot status-warning"></span><span title={$nativeErrorText(saveError)}>{$ui("Save paused — retrying")}</span>

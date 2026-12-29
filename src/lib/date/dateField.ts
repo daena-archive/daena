@@ -66,7 +66,11 @@ export function patchCalendarDate(
       delete nextParts.day;
     }
   }
-  if (nextParts.year === undefined || !Number.isFinite(Number(nextParts.year))) return null;
+  if (!Number.isSafeInteger(nextParts.year)) return null;
+  if (nextParts.month !== undefined) {
+    const month = Number(nextParts.month);
+    if (!Number.isInteger(month) || month < 1 || month > (calendar?.months.length || 12)) return null;
+  }
 
   if (nextParts.day !== undefined && nextParts.month !== undefined) {
     const day = Number(nextParts.day);

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import Feature from "ol/Feature.js";
+import { fromLonLat } from "ol/proj.js";
+import { drawnRegion } from "../src/lib/maps/atlas/drawn-region.ts";
 import { flowVectorStyle, riverVectorStyle, streamVectorStyle } from "../src/lib/maps/atlas/terrain-vectors.ts";
 import { layerSelection, presetSelection, terrainLayers, toggleLayer } from "../src/lib/maps/atlas/layer-selection.ts";
 
@@ -1275,6 +1277,18 @@ assert.equal(createdMap.getView().getZoom(), 4);
 assert(createdMap.getView().getCenter()[1] < 20_040_000);
 assert.match(fromMapper.target.querySelector(".pick-overlay").textContent, /-63.2180°, 87.2500°/);
 await unmount(fromMapper.component);
+// A single drawn feature stays one region on either repeated copy of the world.
+for (const offset of [-360, 0, 360]) {
+  const ring = [[170, -10], [190, -10], [190, 10], [170, 10], [170, -10]];
+  const region = drawnRegion({ type: "Polygon", coordinates: [ring.map(([x, y]) => [x + offset, y])] });
+  assert.deepEqual(region, {
+    type: "MultiPolygon",
+    coordinates: [
+      [[[170, -10], [180, -10], [180, 10], [170, 10], [170, -10]]],
+      [[[-180, -10], [-170, -10], [-170, 10], [-180, 10], [-180, -10]]],
+    ],
+  });
+}
 // Exercise the real Studio toolbar, draw interaction, keyboard scope and shared desktop dialog.
 {
   const dialogs = await attach(DialogHost, {});
@@ -1293,6 +1307,10 @@ await unmount(fromMapper.component);
     assert.equal(await choice, expected);
   }
   const edits = [];
+  let saved = false;
+  let drawn;
+  const region = polygon(top);
+  region.properties.daena.name = "East Reach";
   const layer = { ...top, style: { fill: "#558855", stroke: "#884422", fillOpacity: 0.45 } };
   let api;
   const { target, component } = await attach(Studio, {
@@ -1301,7 +1319,7 @@ await unmount(fromMapper.component);
     onready: (next) => (api = next),
     overlayAuthoring: {
       layers: [layer, bottom],
-      features: [polygons[0]],
+      features: [region],
       routeFeatures: [],
       activeLayerId: layer.id,
       dirty: true,
@@ -1309,11 +1327,14 @@ await unmount(fromMapper.component);
       canRedo: true,
       save: async () => {
         edits.push("save");
-        return false;
+        return saved;
       },
       undo: () => edits.push("undo"),
       redo: () => edits.push("redo"),
-      addFeature: (f) => edits.push(f.geometry.type),
+      addFeature: (f) => {
+        drawn = f;
+        edits.push(f.geometry.type);
+      },
       setVisible: () => assert.fail("temporary visibility edited the map"),
     },
   });
@@ -1479,7 +1500,7 @@ await unmount(fromMapper.component);
   await click("Use map click");
   await click("Draw");
   await dialogClick(".dialog-cancel");
-  assert.equal(api.pendingTask(), "location link");
+  assert.equal(api.pendingTask(), "location link draft");
   await click("Draw");
   await dialogClick(".dialog-confirm");
   assert.equal(api.pendingTask(), null);
@@ -1490,6 +1511,43 @@ await unmount(fromMapper.component);
   assert.match(target.textContent, /hidden in this view/);
   await click("Show layer");
   assert.ok(api.exportView().activeLayerIds.includes(layer.id));
+  await click("Polygon");
+  draw().appendCoordinates([[-100, 0], [100, 0], [100, 10]].map((point) => fromLonLat(point)));
+  draw().finishDrawing();
+  await settle();
+  assert.match(target.textContent, /Region not added.*180°/);
+  assert.ok(draw(), "the author can immediately redraw");
+  draw().appendCoordinates([[170, -10], [190, -10], [190, 10], [170, 10]].map((point) => fromLonLat(point)));
+  draw().finishDrawing();
+  await settle();
+  assert.equal(drawn.geometry.type, "MultiPolygon");
+  assert.equal(drawn.geometry.coordinates.length, 2);
+  assert.doesNotMatch(target.textContent, /Region not added/);
+  saved = true;
+  target.querySelector(".region-name").focus();
+  await settle();
+  project.listMapPins = async () => [{
+    id: "pin", entityId: "place", role: "region", label: "East Reach",
+    anchor: { kind: "provider-feature", provider: "daena-physical", featureKind: "geojson-feature", featureId: region.id },
+  }];
+  await click("Place");
+  await dialogClick(".dialog-confirm");
+  const panel = target.querySelector(".map-link-panel");
+  assert.equal(panel.querySelector("header strong").textContent.trim(), "East Reach");
+  assert.match(panel.querySelector(".existing-links").textContent, /East Reach/);
+  const role = panel.querySelector(".target input");
+  assert.equal(role.value, "region");
+  assert.equal(api.pendingTask(), null, "reading a saved link has no pending work");
+  role.value = "province";
+  role.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await settle();
+  assert.equal(api.pendingTask(), "location link draft");
+  role.value = "region";
+  role.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await settle();
+  assert.equal(api.pendingTask(), null);
+  await click("Inspect");
+  assert.equal(target.querySelector(".map-link-panel"), null);
   await unmount(component);
   await unmount(dialogs.component);
 }

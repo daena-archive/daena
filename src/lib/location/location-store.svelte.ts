@@ -13,6 +13,7 @@
  */
 import { NativeVectorSession } from "$lib/maps/native-vector/session";
 import { tick, untrack } from "svelte";
+import { SvelteSet } from "svelte/reactivity";
 import { localizeUi } from "$lib/i18n/ui";
 import type {
   AiEvidence,
@@ -428,7 +429,7 @@ export class LocationStore {
     revision: number;
     fields: Parameters<typeof project.saveEntry>[0]["fields"];
   } | null = null;
-  dateFieldDirtyTimers: Record<string, number> = {};
+  dateFieldDirtyTimers = $state<Record<string, number>>({});
   saveInFlight: Promise<boolean> | null = null;
   saveQueued = false;
   autoSaveFailureCount = 0;
@@ -438,7 +439,7 @@ export class LocationStore {
    * Inspector definition keys with unsaved edits; persistDocumentSnapshot saves only these (plus the document).
    * Keys match definition.key, unique per selected entity's field set.
    */
-  readonly dirtyFieldKeys = new Set<string>();
+  readonly dirtyFieldKeys = new SvelteSet<string>();
   loadedDocumentRevision = "";
   loadedFieldRevisions: Record<string, string> = {};
   loadedStructuredFieldKeys = new Set<string>();
@@ -581,6 +582,18 @@ export class LocationStore {
   specializedSurfaceScrollByKey = $state<Record<string, number>>({});
   pendingSpecializedSurfaceScroll = $state<{ key: string; scrollTop: number } | null>(null);
 
+  private readonly rangeProblem = $derived.by(() => chronologyRangeError(this.fields, this.ctx.calendarDefinitions));
+  // Include drafts still in the date editor's debounce window. An untouched legacy range
+  // can warn in Details without blocking unrelated changes.
+  readonly dateRangeValidationError = $derived(
+    this.dirtyFieldKeys.has("startsAt") ||
+      this.dirtyFieldKeys.has("endsAt") ||
+      this.dateFieldDirtyTimers.startsAt !== undefined ||
+      this.dateFieldDirtyTimers.endsAt !== undefined
+      ? this.rangeProblem
+      : "",
+  );
+
   readonly inspectorChronologyWarnings = $derived.by(() =>
     [
       ...chronologyWarnings(
@@ -591,7 +604,7 @@ export class LocationStore {
         this.eraContexts,
         this.ctx.calendarDefinitions,
       ),
-      chronologyRangeError(this.fields),
+      this.rangeProblem,
     ].filter(Boolean),
   );
 
@@ -1369,6 +1382,7 @@ export class LocationStore {
   scheduleAutoSave(retryDelay?: number) {
     const deadline = this.autoSaveDeadline;
     this.cancelAutoSave();
+    if (this.dateRangeValidationError) return;
     if (!this.selected || !this.ctx.sectionEnabled() || this.documentConflict || this.ctx.projectDiagnostics.length > 0)
       return;
     // Five seconds total including up to 500 ms in the editor and 1 s in Writing.
@@ -1618,13 +1632,7 @@ export class LocationStore {
       return this.saveDocument();
     }
     if (!this.hasUnsavedChanges) return true;
-    if (this.dirtyFieldKeys.has("startsAt") || this.dirtyFieldKeys.has("endsAt")) {
-      const problem = chronologyRangeError(this.fields);
-      if (problem) {
-        this.saveError = problem;
-        return false;
-      }
-    }
+    if (this.dateRangeValidationError) return false;
     this.isSaving = true;
     this.saveQueued = false;
     const operation = this.persistDocumentSnapshot();
@@ -1880,7 +1888,7 @@ export class LocationStore {
       selection === this.selectedLoadToken && this.selected?.id === entityId && this.conflictPreview === reviewed;
     try {
       const latest = await this.readConflictPreview(entityId);
-      if (!current() || revision !== this.documentRevision) return;
+      if (!current() || revision !== this.documentRevision || this.dateRangeValidationError) return;
       if (
         latest.revision !== reviewed.revision ||
         latest.body !== reviewed.body ||

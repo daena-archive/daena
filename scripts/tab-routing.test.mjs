@@ -20,6 +20,10 @@ function shell(names, overrides) {
     shellHistoryBack,
     shellHistoryForward,
     ready: true,
+    projectStatusEpoch: 0,
+    closingWebviews: false,
+    projectTransitionBusy: false,
+    calendarDefinitions: {},
     $messages: en,
     $ui: (source, ...values) =>
       source.replace(/\{(\d+)\}/g, (token, index) => (index < values.length ? String(values[index] ?? "") : token)),
@@ -301,6 +305,30 @@ for (const scenario of ["cancel", "collision", "open", "already open"]) {
   }[scenario]);
   assert.equal(route.projectTransitionBusy, false);
   if (scenario === "collision") assert.match(route.error, /occupied/);
+}
+
+// A final checkpoint notification and a delayed status read can straddle project.close().
+{
+  let reads = 0;
+  let rejectRead;
+  const route = shell(["loadProjectStatus", "runProjectTransition", "checkpointStatusChanged"], {
+    refreshProjectStatus: () => route.loadProjectStatus(false),
+    project: { info: () => new Promise((_, reject) => { reads++; rejectRead = reject; }) },
+    friendlyError: String,
+  });
+  const pending = route.loadProjectStatus(false);
+  route.closingWebviews = true;
+  await route.runProjectTransition("Opening", async () => {
+    route.checkpointStatusChanged();
+  });
+  rejectRead(new Error("no project is open"));
+  await pending;
+  assert.equal(reads, 1);
+  assert.equal(route.error, "");
+  const fresh = route.loadProjectStatus(false);
+  rejectRead(new Error("read failed"));
+  await fresh;
+  assert.match(route.error, /read failed/);
 }
 
 // A native checkpoint can fail after the editor guards approve departure.
@@ -647,6 +675,22 @@ for (const target of [
   assert.equal(indicator().tone, "success");
   right.hasUnsavedChanges = true;
   assert.equal(indicator().summary, "Unsaved changes");
+  right.dateRangeValidationError = "End date must be on or after the start date.";
+  right.layout = { inspector: false };
+  right.togglePanel = (pane) => {
+    right.layout[pane] = !right.layout[pane];
+  };
+  focused = "left";
+  const validation = row("save-b");
+  assert.equal(indicator().summary, "Unsaved changes");
+  assert.equal(validation.label, "Correct dates to save");
+  assert.match(validation.detail, /Right.*End date/);
+  assert.equal(validation.actionLabel, "Details");
+  validation.onAction();
+  assert.equal(focused, "right");
+  assert.equal(right.layout.inspector, true);
+  assert.equal(retries, 2, "validation opens Details without retrying");
+  right.dateRangeValidationError = "";
   right.isSaving = true;
   assert.equal(indicator().summary, "Saving…");
   assert.equal(row("save-b").label, "Saving entry");

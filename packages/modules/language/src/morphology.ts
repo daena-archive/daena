@@ -186,6 +186,7 @@ export function ruleMatches(rule: MorphRule, stem: string): boolean {
 }
 
 export function generatedForm(paradigm: Paradigm, stem: string, slotId: string) {
+  if (!stem.trim()) return null;
   const candidates = paradigm.rules
     .filter((rule) => ruleMatches(rule, stem))
     .flatMap((rule) => {

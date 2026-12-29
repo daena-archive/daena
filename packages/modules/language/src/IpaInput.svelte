@@ -1,4 +1,5 @@
 <script lang="ts">
+import { languageInput } from "./language-input";
 import { pluginText } from "./i18n.ts";
 import { tick } from "svelte";
 import IpaPicker from "./IpaPicker.svelte";
@@ -61,6 +62,7 @@ async function closePicker() {
   <span class="ipa-control">
     {#if multiline}
       <textarea
+        {...languageInput}
         bind:this={control}
         bind:value
         {name}
@@ -74,6 +76,7 @@ async function closePicker() {
         onclick={rememberSelection}></textarea>
     {:else}
       <input
+        {...languageInput}
         bind:this={control}
         bind:value
         {name}

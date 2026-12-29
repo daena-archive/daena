@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   lexiconExport,
+  lexemeContentKey,
   lexemeOption,
   resolveImportedForms,
   normalizeLexeme,
@@ -24,6 +25,11 @@ assert.deepEqual(legacy.meanings, ["sun", "day"]);
 const exported = lexiconExport("Asteri", [legacy]);
 const imported = parseLexiconImport(exported);
 assert.equal(imported.length, 1);
+assert.equal(lexemeContentKey(imported[0]), lexemeContentKey(legacy));
+const key = (lemma, gloss) => lexemeContentKey(normalizeLexeme({ lemma, meanings: [gloss] }));
+assert.equal(key("zara", "tower"), key("zara", "tower"));
+assert.notEqual(key("zara", "tower"), key("zara", "Tower"));
+assert.notEqual(key("zara", "tower"), key("zara", "gate"));
 assert.equal(imported[0].senses[1].gloss, "day");
 assert.equal(serializeLexeme(imported[0]).lemma, "sol");
 

@@ -33,7 +33,7 @@ module.registerHooks({
     }
     // `svelte` itself resolves to the server build under plain Node, whose `tick` and `flushSync` do nothing. The
     // store's compiled code uses the client runtime, so load the client entry (the `browser` condition) to share it.
-    if (specifier === "svelte") {
+    if (specifier === "svelte" || specifier === "svelte/reactivity") {
       return nextResolve(specifier, { ...context, conditions: [...context.conditions, "browser"] });
     }
     return nextResolve(specifier, context);
@@ -411,22 +411,41 @@ for (const type of ["daena.lore:character", "language"]) {
   });
   await openEntry(fixture);
   const { store, concurrency } = fixture;
-  store.updateInspectorDateField("startsAt", "2025-1-1");
-  store.updateInspectorDateField("endsAt", "2024-1-1");
-  assert.equal(await store.saveDocument(), false);
-  assert.match(store.saveError, /End date/);
+  store.fields = { ...store.fields, startsAt: "2026-2-28", endsAt: "2026" };
+  assert.equal(store.dateRangeValidationError, "");
+  store.updateInspectorDateField("endsAt", "2025");
+  assert.match(store.dateRangeValidationError, /End date/, "validation precedes the date debounce");
+  fireTimers();
+  assert.equal(store.autoSaveTimer, null);
+  assert.equal(await store.flushAutoSave(), false, "leaving must preserve the invalid draft");
+  assert.match(store.dateRangeValidationError, /End date/);
+  assert.equal(store.saveError, "");
+  assert.equal(store.autoSaveFailureCount, 0);
   assert.equal(store.hasUnsavedChanges, true);
   assert.equal(concurrency.saves.length, 0);
-  store.updateInspectorDateField("endsAt", "2025-1-1");
-  assert.equal(await store.saveDocument(), true);
-  assert.equal(store.saveError, "");
+  store.updateInspectorDateField("endsAt", "2026");
+  assert.equal(store.dateRangeValidationError, "", "correcting the date clears validation immediately");
+  fireTimers();
+  assert.ok(store.autoSaveTimer, "correction resumes autosave");
+  fireTimers();
+  await tick();
+  assert.equal(store.hasUnsavedChanges, false);
+  assert.equal(concurrency.saves.length, 1);
   assert.deepEqual(
     concurrency.saves[0].fields.map((field) => [field.key, field.value.year]),
-    [
-      ["startsAt", 2025],
-      ["endsAt", 2025],
-    ],
+    [["endsAt", 2026]],
   );
+
+  store.updateInspectorDateField("startsAt", "2027");
+  assert.equal(await store.saveDocument(), false);
+  store.clearDateField("endsAt");
+  assert.equal(store.dateRangeValidationError, "");
+  assert.equal(await store.saveDocument(), true);
+
+  store.fields = { ...store.fields, startsAt: "2027", endsAt: "2026" };
+  assert.equal(store.dateRangeValidationError, "", "untouched legacy dates do not block other edits");
+  store.updateDocumentBody("unrelated edit");
+  assert.equal(await store.saveDocument(), true);
   store.destroy();
 }
 

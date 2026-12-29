@@ -746,11 +746,23 @@ overlay can be shown in this view. A locked overlay must be unlocked in
 Physical map before drawing on it. Visibility choices in Studio apply to
 that pane and its export. Edit and save overlay defaults in Physical map.
 
+A polygon or freehand region can cross the antimeridian. Studio splits
+the geometry at 180° and keeps both sides in one region with one name
+and the same Place links. Draw regions spanning more than 180° of
+longitude as smaller regions. If Studio cannot split a shape it leaves
+the drawing tool active for another attempt and the map draft unchanged.
+
+**Place** identifies the region by name. On a custom layer the initial role
+is `region`. Existing links keep their saved roles. Viewing a saved link
+allows you to switch workspaces without a discard prompt. If you change
+the role or new entry name, the prompt refers to the unfinished draft.
+Existing saved links remain in place.
+
 The active tool explains what the next click will do. For example, switching
 from Polygon to Inspect before placing a vertex immediately restores point
 inspection. With an unfinished shape, Studio asks whether to continue or
 discard it. The same protection applies to landmass selections, a picked
-route start and location links. Discarding a task leaves completed edits
+route start and unfinished location link drafts. Discarding a task leaves completed edits
 intact. Finish or cancel the task to use map history, save or export.
 
 If the map has unsaved changes, opening export or linking an edited region

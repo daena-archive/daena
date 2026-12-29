@@ -1955,6 +1955,7 @@ function observePanel(panel: HTMLElement) {
                   loading={loc.selectedLoading}
                   loadError={loc.selectedLoadError}
                   saving={loc.isSaving}
+                  validationError={loc.dateRangeValidationError}
                   saveError={loc.saveError}
                   dirty={loc.hasUnsavedChanges}
                   savedAt={loc.savedAt}
@@ -2306,7 +2307,7 @@ function observePanel(panel: HTMLElement) {
                     </div>
                   {/if}
                   {#each loc.inspectorChronologyWarnings as warning}
-                    <p class="chronology-warning" role="status">{warning}</p>
+                    <p class="chronology-warning" role="status">{$ui(warning)}</p>
                   {/each}
                   {#each inspector.chronologyDateDefinitions() as definition}
                     <InspectorDateField

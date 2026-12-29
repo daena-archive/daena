@@ -30,6 +30,7 @@ let {
   linkEdits,
   changeLocation,
   onlinked,
+  draftChanged = $bindable(false),
   onopen,
 }: {
   mapId: string;
@@ -44,6 +45,7 @@ let {
   linkEdits: LocationEdit[];
   changeLocation: ChangeLocation;
   onlinked?: (entityId: string) => void;
+  draftChanged?: boolean;
   onopen?: (entityId: string) => void;
 } = $props();
 
@@ -73,6 +75,28 @@ const duplicate = $derived(
 const pendingCoordinates = $derived(
   anchor?.kind !== "provider-feature" && (String(pointX ?? "") !== confirmedX || String(pointY ?? "") !== confirmedY),
 );
+
+// Only user changes create a draft. Loading pins and seeding the form are read-only.
+let initialRole = $state<string>();
+let initialName = $state<string>();
+let initialType = $state<string>();
+let chosenEntity = $state<string>();
+let movedPoint = $state(false);
+
+function clearLinkDraft() {
+  initialRole = initialName = initialType = chosenEntity = undefined;
+  movedPoint = false;
+}
+
+$effect(() => {
+  draftChanged =
+    pendingCoordinates ||
+    movedPoint ||
+    (initialRole !== undefined && role !== initialRole) ||
+    (initialName !== undefined && createName !== initialName) ||
+    (initialType !== undefined && createType !== initialType) ||
+    (chosenEntity !== undefined && chosenEntity === selectedEntityId);
+});
 
 function entityTypeLabel(entityType: string | null | undefined): string {
   return $schemaLabels.type(entityType);
@@ -106,6 +130,9 @@ async function refreshCreateTypes() {
 
 function anchorLabel(value: MapAnchor | null): string {
   if (!value) return $ui("Nothing selected");
+  if (value.kind === "provider-feature" && value.featureKind === "geojson-feature") {
+    return seedName.trim() || contextualExisting[0]?.label || $ui("Map feature");
+  }
   if (value.kind === "provider-feature") return `${value.featureKind} ${value.featureId}`.trim();
   if (value.kind === "point") return $ui("Point ({0}, {1})", value.point[0].toFixed(3), value.point[1].toFixed(3));
   if (value.kind === "path") return $ui("Path ({0} points)", value.points.length);
@@ -142,6 +169,7 @@ function applyCoordinates() {
     status = $ui("Coordinates must be between 0 and 1");
     return;
   }
+  if (pendingCoordinates) movedPoint = true;
   anchor = { kind: "point", point: [x, y] };
   status = "";
 }
@@ -197,6 +225,7 @@ async function linkExisting() {
   try {
     await changeLocation(entity.id, buildLocation(entity.name));
     status = $ui("Link added. Save the map to keep it.");
+    clearLinkDraft();
     onlinked?.(entity.id);
   } catch (cause) {
     status = cause instanceof Error ? cause.message : String(cause);
@@ -236,6 +265,7 @@ async function createAndLink() {
     createName = "";
     await refreshEntities();
     status = $ui("Created {0}. Save the map to keep the link.", created.name);
+    clearLinkDraft();
     onlinked?.(created.id);
   } catch (cause) {
     status = cause instanceof Error ? cause.message : String(cause);
@@ -327,7 +357,17 @@ $effect(() => {
 
   {#if !arming && anchor}
     <div class="target">
-      <label class="stack">{$ui("Role")}<input type="text" maxlength="64" bind:value={role} /></label>
+      <label class="stack">
+        {$ui("Role")}
+        <input
+          type="text"
+          maxlength="64"
+          value={role}
+          oninput={(event) => {
+            initialRole ??= role;
+            role = event.currentTarget.value;
+          }} />
+      </label>
       {#if anchor.kind !== "provider-feature"}
         <div class="coords">
           <label>{$ui("X")}<input type="number" min="0" max="1" step="any" bind:value={pointX} /></label>
@@ -384,7 +424,7 @@ $effect(() => {
                 role="option"
                 aria-selected={entity.id === selectedEntityId}
                 class:selected={entity.id === selectedEntityId}
-                onclick={() => (selectedEntityId = entity.id)}>
+                onclick={() => (chosenEntity = selectedEntityId = entity.id)}>
                 <strong>{entity.name}</strong>
                 <small>{entityTypeLabel(entity.entity_type)}</small>
               </button>
@@ -413,11 +453,21 @@ $effect(() => {
                     ? $ui("Province name")
                     : $ui("New entry name")}
           maxlength="120"
-          bind:value={createName} />
+          value={createName}
+          oninput={(event) => {
+            initialName ??= createName;
+            createName = event.currentTarget.value;
+          }} />
         {#if createTypes.length === 0}
           <p class="hint">{$ui("Enable a lore module with entity types to create entries from the map.")}</p>
         {:else}
-          <select bind:value={createType} aria-label={$ui("Entity type")}>
+          <select
+            value={createType}
+            aria-label={$ui("Entity type")}
+            onchange={(event) => {
+              initialType ??= createType;
+              createType = event.currentTarget.value;
+            }}>
             {#each createTypes as option (option.value)}
               <option value={option.value}>{$schemaLabels.type(option.value, option.label)}</option>
             {/each}

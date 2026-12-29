@@ -1,4 +1,5 @@
 <script lang="ts">
+import { languageInput } from "../language-input";
 import { pluginText, translatePluginText as formatText } from "../i18n.ts";
 import { untrack } from "svelte";
 import type { EntitySummary, ModuleContext, ModuleRecord } from "../../../../module-api/src/index";
@@ -491,7 +492,7 @@ function soundLabel(phoneme: PhonemeOption) {
                         <span>{$pluginText("Written form")}</span>
                         <input
                           id={`written-form-${mapping.id}`}
-                          bind:value={mapping.writtenForm}
+                          {...languageInput} bind:value={mapping.writtenForm}
                           required
                           placeholder={$pluginText("e.g. sh")} />
                       </label>
@@ -516,7 +517,7 @@ function soundLabel(phoneme: PhonemeOption) {
                         <span>{$pluginText("Romanization (optional)")}</span>
                         <input
                           id={`romanization-${mapping.id}`}
-                          bind:value={mapping.romanization}
+                          {...languageInput} bind:value={mapping.romanization}
                           placeholder={$pluginText("e.g. sh")} />
                       </label>
                       <label class="language-field">
@@ -572,7 +573,7 @@ function soundLabel(phoneme: PhonemeOption) {
                 </div>
                 <label class="language-field">
                   <span>{$pluginText("Written text")}</span>
-                  <textarea rows={3} bind:value={sample.writtenText} required placeholder={$pluginText("Text in this writing system")}
+                  <textarea rows={3} {...languageInput} bind:value={sample.writtenText} required placeholder={$pluginText("Text in this writing system")}
                   ></textarea>
                 </label>
                 <IpaInput

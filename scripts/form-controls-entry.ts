@@ -7,3 +7,8 @@ export { default as FamilyRelationshipPanel } from "../src/lib/houses/FamilyRela
 export { default as Lexicon } from "../packages/modules/language/src/panes/Lexicon.svelte";
 export { default as CalendarPicker } from "../src/lib/CalendarPicker.svelte";
 export { default as InsertAssetDialog } from "../src/lib/editor/InsertAssetDialog.svelte";
+export { default as StatusSummary } from "../src/lib/shell/StatusSummary.svelte";
+export { default as DateEditor } from "../src/lib/date/DateEditor.svelte";
+export { default as Sounds } from "../packages/modules/language/src/panes/Sounds.svelte";
+export { default as Forms } from "../packages/modules/language/src/panes/Forms.svelte";
+export { confirmState, resolveConfirm } from "../packages/modules/language/src/confirm.svelte";

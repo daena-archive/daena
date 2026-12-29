@@ -2424,6 +2424,7 @@
   "Save or undo authored changes before changing the physical epoch.": "地形の年代を変更する前に、編集内容を保存するか、元に戻してください。",
   "Save partnership": "パートナー関係を保存",
   "Save paused": "保存を一時停止中",
+  "Correct dates to save": "日付を修正すると保存されます",
   "Save paused — retrying": "保存を一時停止しました。再試行中です",
   "Save preset": "プリセットを保存",
   "Save recovery copy": "復旧用コピーを保存",
@@ -6180,5 +6181,17 @@
   "Local image generation is off for this computer.": "このコンピューターでのローカル画像生成はオフです。",
   "This setting applies to all projects on this computer. Generating images also requires AI to be on for the project.": "この設定はこのコンピューター上のすべてのプロジェクトに適用されます。画像を生成するには、プロジェクトの AI もオンにしてください。",
   "Display": "表示",
-  "{0}, position {1} of {2}": "{0}、{2}件中{1}番目"
+  "{0}, position {1} of {2}": "{0}、{2}件中{1}番目",
+  "Git could not sign this snapshot. Check that your signing program and key are available to Git. For GPG, set gpg.program to its full path in this project’s Git configuration. Then try Create snapshot again.": "Git でスナップショットに署名できませんでした。署名プログラムと鍵を Git で使用できることを確認してください。GPG を使う場合は、このプロジェクトの Git 設定で gpg.program に実行ファイルのフルパスを指定し、もう一度「スナップショットを作成」を選んでください。",
+  "End date must be on or after the start date.": "終了日には開始日以降の日付を指定してください。",
+  "Enter a whole year.": "年は整数で入力してください。",
+  "Enter a month from 1 to {0}. This change has not been saved.": "月は1から{0}までで入力してください。この変更は保存されていません。",
+  "Type a stem or choose a lexeme to preview forms.": "語幹を入力するか語彙素を選択すると、語形をプレビューできます。",
+  "Add one word to {language}? Existing entries will not be changed.": "{language} に1語を追加しますか？既存の項目は変更されません。",
+  "Add {count} words to {language}? Existing entries will not be changed.": "{language} に{count}語を追加しますか？既存の項目は変更されません。",
+  "Row {rows} will add an identical copy of a word.": "{rows} 行目の単語は同じ内容で重複して追加されます。",
+  "This import will add {count} identical copies. Matching rows include {rows}.": "同じ内容の項目が{count}件追加されます。重複する行の例は {rows} です。",
+  "Add including duplicates": "重複を含めて追加",
+  "Region not added. Draw a smaller shape spanning at most 180° of longitude, or draw each side of the antimeridian separately.": "地域を追加できませんでした。経度の幅が180°以内の小さな図形を描くか、経度180°の両側を別々に描いてください。",
+  "Map feature": "地図上の地物"
 }

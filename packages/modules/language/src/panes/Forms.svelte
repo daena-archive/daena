@@ -1,4 +1,5 @@
 <script lang="ts">
+import { languageInput } from "../language-input";
 import { pluginText, translatePluginText as formatText } from "../i18n.ts";
 import { untrack } from "svelte";
 import type { EntitySummary, ModuleContext, ModuleRecord } from "../../../../module-api/src/index";
@@ -494,7 +495,7 @@ async function handleSubmit(event: SubmitEvent) {
                   <span>{$pluginText("Match lemma ending (optional)")}</span>
                   <input
                     name={`rule-match-${index}`}
-                    bind:value={rule.match}
+                    {...languageInput} bind:value={rule.match}
                     placeholder={$pluginText("e.g. -ar (matches verbs ending in -ar)")} />
                 </label>
                 <label class="language-field">
@@ -552,7 +553,7 @@ async function handleSubmit(event: SubmitEvent) {
                                 <span>{$pluginText("Replace from")}</span>
                                 <input
                                   name={`op-from-${index}-${operationIndex}`}
-                                  bind:value={operation.from}
+                                  {...languageInput} bind:value={operation.from}
                                   placeholder={$pluginText("e.g. -ar")} />
                               </label>
                             {/if}
@@ -560,7 +561,7 @@ async function handleSubmit(event: SubmitEvent) {
                               <span>{operation.op === "replace-suffix" ? $pluginText("Replace with") : $pluginText("Affix")}</span>
                               <input
                                 name={`op-value-${index}-${operationIndex}`}
-                                bind:value={operation.value}
+                                {...languageInput} bind:value={operation.value}
                                 placeholder={operation.op === "prefix"
                                   ? $pluginText("e.g. un-")
                                   : operation.op === "suffix"
@@ -605,6 +606,7 @@ async function handleSubmit(event: SubmitEvent) {
       <label class="language-field">
         <span>{$pluginText("Stem")}</span>
         <input
+          {...languageInput}
           name="previewStem"
           value={previewStemValue}
           oninput={(event) => (previewStem = event.currentTarget.value)} />
@@ -613,6 +615,8 @@ async function handleSubmit(event: SubmitEvent) {
         <div class="language-empty-card">
           <p class="language-empty" role="status">{$pluginText("Add a slot to preview generated forms.")}</p>
         </div>
+      {:else if !previewStemValue.trim()}
+        <p class="language-empty" role="status">{$pluginText("Type a stem or choose a lexeme to preview forms.")}</p>
       {:else}<div class="language-chart-wrap">
           <table class="paradigm-preview">
             <thead>

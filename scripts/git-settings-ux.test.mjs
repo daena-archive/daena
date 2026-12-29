@@ -247,6 +247,7 @@ Object.assign(project, {
   gitCommit: async (message, files, token) => {
     selected.push([message, files, token]);
     if (!attempt++) throw new Error("Files changed since review");
+    if (attempt === 2) throw new Error("error: cannot run gpg: No such file or directory\nerror: gpg failed to sign the data");
     saved = true;
     return project.gitStatus();
   },
@@ -531,9 +532,17 @@ await new Promise((resolve) => setTimeout(resolve, 210));
 await settle();
 assert.match(document.body.textContent, /No missing dependencies found/);
 await click("Create snapshot");
+assert.match(document.body.textContent, /Git could not sign.*gpg.program/);
+assert.deepEqual(errors, ["Files changed since review"]);
+assert.equal(document.querySelector("#git-commit-message").value, "Coast draft");
+await new Promise((resolve) => setTimeout(resolve, 210));
+await settle();
+await click("Create snapshot");
+assert.doesNotMatch(document.body.textContent, /Git could not sign/);
 assert.deepEqual(selected, [
   ["Coast draft", [path], "preview-0"],
   ["Coast draft", [path], "preview-1"],
+  ["Coast draft", [path], "preview-2"],
 ]);
 assert.match(document.body.textContent, /Saved “Coast draft” locally/);
 await typeIn(".history-search", "flood");

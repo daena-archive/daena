@@ -58,6 +58,7 @@ import EpochControl from "../native-vector/EpochControl.svelte";
 import { formatEpoch } from "../native-vector/epoch-utils";
 import MapViewControls from "../native-vector/MapViewControls.svelte";
 import { previewPins, type LocationEdit, type ChangeLocation } from "../editor/location-commands";
+import { drawnRegion } from "./drawn-region";
 import MapLocationLinkPanel from "../native-vector/MapLocationLinkPanel.svelte";
 import FindPlacePanel from "../physical/FindPlacePanel.svelte";
 import RouteSuggestPanel from "../physical/RouteSuggestPanel.svelte";
@@ -88,9 +89,7 @@ import {
 import {
   PHYSICAL_COORDINATE_SPACE,
   authoredToNormalized,
-  mapPositions,
   normalizedToAuthored,
-  wrapGeographicPosition,
   wrapLongitude,
 } from "../editor/coordinate-space";
 import { bindMapLifecycle, type MapLifecycle } from "../openlayers/lifecycle";
@@ -362,7 +361,7 @@ const FIELD_GUIDE: Array<{ term: string; help: string }> = [
 let placeDialog = $state<HTMLDivElement | null>(null);
 let placeOpener: HTMLElement | null = null;
 let linking = $state(false);
-let linkCompleted = $state(false);
+let linkDraftChanged = $state(false);
 let linkArming = $state(false);
 let linkAnchor = $state<MapAnchor | null>(null);
 let pickPanel = $state<HTMLDivElement | null>(null);
@@ -454,8 +453,8 @@ const pending = $derived(
       ? "landmass selection"
       : routingArming && routingStart
         ? "route start"
-        : linkArming || (linking && !linkCompleted)
-          ? "location link"
+        : linkArming || (linking && linkDraftChanged)
+          ? "location link draft"
           : null,
 );
 let landmassRequest = 0;
@@ -1923,7 +1922,7 @@ function openLinkPanel(lng: number, lat: number) {
   cancelPendingFocus();
   linkAnchor = pointAnchorFor(lng, lat);
   linkArming = false;
-  linkCompleted = false;
+  linkDraftChanged = false;
   linking = true;
   clearPicked(false);
 }
@@ -1942,7 +1941,7 @@ function nameClaimHit(hit: AtlasStudioInspectHit) {
     fallbackPoint: [nx, ny],
   };
   linkArming = false;
-  linkCompleted = false;
+  linkDraftChanged = false;
   linking = true;
   clearPicked(false);
 }
@@ -2021,13 +2020,12 @@ async function nameOverlayFeature(featureId: string) {
   overlayTool = "select";
   overlayDetectHint = "";
   linkArming = false;
-  linkCompleted = false;
+  linkDraftChanged = false;
   linking = true;
   clearPicked(false);
 }
 
 async function onPlaceLinked() {
-  linkCompleted = true;
   await syncNamedWater();
   const anchor = linkAnchor;
   if (anchor?.kind !== "provider-feature" || anchor.featureKind !== "geojson-feature") return;
@@ -2464,15 +2462,6 @@ function clearOverlayDraw() {
   overlayDraw = null;
 }
 
-function overlayAuthoredPosition(position: number[]): number[] {
-  let x = position[0];
-  let y = position[1];
-  if (Math.abs(x) > 540 || Math.abs(y) > 90) {
-    [x, y] = toLonLat([x, y]);
-  }
-  return wrapGeographicPosition([x, y]);
-}
-
 function vectorGeometryFromOl(feature: Feature): VectorFeature["geometry"] | null {
   const written = overlayGeoJson.writeFeatureObject(feature, overlayGeoJsonOptions);
   const geometry = written.geometry;
@@ -2482,7 +2471,7 @@ function vectorGeometryFromOl(feature: Feature): VectorFeature["geometry"] | nul
   ) {
     return null;
   }
-  return mapPositions(geometry as VectorFeature["geometry"], overlayAuthoredPosition);
+  return geometry;
 }
 
 function commitDrawnFeature(olFeature: Feature) {
@@ -2514,11 +2503,17 @@ function commitDrawnFeature(olFeature: Feature) {
     overlayDetectHint = $ui("Could not close that shape.");
     return;
   }
+  const region = drawnRegion(geometry);
+  if (!region) {
+    overlaySource?.removeFeature(olFeature);
+    overlayDetectHint = $ui("Region not added. Draw a smaller shape spanning at most 180° of longitude, or draw each side of the antimeridian separately.");
+    return;
+  }
   const feature: VectorFeature = {
     type: "Feature",
     id: crypto.randomUUID(),
     properties: daenaProperties(layerId, "region", null),
-    geometry,
+    geometry: region,
   };
   overlaySource?.removeFeature(olFeature);
   overlaySelectedId = feature.id;
@@ -2542,6 +2537,7 @@ function syncOverlayDraw() {
     freehand: overlayTool === "freehand",
   });
   overlayDraw.on("drawstart", () => {
+    overlayDetectHint = "";
     sketchStarted = true;
   });
   overlayDraw.on("drawabort", () => {
@@ -4198,6 +4194,7 @@ onDestroy(() => {
           <MapLocationLinkPanel
             {mapId}
             bind:anchor={linkAnchor}
+            bind:draftChanged={linkDraftChanged}
             arming={linkArming}
             onclose={() => closeLinkPanel(true)}
             seedName={overlayLinkSeedName}

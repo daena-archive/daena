@@ -56,6 +56,10 @@ See the [development checks](../../README.DEV.md#ui-translation-checks) and
 Daena validates the copy before opening it and refuses to replace an existing
 destination. Canceling leaves the launcher and project files unchanged.
 
+When switching folders, the destination’s status replaces the previous
+project’s checkpoint notifications. If closing or opening fails, Daena
+shows the error so you can retry.
+
 ## Project overview
 
 **Project → Overview** shows whether portable files are current, pending or
@@ -610,7 +614,9 @@ another pane. Graph fits the initial layout to its canvas. As space narrows, it 
 the focused entry and its neighbours. Arrow keys reveal the names of crowded
 markers and the details below the plot list connections in words.
 Graph counts show visible entities and links against project
-totals. When filters hide every type, **Show all** restores visibility.
+totals. All relation types, including parents, partners and house memberships,
+start visible. Use **Relations** to hide individual types. When filters hide
+every entity type, **Show all** restores visibility.
 
 Select a node or focus it with the keyboard to keep its relationship verbs
 visible. Arrow keys move between visible entries. Arrows on the graph mark
@@ -650,11 +656,18 @@ In a calendar’s Details, **Add era** opens a name field. **Create era**
 saves the named era linked to that calendar and opens it in Events.
 **Cancel** or Escape in the name field leaves the calendar unchanged.
 
-An event can start and end on the same date. An earlier end blocks creation
-or saving a changed date range until corrected. If a chosen month or year
-makes the day invalid, the field shows the allowed range and keeps the
-previous saved date until the author corrects the draft. Year-only and
-month-only dates are valid. A month needs a year, a day needs a month and
+An event can start and end on the same date. An end entirely before the
+start blocks creation or saving a changed range. For example, a start of
+2026-2-28 can end in 2026 or February 2026, but cannot end in 2025.
+The create dialog keeps the range warning with the actions while the fields
+scroll. In Details, **Correct dates to save** keeps the draft open until the
+range is valid. Correcting or clearing the end date resumes autosave without
+a manual retry.
+
+An invalid month or day stays visible with its allowed range. Submitting
+focuses the invalid field. The previous saved date remains until the author
+corrects the draft. Year-only and month-only dates are valid. A month
+needs a year, a day needs a month and
 a time needs a full date. For a custom month, the stored Gregorian start
 day (`anchorDay`) preserves the conversion without adding day precision.
 Older month-only records without this information use the first day of the
@@ -754,6 +767,14 @@ first unconfigured question, including any skipped earlier.
 
 In Lexicon, saving a word without a **Lemma** focuses the required field
 and shows the explanation directly below it. Typing a value clears the error.
+The editor asks the system to leave spelling and case alone in lemmas,
+glosses, word forms, sound symbols and IPA. JSON import warns before
+adding identical entries, including repeats within the file. The warning
+lists sample row numbers and lemmas. Cancel to edit the file or choose
+**Add including duplicates** to keep all rows. Different senses for the
+same lemma remain distinct. Morphology shows generated forms after you
+choose a lexeme or enter a stem.
+
 Overview keeps **Native name**, **Language family**, **Writing system**
 and **Notes** with the language. Switching the display language changes
 the labels and preserves authored text.

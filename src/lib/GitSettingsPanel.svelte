@@ -97,6 +97,7 @@ let previewPath = $state("");
 let previewText = $state("");
 let previewToken = 0;
 let snapshotResult = $state("");
+let signingFailed = $state(false);
 let visibleLog = $derived.by(() => {
   const term = historyQuery.trim().toLocaleLowerCase();
   return term
@@ -618,6 +619,7 @@ function resetProjectState() {
   inspected = {};
   hasOlder = false;
   snapshotResult = "";
+  signingFailed = false;
   selectedGroupIds = [];
   selectionProjectId = null;
   commitMessage = "";
@@ -838,9 +840,16 @@ async function commitSelected() {
   const paths = [...selectedPaths];
   const message = formatSnapshotMessage(commitMessage);
   snapshotResult = "";
+  signingFailed = false;
   await withBusy($ui("Creating snapshot…"), async () => {
     if (!(await prepareWrite())) return;
-    notifyStatus(await project.gitCommit(message, paths, review));
+    try {
+      notifyStatus(await project.gitCommit(message, paths, review));
+    } catch (cause) {
+      if (!/failed to sign (?:the )?data|cannot run gpg|couldn.t load public key/i.test(friendly(cause))) throw cause;
+      signingFailed = true;
+      return;
+    }
     snapshotResult = $ui("Saved “{0}” locally.", snapshotMessageTitle(message));
     historyQuery = "";
     commitMessage = "";
@@ -1509,6 +1518,11 @@ onDestroy(() => {
                 {/if}
               </div>
             {/if}
+            {#if signingFailed}
+              <p class="signing-error" role="alert">
+                {$ui("Git could not sign this snapshot. Check that your signing program and key are available to Git. For GPG, set gpg.program to its full path in this project’s Git configuration. Then try Create snapshot again.")}
+              </p>
+            {/if}
             <div class="git-commit-footer">
               <span class:ready={!snapshotBlockReason} role="status">
                 {snapshotBlockReason || $ui(selectedFileCount === 1 ? "{0} file ready" : "{0} files ready", selectedFileCount)}
@@ -2134,6 +2148,10 @@ onDestroy(() => {
 {/if}
 
 <style>
+.signing-error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
 .snapshot-result {
   color: var(--theme-success-text, #3f8b4d);
   font-size: 13px;

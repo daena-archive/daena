@@ -10,17 +10,8 @@ import { bindGraphNavigation } from "../packages/modules/lore/src/graph-navigati
 import {
   connectionLabel,
   graphCounts,
-  defaultHiddenGraphRelations,
-  isHouseGraphRelation,
   relationTypeLabel,
 } from "../packages/modules/lore/src/graphFilters.ts";
-
-assert.equal(isHouseGraphRelation("family_parent_of"), true);
-assert.equal(isHouseGraphRelation("family_partner_with"), true);
-assert.equal(isHouseGraphRelation("family_member_of"), true);
-assert.equal(isHouseGraphRelation("family_godparent_of"), true);
-assert.equal(isHouseGraphRelation("located_in"), false);
-assert.equal(isHouseGraphRelation("member_of"), false);
 
 for (const verb of ["created", "owned"]) {
   assert.equal(connectionLabel(verb + "_by", "Nora", "Lantern", true), `Lantern · ${verb} by · Nora`);
@@ -28,8 +19,6 @@ for (const verb of ["created", "owned"]) {
 }
 assert.equal(graphCounts(0, 4, 0, 2), "0 of 4 entities · 0 of 2 links visible");
 assert.equal(graphCounts(2, 4, 0, 2), "2 of 4 entities · 0 of 2 links visible");
-const hidden = defaultHiddenGraphRelations(["located_in", "family_parent_of", "ally_of", "family_partner_with"]);
-assert.deepEqual([...hidden].sort(), ["family_parent_of", "family_partner_with"]);
 assert.equal(relationTypeLabel("family_parent_of"), "Parent");
 assert.equal(relationTypeLabel("located_in"), "located in");
 
@@ -70,7 +59,6 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     relationTypeLabel,
     connectionLabel,
     graphCounts,
-    defaultHiddenGraphRelations,
     get: (value) => value,
     t: (source, values) =>
       values
@@ -179,6 +167,13 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     await refresh();
     assert.match(root.querySelector(".lore-graph-details").textContent, /Nora Hill/);
     assert.deepEqual(graph.$id("c").position(), { x: 418, y: 72 });
+
+    // A previously unseen family type must also appear when it is the only link.
+    entries.splice(0, entries.length, { id: "parent", name: "Ann", type: "person" }, entries[1]);
+    links.splice(0, links.length, { id: "kin", type: "family_parent_of", sourceId: "parent", targetId: "b" });
+    await refresh();
+    assert.equal(subtitle, "2 of 2 entities · 1 of 1 links visible");
+    assert.equal(root.querySelector('input[type="checkbox"]').checked, true);
   } finally {
     cleanup();
     await window.happyDOM.close();

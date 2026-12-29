@@ -2400,6 +2400,27 @@ mod tests {
     }
 
     #[test]
+    fn split_antimeridian_region_round_trips_as_one_feature() {
+        let mut region = square();
+        let layer = "018f89ec-25fc-7816-8b47-6f80905f2804";
+        region["features"][0]["properties"]["daena"]["layerId"] = serde_json::json!(layer);
+        region["features"][0]["properties"]["daena"]["semanticType"] = serde_json::json!("region");
+        region["features"][0]["geometry"] = serde_json::json!({
+            "type": "MultiPolygon",
+            "coordinates": [
+                [[[170, -10], [180, -10], [180, 10], [170, 10], [170, -10]]],
+                [[[-180, -10], [-170, -10], [-170, 10], [-180, 10], [-180, -10]]]
+            ]
+        });
+        let known = BTreeSet::from([layer.to_owned()]);
+        let saved = canonicalize_committed(&serde_json::to_vec(&region).unwrap(), &known).unwrap();
+        assert_eq!(canonicalize_committed(&saved, &known).unwrap(), saved);
+        let reopened: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(reopened["features"].as_array().unwrap().len(), 1);
+        assert_eq!(reopened["features"][0]["geometry"]["type"], "MultiPolygon");
+    }
+
+    #[test]
     fn rebuild_rejects_noncanonical_bytes() {
         let canonical =
             canonicalize_committed(&serde_json::to_vec(&square()).unwrap(), &BTreeSet::new())

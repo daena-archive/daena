@@ -214,6 +214,11 @@ git add --all -- <user_selected_paths>
 git commit -m <message>
 ```
 
+Snapshots respect Git commit signing. If Git cannot sign, the message and
+selection remain available for retry. Check the signing key and executable.
+A desktop launch may have a different search path from a terminal. For GPG,
+configure the full executable path in the project’s Git `gpg.program` setting.
+
 Enabling Snapshots selects all initial groups. Expand a group to inspect
 its paths and preview text changes, including new files. A partial selection
 shows the omitted count. Daena checks the tree that would result from

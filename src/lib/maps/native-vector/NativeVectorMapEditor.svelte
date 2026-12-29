@@ -469,7 +469,7 @@ let linkAnchors = $state(new Map<string, MapAnchor>());
 let layersFieldRevision = "";
 let linkTool = $state<HTMLButtonElement>();
 let linkPanelOpen = $state(false);
-let linkCompleted = $state(false);
+let linkDraftChanged = $state(false);
 let linkArming = $state(false);
 let linkAnchor = $state<MapAnchor | null>(null);
 let pinsReady = $state(false);
@@ -905,7 +905,7 @@ function closeLinkPanel() {
 }
 
 function openLinkPanel(anchor: MapAnchor) {
-  linkCompleted = false;
+  linkDraftChanged = false;
   linkAnchor = anchor;
   linkArming = false;
   linkPanelOpen = true;
@@ -1519,7 +1519,7 @@ async function ensurePhysicalEditorMounted() {
 
 function physicalTask() {
   if (editor?.hasSketch()) return "unfinished shape";
-  if (linkArming || (linkPanelOpen && !linkCompleted)) return "location link";
+  if (linkArming || (linkPanelOpen && linkDraftChanged)) return "location link draft";
   if (landmassSelection || landmassBusy) return "landmass selection";
   if (geometryPreview || geometryJob) return "geometry preview";
   return null;
@@ -3548,6 +3548,7 @@ onMount(() => {
         inert={atlasOpen || busy || loadFailed}
         {mapId}
         bind:anchor={linkAnchor}
+        bind:draftChanged={linkDraftChanged}
         arming={linkArming}
         onclose={() => {
           closeLinkPanel();
@@ -3559,7 +3560,6 @@ onMount(() => {
         }}
         {linkEdits}
         {changeLocation}
-        onlinked={() => (linkCompleted = true)}
         {onopen} />
     {/if}
     {#if conflict}

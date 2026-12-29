@@ -1,4 +1,5 @@
 <script lang="ts">
+import { languageInput } from "../language-input";
 import { pluginText, translatePluginText as formatText } from "../i18n.ts";
 import { untrack } from "svelte";
 import type { EntitySummary, ModuleContext, ModuleRecord } from "../../../../module-api/src/index";
@@ -288,12 +289,12 @@ async function handleSubmit(event: SubmitEvent) {
         name="text"
         rows={4}
         bind:this={textInput}
-        bind:value={sampleDraft.text}
+        {...languageInput} bind:value={sampleDraft.text}
         placeholder={$pluginText("Write the sample exactly as it appears in the language.")}></textarea>
     </label>
     <label class="language-field">
       <span>{$pluginText("Transliteration (optional)")}</span>
-      <textarea name="transliteration" rows={2} bind:value={sampleDraft.transliteration}></textarea>
+      <textarea name="transliteration" rows={2} {...languageInput} bind:value={sampleDraft.transliteration}></textarea>
     </label>
     <label class="language-field">
       <span>{$pluginText("Translation (optional)")}</span>
@@ -337,11 +338,11 @@ async function handleSubmit(event: SubmitEvent) {
               <span class="samples-tokens-col samples-token-number">{index + 1}</span>
               <label class="samples-tokens-col">
                 <span class="visually-hidden">{$pluginText("Form")}</span>
-                <input name={`token-text-${index}`} bind:value={token.text} placeholder={$pluginText("Word")} />
+                <input name={`token-text-${index}`} {...languageInput} bind:value={token.text} placeholder={$pluginText("Word")} />
               </label>
               <label class="samples-tokens-col">
                 <span class="visually-hidden">{$pluginText("Gloss")}</span>
-                <input name={`token-gloss-${index}`} bind:value={token.gloss} placeholder={$pluginText("Translation")} />
+                <input name={`token-gloss-${index}`} {...languageInput} bind:value={token.gloss} placeholder={$pluginText("Translation")} />
               </label>
               <label class="samples-tokens-col">
                 <span class="visually-hidden">{$pluginText("Grammar")}</span>

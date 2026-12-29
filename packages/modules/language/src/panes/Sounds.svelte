@@ -1,4 +1,5 @@
 <script lang="ts">
+import { languageInput } from "../language-input";
 import { pluginText, translatePluginText as formatText } from "../i18n.ts";
 import { untrack } from "svelte";
 import type { EntitySummary, ModuleContext, ModuleRecord } from "../../../../module-api/src/index";
@@ -366,7 +367,7 @@ function handleNotesSubmit(event: SubmitEvent) {
       <div class="language-section-grid">
         <label class="language-field">
           <span>{$pluginText("Symbol")}</span>
-          <input name="symbol" bind:this={symbolInput} bind:value={phonemeDraft.symbol} placeholder={$pluginText("e.g. p, t, k")} />
+          <input name="symbol" bind:this={symbolInput} {...languageInput} bind:value={phonemeDraft.symbol} placeholder={$pluginText("e.g. p, t, k")} />
         </label>
         <IpaInput
           name="ipa"

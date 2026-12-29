@@ -6,7 +6,6 @@ import { messages } from "../../../../src/lib/i18n/index.ts";
 import { loreTypeLabel } from "../../../../src/lib/i18n/lore-labels.ts";
 import type { Core, ElementDefinition, NodeSingular } from "cytoscape";
 import { bindGraphNavigation } from "./graph-navigation.ts";
-import { defaultHiddenGraphRelations } from "./graphFilters.ts";
 import type { LoreEntityRef, LoreGraphSource, LoreRelationshipRef } from "./projection-source.ts";
 
 import { graphLabels, typeIcon } from "./graph-labels.ts";
@@ -120,9 +119,9 @@ function placeSmallNeighbourhood(graph: Core) {
   if (nodes.length < 3 || nodes.length > 9 || graph.edges().length !== nodes.length - 1) return false;
   const hub = nodes.filter((node) => node.neighborhood("node").length === nodes.length - 1)[0];
   if (!hub) return false;
-  const neighbours = nodes.not(hub).sort((a, b) =>
-    Number(a.edgesTo(hub).empty()) - Number(b.edgesTo(hub).empty()) || a.id().localeCompare(b.id()),
-  );
+  const neighbours = nodes.toArray()
+    .filter((node) => node.id() !== hub.id())
+    .sort((a, b) => Number(a.edgesTo(hub).empty()) - Number(b.edgesTo(hub).empty()) || a.id().localeCompare(b.id()));
   const rows = Math.ceil(neighbours.length / 2);
   graph.batch(() => {
     hub.position({ x: 0, y: 0 });
@@ -305,7 +304,6 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
   const style = createGraphStyles();
   const hiddenTypes = new Set<string>();
   const hiddenRelationTypes = new Set<string>();
-  const knownRelations = new Set<string>();
   const render = async () => {
     const current = ++generation;
     const entityTypes = source.module.schemas.flatMap((schema) =>
@@ -373,10 +371,6 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       }
     }
     const relationTypes = [...new Set(relationships.map((relationship) => relationship.type))].sort();
-    for (const type of defaultHiddenGraphRelations(relationTypes)) {
-      if (!knownRelations.has(type)) hiddenRelationTypes.add(type);
-    }
-    for (const type of relationTypes) knownRelations.add(type);
     const legendButtons = new Map<string, HTMLButtonElement>();
     for (const type of typeNames) {
       const legendItem = document.createElement("button");

@@ -70,6 +70,8 @@ const lunar = {
   startingYear: 1,
   epoch: { year: 2010, month: 1, day: 1 },
 };
+for (const month of [0, 13, 2.5]) assert.equal(patchCalendarDate("2026-2-28", { month }, null, "gregorian"), null);
+assert.equal(patchCalendarDate("2026", { month: 11 }, lunar, "lunar"), null);
 const frost = patchCalendarDate("", { year: 4, month: 1 }, lunar, "lunar");
 const full = patchCalendarDate(frost, { day: 5 }, lunar, "lunar");
 for (const month of [frost, patchCalendarDate(full, { precision: "month" }, lunar, "lunar")]) {

@@ -38,5 +38,5 @@ assert.equal(
 assert.equal(overlayNameSuggestions("xyz").length, 0);
 
 assert.equal(overlayPlaceRole("political"), "province");
-assert.equal(overlayPlaceRole("custom"), "city");
+assert.equal(overlayPlaceRole("custom"), "region");
 assert.equal(overlayPlaceRole("cultural"), "cultural");

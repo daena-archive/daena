@@ -1,4 +1,5 @@
 <script lang="ts">
+import { languageInput } from "../language-input";
 import { pluginText, translatePluginText as formatText } from "../i18n.ts";
 import { tick, untrack } from "svelte";
 import type { EntitySummary, ModuleContext, ModuleRecord, ModuleRecordQuery } from "../../../../module-api/src/index";
@@ -10,6 +11,7 @@ import {
   emptyLexeme,
   firstGloss,
   lexiconExport,
+  lexemeContentKey,
   normalizeLexeme,
   parseLexiconImport,
   resolveImportedForms,
@@ -469,9 +471,31 @@ async function exportLexicon() {
   }
 }
 
+async function duplicateImportRows(owner: EntitySummary["id"], words: LexemeValue[]) {
+  const keys = words.map(lexemeContentKey);
+  const wanted = new Set(keys);
+  const seen = new Set<string>();
+  for (let offset = 0; seen.size < wanted.size; offset += 100) {
+    const batch = await context.records.list<LexemeValue>("lexemes", owner, { limit: 100, offset, sort: "lemma" });
+    if (cancelled || selectedLanguage?.id !== owner) return [];
+    for (const record of batch) {
+      const key = lexemeContentKey(record.value);
+      if (wanted.has(key)) seen.add(key);
+    }
+    if (batch.length < 100) break;
+  }
+  const duplicates: number[] = [];
+  keys.forEach((key, index) => {
+    if (seen.has(key)) duplicates.push(index + 1);
+    seen.add(key);
+  });
+  return duplicates;
+}
+
 async function importLexicon(file: File) {
   if (!selectedLanguage || lexiconImporting) return;
   const ownerLanguageId = selectedLanguage.id;
+  lexiconImporting = true;
   let imported = 0;
   let mutationStarted = false;
   try {
@@ -490,16 +514,31 @@ async function importLexicon(file: File) {
       error = $pluginText("This file does not contain any lexicon entries.");
       return;
     }
-    if (
-      !(await confirm(
-        "Import lexicon",
-        `Add ${lexemes.length} ${lexemes.length === 1 ? "word" : "words"} to ${selectedLanguage.name}? Existing entries will not be changed.${warning}`,
-      ))
-    ) {
-      return;
-    }
+    const duplicates = await duplicateImportRows(ownerLanguageId, lexemes);
     if (ownerLanguageId !== selectedLanguage?.id || cancelled) return;
-    lexiconImporting = true;
+    const question = formatText(
+      lexemes.length === 1
+        ? "Add one word to {language}? Existing entries will not be changed."
+        : "Add {count} words to {language}? Existing entries will not be changed.",
+      { count: lexemes.length, language: selectedLanguage.name },
+    );
+    const duplicateWarning = duplicates.length
+      ? formatText(
+          duplicates.length === 1
+            ? "Row {rows} will add an identical copy of a word."
+            : "This import will add {count} identical copies. Matching rows include {rows}.",
+          {
+            count: duplicates.length,
+            rows: duplicates.slice(0, 5).map((row) => `${row} (${lexemes[row - 1].lemma.slice(0, 40)})`).join(", "),
+          },
+        )
+      : "";
+    const confirmed = await confirm("Import lexicon", [question, duplicateWarning, warning].filter(Boolean).join(" "), {
+      confirmLabel: duplicates.length ? "Add including duplicates" : "Confirm",
+      danger: !!duplicates.length,
+    });
+    if (!confirmed) return;
+    if (ownerLanguageId !== selectedLanguage?.id || cancelled) return;
     error = "";
     notice = "";
     setMutationActive(true);
@@ -636,7 +675,7 @@ async function handleSubmit(event: SubmitEvent) {
             aria-invalid={error === missingLemma}
             aria-describedby={error === missingLemma ? lemmaErrorId : undefined}
             bind:this={lemmaInput}
-            bind:value={draft.lemma} />
+            {...languageInput} bind:value={draft.lemma} />
           {#if error === missingLemma}
             <small id={lemmaErrorId} class="language-status error" role="alert">{$pluginText("Lemma is required.")}</small>
           {/if}
@@ -703,7 +742,7 @@ async function handleSubmit(event: SubmitEvent) {
           <div class="language-inline-fields">
             <label class="language-field">
               <span>{$pluginText("Form")}</span>
-              <input name={`form-${index}`} bind:value={form.form} />
+              <input name={`form-${index}`} {...languageInput} bind:value={form.form} />
             </label>
             <label class="language-field">
               <span>{$pluginText("Kind (optional)")}</span>
@@ -733,7 +772,7 @@ async function handleSubmit(event: SubmitEvent) {
           </div>
           <label class="language-field">
             <span>{$pluginText("Gloss (optional)")}</span>
-            <input name={`sense-gloss-${index}`} bind:value={sense.gloss} />
+            <input name={`sense-gloss-${index}`} {...languageInput} bind:value={sense.gloss} />
           </label>
           <label class="language-field">
             <span>{$pluginText("Definition (optional)")}</span>
@@ -748,7 +787,7 @@ async function handleSubmit(event: SubmitEvent) {
               <div class="language-inline-fields">
                 <label class="language-field">
                   <span>{$pluginText("Example")}</span>
-                  <textarea name={`sense-${index}-example-${exampleIndex}`} rows={2} bind:value={example.text}
+                  <textarea name={`sense-${index}-example-${exampleIndex}`} rows={2} {...languageInput} bind:value={example.text}
                   ></textarea>
                 </label>
                 <label class="language-field">

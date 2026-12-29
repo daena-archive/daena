@@ -82,7 +82,7 @@ export function overlayLayerFamily(layer: VectorLayerDefinition): OverlayFamily 
 
 export function overlayPlaceRole(family: OverlayFamily): string {
   if (family === "political") return "province";
-  if (family === "custom") return "city";
+  if (family === "custom") return "region";
   return family;
 }
 

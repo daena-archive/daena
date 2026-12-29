@@ -41,8 +41,11 @@ let {
 } = $props();
 
 let yearInput = $state<HTMLInputElement>();
+let monthInput = $state<HTMLInputElement | HTMLSelectElement>();
+let dayInput = $state<HTMLInputElement>();
 
 const hintId = $props.id();
+const errorId = hintId + "-error";
 let rawDate = $derived(parseCalendarDate(value));
 let timeDraftOpen = $state(false);
 
@@ -70,25 +73,34 @@ let maxDay = $derived(
   ),
 );
 
-let dateError = $derived.by(() => {
+let yearError = $derived.by(() => {
   const year = draftParts.year ?? parts?.year;
   if (year === undefined && (displayMonth !== undefined || displayDay !== undefined))
     return $ui("Enter a year to save this date.");
-  if (displayDay !== undefined && displayMonth === undefined) return $ui("Enter a month to save the day.");
+  if (year !== undefined && !Number.isSafeInteger(year)) return $ui("Enter a whole year.");
   if (calendar && !calendar.allowNegativeYears && year !== undefined && year < (calendar.startingYear ?? 1))
     return $ui("Choose year {0} or later on this calendar.", calendar.startingYear ?? 1);
   return "";
 });
-let invalidDay = $derived(
-  displayMonth !== undefined &&
-    displayDay !== undefined &&
-    (displayDay < 1 || !Number.isInteger(displayDay) || displayDay > maxDay),
+let monthError = $derived.by(() => {
+  if (displayMonth === undefined) return displayDay === undefined ? "" : $ui("Enter a month to save the day.");
+  const limit = months.length || 12;
+  return !Number.isInteger(displayMonth) || displayMonth < 1 || displayMonth > limit
+    ? $ui("Enter a month from 1 to {0}. This change has not been saved.", limit)
+    : "";
+});
+let dayError = $derived(
+  !monthError && displayDay !== undefined && (displayDay < 1 || !Number.isInteger(displayDay) || displayDay > maxDay)
+    ? $ui("Enter a day from 1 to {0}. This change has not been saved.", maxDay)
+    : "",
 );
-
-let canTime = $derived(parts?.day !== undefined && !invalidDay && !dateError);
+let dateError = $derived(yearError || monthError || dayError);
+let canTime = $derived(parts?.day !== undefined && !dateError);
 $effect(() => {
-  onInvalidChange?.(invalidDay || !!dateError);
-  yearInput?.setCustomValidity(dateError || (invalidDay ? $ui("Check the day of the month.") : ""));
+  onInvalidChange?.(!!dateError);
+  yearInput?.setCustomValidity(yearError);
+  monthInput?.setCustomValidity(monthError);
+  dayInput?.setCustomValidity(dayError);
 });
 
 // Discard deferred picks whenever the value is replaced from the outside.
@@ -110,7 +122,7 @@ function commitPatch(patch: Partial<CalendarDate> & { calendar?: string }): bool
   return true;
 }
 
-function updatePart(part: "year" | "month" | "day", raw: string, min: number, max?: number) {
+function updatePart(part: "year" | "month" | "day", raw: string) {
   if (!raw.trim()) {
     if (part === "month") {
       if (!commitPatch({ year: draftParts.year ?? parts?.year, precision: "year" }))
@@ -126,8 +138,7 @@ function updatePart(part: "year" | "month" | "day", raw: string, min: number, ma
   }
   const n = Number(raw);
   if (!Number.isFinite(n)) return;
-  const v = part === "day" ? n : Math.min(max ?? n, Math.max(min, Math.floor(n)));
-  const next = { ...draftParts, [part]: v };
+  const next = { ...draftParts, [part]: n };
   if (!commitPatch(next)) draftParts = next;
 }
 
@@ -173,16 +184,20 @@ function removeTime() {
       >{$messages.date.year}<input
         type="number"
         bind:this={yearInput}
+        aria-invalid={!!yearError}
+        aria-describedby={yearError && dateError === yearError ? errorId : undefined}
         aria-label={$messages.date.part(label, $messages.date.year)}
         value={draftParts.year ?? parts?.year ?? (rawDate as any)?.year ?? ""}
-        onchange={(e) =>
-          updatePart("year", (e.currentTarget as HTMLInputElement).value, Number.MIN_SAFE_INTEGER)} /></label>
+        onchange={(e) => updatePart("year", e.currentTarget.value)} /></label>
     {#if months.length > 0}
       <label
         >{$messages.date.month}<select
+          bind:this={monthInput}
+          aria-invalid={!!monthError}
+          aria-describedby={monthError && dateError === monthError ? errorId : undefined}
           aria-label={$messages.date.part(label, $messages.date.month)}
           value={displayMonth ?? ""}
-          onchange={(e) => updatePart("month", (e.currentTarget as HTMLSelectElement).value, 1, months.length)}
+          onchange={(e) => updatePart("month", e.currentTarget.value)}
           ><option value="">{$messages.date.month}</option>{#each months as month, i}<option value={i + 1}
               >{month.name}</option
             >{/each}</select
@@ -191,11 +206,14 @@ function removeTime() {
       <label
         >{$messages.date.month}<input
           type="number"
+          bind:this={monthInput}
+          aria-invalid={!!monthError}
+          aria-describedby={monthError && dateError === monthError ? errorId : undefined}
           aria-label={$messages.date.part(label, $messages.date.month)}
           min="1"
           max="12"
           value={displayMonth ?? (rawDate as any)?.month ?? ""}
-          onchange={(e) => updatePart("month", (e.currentTarget as HTMLInputElement).value, 1, 12)} /></label>
+          onchange={(e) => updatePart("month", e.currentTarget.value)} /></label>
     {/if}
     <label
       >{$messages.date.day}<input
@@ -203,9 +221,11 @@ function removeTime() {
         aria-label={$messages.date.part(label, $messages.date.day)}
         min="1"
         max={maxDay}
-        aria-invalid={invalidDay}
+        bind:this={dayInput}
+        aria-invalid={!!dayError}
+        aria-describedby={dayError && dateError === dayError ? errorId : undefined}
         value={displayDay ?? ""}
-        onchange={(e) => updatePart("day", (e.currentTarget as HTMLInputElement).value, 1, maxDay)} /></label>
+        onchange={(e) => updatePart("day", e.currentTarget.value)} /></label>
   </div>
   {#if showTimeFields && canTime}
     {@const maxHour = 23}
@@ -289,8 +309,8 @@ function removeTime() {
       }}>{$messages.date.addTime}</button>
   {/if}
   <div class="date-editor-footer">
-    {#if dateError}<small role="alert">{$ui(dateError)}</small>{:else if invalidDay}
-      <small role="alert">{$ui("Enter a day from 1 to {0}. This change has not been saved.", maxDay)}</small>
+    {#if dateError}
+      <small id={errorId} role="alert">{dateError}</small>
     {:else}
       <small class="date-preview"
         >{rawDate ? (calendar ? formatWithCalendar(value, calendar) : formatCalendarDate(rawDate)) : ""}</small

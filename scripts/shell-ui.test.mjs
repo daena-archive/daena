@@ -40,6 +40,10 @@ for (const path of componentPaths) {
 }
 
 const shell = await read("src/routes/+page.svelte");
+const createActionsStart = shell.indexOf('class="create-dialog-actions"');
+const createActions = shell.slice(createActionsStart, shell.indexOf("</form>", createActionsStart));
+assert.match(createActions, /\{#if rangeProblem\}\s*<p role="alert"/, "the range warning stays with the fixed actions");
+assert.match(createActions, /disabled=\{[^}]*!!rangeProblem\}/, "the same problem disables Create");
 const shellEscape = shell.slice(
   shell.indexOf('if (event.key !== "Escape"'),
   shell.indexOf('window.addEventListener("keydown", onKey, true)'),

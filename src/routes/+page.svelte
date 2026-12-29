@@ -3297,6 +3297,12 @@ async function loadProjectStatus(includeGit: boolean) {
   await refreshGit(epoch);
 }
 
+function checkpointStatusChanged() {
+  // The last checkpoint can emit while the host is releasing the old project.
+  // Explicit refreshes during checkpoint review still need to run.
+  if (ready && !closingWebviews) void refreshProjectStatus();
+}
+
 async function refreshProjectStatus() {
   await loadProjectStatus(true);
   if (projectInfo?.root) void refreshBackup(projectInfo.root);
@@ -3319,6 +3325,21 @@ function statusCenterItems(): StatusCenterItem[] {
       statusCenterOpen = false;
       focusShellGroup(group.id);
     };
+
+    if (!store.documentConflict && store.dateRangeValidationError) {
+      items.push({
+        id,
+        label: $ui("Correct dates to save"),
+        detail: `${entry} — ${$ui(store.dateRangeValidationError)}`,
+        tone: "warning",
+        actionLabel: $ui("Details"),
+        onAction: () => {
+          returnToDraft();
+          if (!store.layout.inspector) store.togglePanel("inspector");
+        },
+      });
+      continue;
+    }
 
     items.push(
       store.documentConflict
@@ -3541,6 +3562,7 @@ async function finishOpening(info?: ProjectInfo) {
 async function runProjectTransition(message: string, operation: () => Promise<void>, { closing = false } = {}) {
   if (projectTransitionBusy) return;
   projectTransitionBusy = true;
+  if (closingWebviews) projectStatusEpoch += 1;
   projectTransitionMessage = message;
   projectTransitionClosing = closing;
   error = "";
@@ -3902,7 +3924,7 @@ async function createWithOption(
   loc: LocationStore = focusedLocation(),
 ) {
   if (
-    chronologyRangeError(values) ||
+    chronologyRangeError(values, calendarDefinitions) ||
     projectDiagnostics.length > 0 ||
     createBusy ||
     !requestedName.trim() ||
@@ -5889,9 +5911,7 @@ onMount(() => {
     })
     .catch(() => {});
   let unlistenCheckpointExport: (() => void) | undefined;
-  void listen("project-checkpoint-export-status", () => {
-    void refreshProjectStatus();
-  })
+  void listen("project-checkpoint-export-status", checkpointStatusChanged)
     .then((cleanup) => {
       unlistenCheckpointExport = cleanup;
     })
@@ -6735,6 +6755,7 @@ function panelId(group: ShellTabGroup) {
             {@const optionalFields = optionalCreateFields(createOption)}
             {@const hasNote = createOption.template.document !== undefined}
             {@const invalidName = !!name && !name.trim()}
+            {@const rangeProblem = chronologyRangeError(createFieldValues, calendarDefinitions)}
             {@const parentId = isManuscriptType(createOption.template.entityType) && createRelationshipValues("parent")[0]}
             <form class="create-dialog-form" onsubmit={createEntity}>
               <section class="create-form-panel">
@@ -6799,9 +6820,6 @@ function panelId(group: ShellTabGroup) {
                 {#each chronologyCreateFields(createOption) as item}
                   {@render createFieldControl(item)}
                 {/each}
-                {#if chronologyRangeError(createFieldValues)}
-                  <p class="chronology-warning" role="alert">{chronologyRangeError(createFieldValues)}</p>
-                {/if}
                 {#each createChronologyWarnings() as warning}
                   <p class="chronology-warning" role="status">{warning}</p>
                 {/each}
@@ -6856,6 +6874,9 @@ function panelId(group: ShellTabGroup) {
               {/if}
               {#if creationError}<p role="alert" class="create-warning">{creationError}</p>{/if}
               <div class="create-dialog-actions">
+                {#if rangeProblem}
+                  <p role="alert" class="create-range-warning">{$ui(rangeProblem)}</p>
+                {/if}
                 <button type="button" class="quiet-button" disabled={createBusy} onclick={closeCreateForm}>
                   {$ui("Cancel")}
                 </button>
@@ -6867,7 +6888,7 @@ function panelId(group: ShellTabGroup) {
                     !createOption ||
                     projectDiagnostics.length > 0 ||
                     missingRequiredValues(createOption) ||
-                    !!chronologyRangeError(createFieldValues)}>
+                    !!rangeProblem}>
                   {createBusy ? $ui("Creating…") : $ui("Create {0}", label)}
                 </button>
               </div>
@@ -7766,6 +7787,17 @@ function panelId(group: ShellTabGroup) {
   margin-inline: var(--form-inset);
   padding: 16px 0 24px;
   border-top: 1px solid var(--line);
+}
+.create-dialog-form:has(:global(.date-fields :invalid)) .primary-button[type="submit"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.create-range-warning {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--danger);
+  font: var(--type-control);
+  overflow-wrap: anywhere;
 }
 .create-dialog-actions button {
   min-width: 0;

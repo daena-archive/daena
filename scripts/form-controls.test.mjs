@@ -61,6 +61,48 @@ function checkBox(input) {
   assert.equal(input.checked, !checked);
 }
 const styles = await loadControlStyles(document, resolve(outDir, "controls.css"));
+const status = {
+  visible: true,
+  loading: false,
+  loadError: "",
+  validationError: "End date must be on or after the start date.",
+  saving: false,
+  saveError: "",
+  dirty: true,
+  savedAt: "",
+  onRetryLoad: noop,
+  onRetrySave: noop,
+};
+await render(ui.StatusSummary, status, (target) => {
+  assert.match(target.querySelector('[role="status"]').textContent, /Correct dates to save/);
+  assert.equal(target.querySelector("[title]").title, status.validationError);
+  assert.equal(target.querySelector("button"), null);
+});
+await render(ui.StatusSummary, { ...status, validationError: "", saveError: "disk full" }, (target) => {
+  assert.match(target.textContent, /Save paused/);
+  assert.match(target.querySelector("button").textContent, /Retry now/);
+});
+await render(ui.DateEditor, { value: "2026", label: "Starts", onChange: noop, onClear: noop }, async (target) => {
+  const [year, month, day] = target.querySelectorAll(".date-fields input");
+  const edit = async (field, value) => {
+    field.value = value;
+    field.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await ui.tick();
+  };
+  await edit(month, "13");
+  await edit(day, "40");
+  assert.equal(month.value, "13");
+  assert.equal(day.value, "40");
+  assert.equal(year.validationMessage, "");
+  assert.match(month.validationMessage, /month from 1 to 12/);
+  await edit(month, "2");
+  assert.equal(month.validationMessage, "");
+  assert.match(day.validationMessage, /day from 1 to 28/);
+  assert.equal(target.querySelector('[aria-invalid="true"]'), day);
+  assert.equal(day.getAttribute("aria-describedby"), target.querySelector('[role="alert"]').id);
+  await edit(day, "28");
+  assert.equal(day.validationMessage, "");
+});
 await render(ui.CalendarPicker, { calendars: [], selectedId: "", onSelect: noop }, async (target) => {
   target.querySelector("button").click();
   await ui.tick();
@@ -152,26 +194,80 @@ styles.textContent = [
   await readFile(resolve(root, "packages/modules/language/src/plugin.css"), "utf8"),
   await readFile(resolve(outDir, "controls.css"), "utf8"),
 ].join("\n");
+function checkExactInput(input) {
+  for (const attribute of ["autocorrect", "autocapitalize", "autocomplete"]) assert.equal(input.getAttribute(attribute), "off");
+  assert.equal(input.getAttribute("spellcheck"), "false");
+}
+const languageProps = {
+  active: true,
+  selectedLanguage: { id: "language", name: "Test language" },
+  registerLeaveGuard: noop,
+  setMutationActive: noop,
+};
+await render(ui.Sounds, { ...languageProps, context: { records: { list: async () => [] } } }, async (target) => {
+  target.querySelector('[data-guide="language-add-sound"]').click();
+  await ui.tick();
+  for (const field of ["symbol", "ipa"]) checkExactInput(target.querySelector(`[name="${field}"]`));
+});
+const paradigm = {
+  name: "Nouns",
+  slots: [{ id: "pl", label: "Plural" }],
+  rules: [{ name: "Regular", operations: [{ slotId: "pl", op: "suffix", value: "s" }] }],
+};
+await render(ui.Forms, {
+  ...languageProps,
+  context: { records: { list: async (kind) => kind === "paradigms" ? [{ id: "p", value: paradigm }] : [] } },
+}, async (target) => {
+  target.querySelector('[aria-label="Edit paradigm Nouns"]').click();
+  await ui.tick();
+  assert.equal(target.querySelector(".paradigm-preview"), null);
+  assert.match(target.textContent, /Type a stem or choose a lexeme/);
+  const stem = target.querySelector('[name="previewStem"]');
+  stem.value = "zara";
+  stem.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await ui.tick();
+  assert.match(target.querySelector(".paradigm-preview").textContent, /zaras/);
+});
 await render(
   ui.Lexicon,
   {
     context: {
       records: {
-        list: async (kind) => kind === "lexemes"
-          ? [{ id: "word", value: { lemma: "sail", meanings: ["canvas"] } }]
-          : [],
+        list: async (kind, owner, { offset, limit }) => {
+          if (kind !== "lexemes") return [];
+          // The duplicate lives beyond the current filtered page and the first scan batch.
+          if (limit === 100 && offset === 0)
+            return Array.from({ length: 100 }, (_, i) => ({ id: String(i), value: { lemma: "other" } }));
+          return [{ id: "word", value: { lemma: "sail", meanings: ["canvas"] } }];
+        },
       },
     },
-    active: true,
-    selectedLanguage: { id: "language" },
-    registerLeaveGuard: noop,
-    setMutationActive: noop,
+    ...languageProps,
     onPendingLexemeHandled: noop,
   },
-  (target) => {
+  async (target) => {
+    const picker = target.querySelector('[type="file"]');
+    const input = [{ lemma: "sail", meanings: ["canvas"] }, { lemma: "sail", meanings: ["travel"] }];
+    Object.defineProperty(picker, "files", { value: [{ text: async () => JSON.stringify(input) }] });
+    picker.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(ui.confirmState.message.includes("Row 1 (sail) will add an identical copy of a word."));
+    assert.equal(ui.confirmState.confirmLabel, "Add including duplicates");
+    ui.resolveConfirm(false);
+    await ui.tick();
+    input.shift();
+    input.push(input[0]);
+    picker.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(ui.confirmState.message.includes("Row 2 (sail) will add an identical copy of a word."));
+    ui.resolveConfirm(false);
+    await ui.tick();
     target.querySelector("details").open = true;
     checkBox(target.querySelector(".language-check input"));
     assert.equal(style(target.querySelector('[name="tagFilter"]')).width, "100%");
+    target.querySelector('[data-guide="language-add-word"]').click();
+    await ui.tick();
+    for (const field of ["lemma", "sense-gloss-0"]) checkExactInput(target.querySelector(`[name="${field}"]`));
   },
 );
 for (const locked of [false, true]) {

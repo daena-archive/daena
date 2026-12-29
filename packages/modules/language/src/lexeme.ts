@@ -204,6 +204,12 @@ export function serializeLexeme(value: LexemeValue): Record<string, unknown> {
   };
 }
 
+// Normalization fixes property order. Ignore generated row IDs, but keep paradigm
+// and slot references, authored case, senses and their order.
+export function lexemeContentKey(value: LexemeValue): string {
+  return JSON.stringify(normalizeLexeme(value), (key, item) => key === "id" ? undefined : item);
+}
+
 export function firstGloss(value: LexemeValue) {
   return value.senses.find((sense) => sense.gloss)?.gloss || value.meanings[0] || "";
 }

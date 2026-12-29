@@ -1,5 +1,5 @@
-import { compareCalendarDates, isCompleteCalendarDate, parseCalendarDate } from "../date.ts";
-import { type CalendarDefinition } from "../../../packages/modules/timeline/src/calendar.ts";
+import { compareCalendarDates, isGregorianCalendarId, parseCalendarDate } from "../date.ts";
+import { calendarDateToParts, daysInCalendarMonth, partsToCalendarDate, type CalendarDefinition } from "../../../packages/modules/timeline/src/calendar.ts";
 import {
   belongsToEraScope,
   dateOutsideEraBounds,
@@ -44,11 +44,32 @@ export function firstEraCalendarId(contexts: readonly EraContext[]): string | un
   return contexts.map((context) => context.calendarIds[0]).find((id): id is string => Boolean(id));
 }
 
-// Stored dates share a Gregorian anchor, including dates displayed in world calendars.
-export function chronologyRangeError(fields: Record<string, unknown>): string {
-  const { startsAt, endsAt } = fields;
-  if (!isCompleteCalendarDate(startsAt) || !isCompleteCalendarDate(endsAt)) return "";
-  return compareCalendarDates(startsAt, endsAt) > 0 ? "End date must be on or after the start date." : "";
+// Expand partial dates in the author's calendar before comparing Gregorian anchors.
+// A custom month can span two Gregorian months, even across a year boundary.
+function rangeBoundary(value: unknown, latest: boolean, definitions: Readonly<Record<string, CalendarDefinition>>) {
+  const date = parseCalendarDate(value);
+  if (!date) return null;
+  if (date.precision !== "year" && date.precision !== "month") return date;
+  const calendar = isGregorianCalendarId(date.calendar) ? null : definitions[date.calendar];
+  if (calendar === undefined) return null;
+  const parts = calendarDateToParts(date, calendar);
+  if (!parts) return null;
+  const year = parts.year;
+  const month = parts.month ?? (latest ? calendar?.months.length || 12 : 1);
+  const day = latest ? daysInCalendarMonth(calendar, year, month) : 1;
+  return partsToCalendarDate({ year, month, day, precision: "day" }, calendar);
+}
+
+export function chronologyRangeError(
+  fields: Record<string, unknown>,
+  definitions: Readonly<Record<string, CalendarDefinition>> = {},
+): string {
+  const start = rangeBoundary(fields.startsAt, false, definitions);
+  const end = rangeBoundary(fields.endsAt, true, definitions);
+  if (!start || !end) return "";
+  // An end with no time can still include a timed start on the same day.
+  const latest = { ...end, hour: end.hour ?? 23, minute: end.minute ?? 59, second: end.second ?? 59 };
+  return compareCalendarDates(start, latest) > 0 ? "End date must be on or after the start date." : "";
 }
 
 export function chronologyWarnings(

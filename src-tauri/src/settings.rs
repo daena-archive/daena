@@ -14,6 +14,8 @@ const DEFAULT_PROVIDER_ADAPTER: &str = "openai-compatible";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecentProject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub name: String,
     pub root: String,
 }
@@ -621,6 +623,18 @@ mod tests {
     }
 
     #[test]
+    fn legacy_recent_projects_learn_identity_without_a_settings_reset() {
+        let mut recent: RecentProject = serde_json::from_value(serde_json::json!({
+            "name": "Atlas", "root": "/tmp/atlas"
+        }))
+        .unwrap();
+        assert_eq!(recent.project_id, None);
+        let id = uuid::Uuid::new_v4().to_string();
+        recent.project_id = Some(id.clone());
+        assert_eq!(serde_json::to_value(&recent).unwrap()["projectId"], id);
+    }
+
+    #[test]
     fn round_trip_preserves_recent_projects() {
         let directory =
             std::env::temp_dir().join(format!("daena-settings-{}", uuid::Uuid::new_v4()));
@@ -631,6 +645,7 @@ mod tests {
             format_version: SETTINGS_FORMAT_VERSION,
             general: GeneralSettings {
                 recent_projects: vec![RecentProject {
+                    project_id: Some(uuid::Uuid::new_v4().to_string()),
                     name: "Atlas".into(),
                     root: "/tmp/atlas".into(),
                 }],
@@ -657,6 +672,7 @@ mod tests {
             .update(AppSettingsUpdate {
                 general: Some(GeneralSettingsUpdate {
                     recent_projects: Some(vec![RecentProject {
+                        project_id: None,
                         name: "One".into(),
                         root: "/one".into(),
                     }]),
@@ -683,6 +699,7 @@ mod tests {
             .update(AppSettingsUpdate {
                 general: Some(GeneralSettingsUpdate {
                     recent_projects: Some(vec![RecentProject {
+                        project_id: None,
                         name: "One".into(),
                         root: "/one".into(),
                     }]),

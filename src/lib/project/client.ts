@@ -119,7 +119,10 @@ export const project = {
   openMemory: () => invoke<void>("project_open_memory"),
   openDefault: () => invoke<void>("project_open_default"),
   open: (path: string) => invoke<void>("project_open", { path }),
-  openDirectory: (path: string) => invoke<ProjectInfo>("project_open_directory", { path }),
+  inspectDirectory: (path: string, create: boolean) =>
+    invoke<string | null>("project_inspect_directory", { path, create }),
+  openDirectory: (path: string, expectedProjectId?: string) =>
+    invoke<ProjectInfo>("project_open_directory", { path, expectedProjectId }),
   createExampleCopy: (parent: string) => invoke<string>("project_create_example_copy", { parent }),
   pickDirectory: (title?: string) =>
     invoke<DialogSelection>("plugin:dialog|open", {

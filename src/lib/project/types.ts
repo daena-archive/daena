@@ -890,6 +890,7 @@ export interface SyncSummary {
 export type ProjectThemePack =
   { mode: "follow" } | { mode: "builtin" } | { mode: "pack"; pluginId: string; themeId: string };
 export interface ProjectInfo {
+  projectId?: string;
   name: string;
   root: string;
   index_status: string;
@@ -1117,6 +1118,7 @@ export interface PluginAdminView {
   missing: MissingProjectPlugin[];
 }
 export interface RecentProjectSetting {
+  projectId?: string;
   name: string;
   root: string;
 }

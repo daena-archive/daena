@@ -708,54 +708,19 @@ pub(super) async fn project_open_memory(
 }
 
 #[tauri::command]
-pub(super) async fn project_open_default(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, SharedCore>,
-    jobs: tauri::State<'_, SharedPhysicalJobs>,
-    plugins: tauri::State<'_, SharedPluginHost>,
-    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
-    watcher: tauri::State<'_, SharedProjectWatcher>,
-) -> Result<(), String> {
-    cancel_physical_jobs(jobs.inner())?;
-    cancel_external_import_jobs()?;
+pub(super) async fn project_open_default(app: tauri::AppHandle) -> Result<(), String> {
     let directory = app
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    let plugins = plugins.inner().clone();
-    let core = state.inner().clone();
-    let ai_runtime = ai_runtime.inner().clone();
-    let sync_plugins = plugins.clone();
-    flush_project_checkpoint(state.clone(), "project lifecycle transition").await?;
-    let requests = ai_runtime.clone();
-    let result = with_core(state, move |core| {
-        ai::cancel_project_work(&requests);
-        std::fs::create_dir_all(&directory).map_err(|error| CoreError::Io {
-            operation: "create app data directory",
-            source: error,
-        })?;
-        let project_directory = directory.join("Daena Archive");
-        if let Some(previous_project) = core.info().map(|info| info.root) {
-            plugins
-                .lock()
-                .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-                .deactivate_project(&previous_project);
-        }
-        let host = plugins
-            .lock()
-            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        open_project_directory(core, &host, project_directory)?;
-        Ok(())
-    })
-    .await;
-    if result.is_ok() {
-        begin_current_physical_session(jobs.inner(), &core)?;
-        sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        startup_checkpoint(core.clone()).await?;
-        schedule_ai_index_refresh(&core, &ai_runtime);
-        start_project_watcher(&app, &core, watcher.inner())?;
-    }
-    result
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let path = directory.join("Daena Archive");
+    let intent = if path.try_exists().map_err(|error| error.to_string())? {
+        ProjectDirectoryIntent::Open { expected_id: None }
+    } else {
+        ProjectDirectoryIntent::Create
+    };
+    switch_project(app, path, intent).await.map(|_| ())
 }
 
 #[tauri::command]

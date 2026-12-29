@@ -597,6 +597,64 @@ fn watcher_filters_runtime_and_editor_paths_without_reconciliation() {
 }
 
 #[test]
+fn project_destination_checks_keep_the_active_writer_until_switch() {
+    use ProjectDirectoryIntent::{Create, Open};
+    let parent = std::env::temp_dir().join(format!("daena-switch-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&parent).unwrap();
+    let active = new_shared_core();
+    let plugins = Arc::new(Mutex::new(PluginHost::new()));
+    let initial = open_project_directory(
+        &mut current_session(&active).unwrap().core.lock().unwrap(),
+        &plugins.lock().unwrap(),
+        &parent.join("Initial"),
+        Create,
+    )
+    .unwrap();
+    let next = parent.join("Next");
+    let prepare = |intent| {
+        tauri::async_runtime::block_on(prepare_project_directory(
+            active.clone(),
+            plugins.clone(),
+            next.clone(),
+            intent,
+        ))
+    };
+    let open = Open { expected_id: None };
+    assert!(prepare(open.clone()).is_err());
+    assert!(!next.exists());
+    let (candidate, info) = prepare(Create).unwrap();
+    assert_eq!(
+        current_info(&active).unwrap().unwrap().project_id,
+        initial.project_id
+    );
+    assert!(prepare(Create).is_err());
+    assert!(prepare(open.clone()).is_err()); // candidate holds its own writer lock
+    drop(candidate);
+    assert!(prepare(Open {
+        expected_id: initial.project_id.clone()
+    })
+    .is_err());
+    let (candidate, reopened) = prepare(Open {
+        expected_id: info.project_id.clone(),
+    })
+    .unwrap();
+    assert_eq!(reopened.project_id, info.project_id);
+    drop(candidate);
+    std::fs::remove_dir_all(next.join(".daena")).unwrap();
+    std::fs::write(next.join("checkpoint.json"), "broken inventory").unwrap();
+    assert!(
+        matches!(prepare(open), Err(message) if message.contains("Portable recovery available"))
+    );
+    assert_eq!(
+        current_info(&active).unwrap().unwrap().project_id,
+        initial.project_id
+    );
+    flush_checkpoint_for_shared_core(&active, "still writable").unwrap();
+    drop(active);
+    std::fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
 fn startup_checkpoint_keeps_external_conflicts_reviewable() {
     let root =
         std::env::temp_dir().join(format!("daena-startup-conflict-{}", uuid::Uuid::new_v4()));
@@ -1981,7 +2039,7 @@ fn installed_extension_requires_project_enablement_before_and_after_sync() {
     let root = std::env::temp_dir().join(format!("daena-extension-{}", uuid::Uuid::new_v4()));
     let mut host = PluginHost::new();
     let mut core = CoreService::new();
-    open_project_directory(&mut core, &host, &root).unwrap();
+    open_project_directory(&mut core, &host, &root, ProjectDirectoryIntent::Create).unwrap();
     let project = core.project(trusted_shell()).unwrap();
     let project_id = project.info().unwrap().root;
     let id = "com.example.ink-tools";
@@ -2024,7 +2082,7 @@ fn restored_plugin_needs_activation_after_installing_the_missing_version() {
     let root = std::env::temp_dir().join(format!("daena-restored-{}", uuid::Uuid::new_v4()));
     let mut host = PluginHost::new();
     let mut core = CoreService::new();
-    open_project_directory(&mut core, &host, &root).unwrap();
+    open_project_directory(&mut core, &host, &root, ProjectDirectoryIntent::Create).unwrap();
     let project = core.project(trusted_shell()).unwrap();
     let id = "com.example.ink-tools";
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/plugins/ui");
@@ -2074,7 +2132,13 @@ fn launcher_example_opens_and_reopens_with_bundled_modules() {
     .unwrap();
     for _ in 0..2 {
         let mut core = CoreService::new();
-        let info = open_project_directory(&mut core, &host, &copy).unwrap();
+        let info = open_project_directory(
+            &mut core,
+            &host,
+            &copy,
+            ProjectDirectoryIntent::Open { expected_id: None },
+        )
+        .unwrap();
         assert_eq!(info.name, "Eldermere");
         let project = core.project(trusted_shell()).unwrap();
         sync_project_usage(project, &mut host).unwrap();
@@ -2110,7 +2174,7 @@ fn new_project_defaults_follow_bundled_manifests() {
         let mut host = PluginHost::new();
         host.register_bundled_json(&manifest.to_string()).unwrap();
         let mut core = CoreService::new();
-        open_project_directory(&mut core, &host, &root).unwrap();
+        open_project_directory(&mut core, &host, &root, ProjectDirectoryIntent::Create).unwrap();
         let project = core.project(trusted_shell()).unwrap();
         assert_eq!(
             project.module_states().unwrap().is_empty(),
@@ -2137,7 +2201,17 @@ fn deleting_bundled_plugin_data_keeps_it_disabled_across_rebuild() {
         let core = new_shared_core();
         let host = bundled_plugin_host(core.clone()).unwrap();
         let session = current_session(&core).unwrap();
-        let info = open_project_directory(&mut session.core.lock().unwrap(), &host, &root).unwrap();
+        let info = open_project_directory(
+            &mut session.core.lock().unwrap(),
+            &host,
+            &root,
+            if root.exists() {
+                ProjectDirectoryIntent::Open { expected_id: None }
+            } else {
+                ProjectDirectoryIntent::Create
+            },
+        )
+        .unwrap();
         let plugins = Arc::new(Mutex::new(host));
         tauri::async_runtime::block_on(sync_project_usage_and_wait(core.clone(), plugins.clone()))
             .unwrap();
@@ -2167,7 +2241,17 @@ fn bundled_module_defaults_apply_only_to_new_projects() {
         let core = new_shared_core();
         let host = bundled_plugin_host(core.clone()).unwrap();
         let session = current_session(&core).unwrap();
-        let info = open_project_directory(&mut session.core.lock().unwrap(), &host, &root).unwrap();
+        let info = open_project_directory(
+            &mut session.core.lock().unwrap(),
+            &host,
+            &root,
+            if root.exists() {
+                ProjectDirectoryIntent::Open { expected_id: None }
+            } else {
+                ProjectDirectoryIntent::Create
+            },
+        )
+        .unwrap();
         let plugins = Arc::new(Mutex::new(host));
         tauri::async_runtime::block_on(sync_project_usage_and_wait(core.clone(), plugins.clone()))
             .unwrap();

@@ -14,8 +14,8 @@ use daena_core::{
     CoreError, CoreService, CreateEntity, CreateEntry, CreateEntryField, CreateEntryRelationship,
     Entity, EntityListQuery, EntityPage, EntitySortDirection, EntitySortField,
     ExternalChangeReport, FieldValue, GitLogEntry, GitPreflight, GitRemote, GitResetResult,
-    GitStatus, GitToolInfo, Migration, Operation, ProjectInfo, ProjectStore, Relationship,
-    RelationshipInput, SaveDocument, SaveEntry, WikiPageExportFormat,
+    GitStatus, GitToolInfo, Migration, Operation, ProjectDirectoryIntent, ProjectInfo,
+    ProjectStore, Relationship, RelationshipInput, SaveDocument, SaveEntry, WikiPageExportFormat,
 };
 use daena_plugin_api::{
     expand_profile_change_targets, merge_module_manifest, parse_module_overlay,
@@ -953,6 +953,7 @@ pub fn run() {
             trusted_module_rpc,
             project_save_lexicon_json,
             project_open,
+            project_inspect_directory,
             project_open_directory,
             project_new,
             project_create_example_copy,

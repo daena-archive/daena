@@ -90,11 +90,13 @@ pub(super) fn record_owner_constraint_from_declaration(
 pub(super) fn open_project_directory(
     core: &mut CoreService,
     host: &PluginHost,
-    path: impl AsRef<Path>,
+    path: &Path,
+    intent: ProjectDirectoryIntent,
 ) -> Result<ProjectInfo, CoreError> {
-    core.open_directory_without_flush_with_record_scopes(
+    core.load_directory(
         trusted_shell(),
         path,
+        intent,
         project_record_collections(host),
         &new_project_defaults(host),
     )
@@ -1365,133 +1367,155 @@ pub(super) fn publish_core_mutation_event(
 }
 
 #[tauri::command]
-pub(super) async fn project_open(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, SharedCore>,
-    jobs: tauri::State<'_, SharedPhysicalJobs>,
-    plugins: tauri::State<'_, SharedPluginHost>,
-    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
-    watcher: tauri::State<'_, SharedProjectWatcher>,
+pub(super) async fn project_inspect_directory(
     path: String,
-) -> Result<(), String> {
-    cancel_physical_jobs(jobs.inner())?;
-    cancel_external_import_jobs()?;
-    flush_project_checkpoint(state.clone(), "project lifecycle transition").await?;
-    let plugins = plugins.inner().clone();
-    let ai_runtime = ai_runtime.inner().clone();
-    let core = state.inner().clone();
-    let request_runtime = ai_runtime.clone();
-    let sync_plugins = plugins.clone();
-    let result = with_core(state, move |core| {
-        if let Some(previous_project) = core.info().map(|info| info.root) {
-            cancel_ai_requests_for(&plugins, &request_runtime, &previous_project, None)
-                .map_err(CoreError::Conflict)?;
-            plugins
-                .lock()
-                .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-                .deactivate_project(&previous_project);
-        }
-        let host = plugins
-            .lock()
-            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        open_project_directory(core, &host, path)?;
-        Ok(())
+    create: bool,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let intent = if create {
+            ProjectDirectoryIntent::Create
+        } else {
+            ProjectDirectoryIntent::Open { expected_id: None }
+        };
+        ProjectStore::inspect_directory(Path::new(&path), &intent)
+            .map_err(|error| error.to_string())
     })
-    .await;
-    if result.is_ok() {
-        begin_current_physical_session(jobs.inner(), &core)?;
-        sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        startup_checkpoint(core.clone()).await?;
-        schedule_ai_index_refresh(&core, &ai_runtime);
-        start_project_watcher(&app, &core, watcher.inner())?;
-    }
-    result
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn project_open(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    project_open_directory(app, path, None).await.map(|_| ())
 }
 
 #[tauri::command]
 pub(super) async fn project_open_directory(
     app: tauri::AppHandle,
-    state: tauri::State<'_, SharedCore>,
-    jobs: tauri::State<'_, SharedPhysicalJobs>,
-    plugins: tauri::State<'_, SharedPluginHost>,
-    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
-    watcher: tauri::State<'_, SharedProjectWatcher>,
     path: String,
+    expected_project_id: Option<String>,
 ) -> Result<ProjectInfo, String> {
-    cancel_physical_jobs(jobs.inner())?;
-    cancel_external_import_jobs()?;
-    flush_project_checkpoint(state.clone(), "project lifecycle transition").await?;
-    let plugins = plugins.inner().clone();
-    let ai_runtime = ai_runtime.inner().clone();
-    let core = state.inner().clone();
-    let request_runtime = ai_runtime.clone();
-    let sync_plugins = plugins.clone();
-    let result = with_core(state, move |core| {
-        if let Some(previous_project) = core.info().map(|info| info.root) {
-            cancel_ai_requests_for(&plugins, &request_runtime, &previous_project, None)
-                .map_err(CoreError::Conflict)?;
-            plugins
-                .lock()
-                .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-                .deactivate_project(&previous_project);
-        }
-        let host = plugins
-            .lock()
-            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        open_project_directory(core, &host, path)
-    })
-    .await;
-    if result.is_ok() {
-        begin_current_physical_session(jobs.inner(), &core)?;
-        sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        startup_checkpoint(core.clone()).await?;
-        schedule_ai_index_refresh(&core, &ai_runtime);
-        start_project_watcher(&app, &core, watcher.inner())?;
-    }
-    result
+    switch_project(
+        app,
+        path.into(),
+        ProjectDirectoryIntent::Open {
+            expected_id: expected_project_id,
+        },
+    )
+    .await
 }
 
 #[tauri::command]
 pub(super) async fn project_new(
     app: tauri::AppHandle,
-    state: tauri::State<'_, SharedCore>,
-    jobs: tauri::State<'_, SharedPhysicalJobs>,
-    plugins: tauri::State<'_, SharedPluginHost>,
-    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
-    watcher: tauri::State<'_, SharedProjectWatcher>,
     path: String,
 ) -> Result<ProjectInfo, String> {
-    cancel_physical_jobs(jobs.inner())?;
-    cancel_external_import_jobs()?;
-    flush_project_checkpoint(state.clone(), "project lifecycle transition").await?;
-    let plugins = plugins.inner().clone();
-    let ai_runtime = ai_runtime.inner().clone();
-    let core = state.inner().clone();
-    let request_runtime = ai_runtime.clone();
-    let sync_plugins = plugins.clone();
-    let result = with_core(state, move |core| {
-        if let Some(previous_project) = core.info().map(|info| info.root) {
-            cancel_ai_requests_for(&plugins, &request_runtime, &previous_project, None)
-                .map_err(CoreError::Conflict)?;
-            plugins
-                .lock()
-                .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-                .deactivate_project(&previous_project);
+    switch_project(app, path.into(), ProjectDirectoryIntent::Create).await
+}
+
+// Build an independent session so validation, recovery, or module failures cannot
+// close the active writer or replace the read pool used by its editors.
+pub(super) async fn prepare_project_directory(
+    active: SharedCore,
+    plugins: SharedPluginHost,
+    path: PathBuf,
+    intent: ProjectDirectoryIntent,
+) -> Result<(SharedCore, ProjectInfo), String> {
+    let candidate = new_shared_core();
+    let next = candidate.clone();
+    let host = plugins.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        // Avoid creating a new folder when the current checkpoint is blocked.
+        if intent == ProjectDirectoryIntent::Create {
+            ProjectStore::inspect_directory(&path, &intent).map_err(|error| error.to_string())?;
+            flush_checkpoint_for_shared_core(&active, "before creating a project")?;
         }
-        let host = plugins
+        let session = current_session(&next)?;
+        let mut core = session
+            .core
             .lock()
-            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        open_project_directory(core, &host, path)
+            .map_err(|_| "core lock poisoned".to_string())?;
+        let host = host
+            .lock()
+            .map_err(|_| "plugin host lock poisoned".to_string())?;
+        open_project_directory(&mut core, &host, &path, intent).map_err(|error| error.to_string())
     })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    let result = async {
+        sync_project_usage_and_wait(candidate.clone(), plugins.clone()).await?;
+        startup_checkpoint(candidate.clone()).await?;
+        let info = current_info(&candidate)?.ok_or_else(|| "project is not open".to_string())?;
+        Ok((candidate, info))
+    }
     .await;
-    if result.is_ok() {
-        begin_current_physical_session(jobs.inner(), &core)?;
-        sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        startup_checkpoint(core.clone()).await?;
-        schedule_ai_index_refresh(&core, &ai_runtime);
-        start_project_watcher(&app, &core, watcher.inner())?;
+    if result.is_err() {
+        if let Ok(mut host) = plugins.lock() {
+            host.deactivate_project(&opened.root);
+        }
     }
     result
+}
+
+pub(super) async fn switch_project(
+    app: tauri::AppHandle,
+    path: PathBuf,
+    intent: ProjectDirectoryIntent,
+) -> Result<ProjectInfo, String> {
+    let _guard = begin_project_command()?;
+    let active = app.state::<SharedCore>().inner().clone();
+    let plugins = app.state::<SharedPluginHost>().inner().clone();
+    let (candidate, info) =
+        prepare_project_directory(active.clone(), plugins.clone(), path, intent).await?;
+    let window = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let core = window.state::<SharedCore>();
+        let watcher = window.state::<SharedProjectWatcher>();
+        // Subscribe first. Even a failed watch registration leaves the previous
+        // session intact. Dropping the temporary watcher disconnects its thread.
+        let next_watcher = SharedProjectWatcher::default();
+        start_project_watcher(&window, &candidate, &next_watcher)?;
+        let next = candidate
+            .lock()
+            .map_err(|_| "project lifecycle lock poisoned".to_string())?
+            .clone();
+        let mut next_watcher = next_watcher
+            .lock()
+            .map_err(|_| "project watcher lock poisoned".to_string())?;
+        close_project_for_app(
+            &window,
+            core.inner(),
+            window.state::<SharedPhysicalJobs>().inner(),
+            window.state::<SharedPluginHost>().inner(),
+            window.state::<ai::SharedAiRuntime>().inner(),
+            watcher.inner(),
+            window
+                .state::<image_generation::SharedImageGeneration>()
+                .inner(),
+            None,
+        )?;
+        *core
+            .lock()
+            .map_err(|_| "project lifecycle lock poisoned".to_string())? = next;
+        *watcher
+            .lock()
+            .map_err(|_| "project watcher lock poisoned".to_string())? =
+            std::mem::take(&mut *next_watcher);
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|result| result);
+    if let Err(error) = result {
+        if let Ok(mut host) = plugins.lock() {
+            host.deactivate_project(&info.root);
+        }
+        return Err(error);
+    }
+    begin_current_physical_session(app.state::<SharedPhysicalJobs>().inner(), &active)?;
+    schedule_ai_index_refresh(&active, app.state::<ai::SharedAiRuntime>().inner());
+    Ok(info)
 }
 
 #[tauri::command]

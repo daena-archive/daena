@@ -20,6 +20,27 @@ This is a hard alpha cut. An incompatible runtime database is rejected with a
 reset-required diagnostic. There are no legacy readers, dual writers,
 three-way merges, compatibility migrations, or fallback storage authorities.
 
+### Opening and creating project folders
+
+The [launcher](../ui/UI_UX.md#launcher) opens an existing folder only when
+Daena can validate its project manifest. A missing folder or an unrelated
+directory never becomes a project through Open. A pending checkpoint install
+can temporarily displace `project.json`. In that case the runtime identifies
+the project during recovery, and the restored manifest must match. A valid
+portable project can still rebuild a missing runtime, including a Git checkout
+without the generated inventory.
+
+New accepts an empty folder or a single named child of an existing directory.
+Daena checks the resolved parent folders for project files and refuses nested
+creation. Only creation seeds the initial module settings.
+
+Recent shortcuts store the path, display name and project UUID. The UUID
+survives a move and a runtime rebuild. A different UUID at the saved path
+requires the author to locate the original or explicitly open the other
+project. Copies with the same UUID can have separate shortcuts. Locating a
+moved project replaces only the selected shortcut and any duplicate for the
+chosen path.
+
 ## 2. Portable project format
 
 The portable tree contains the user-authored project representation:

@@ -7695,6 +7695,85 @@ fn migration_chain_failure_restores_the_pre_chain_state() {
 }
 
 #[test]
+fn directory_intents_reject_unrecognized_and_nested_destinations_without_writes() {
+    use crate::ProjectDirectoryIntent::{Create, Open};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Atlas");
+    let open = Open { expected_id: None };
+    let load =
+        |path: &Path, intent| ProjectStore::load_directory(path, intent, Default::default(), &[]);
+    assert!(load(&root, open.clone()).is_err());
+    assert!(load(&root.join("child"), Create).is_err());
+    assert!(!root.exists());
+    std::fs::create_dir(&root).unwrap();
+    assert!(load(&root, open.clone()).is_err());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    for file in [
+        "notes.txt",
+        ".hidden",
+        "project.json",
+        "checkpoint.json",
+        "daena.sqlite",
+    ] {
+        let path = root.join(file);
+        std::fs::write(&path, "unrelated").unwrap();
+        assert!(load(&root, open.clone()).is_err());
+        assert!(load(&root, Create).is_err());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "unrelated");
+        std::fs::remove_file(path).unwrap();
+    }
+    let store = load(&root, Create).unwrap();
+    assert!(store.info().unwrap().project_id.is_some());
+    drop(store);
+    assert!(load(&root, Create).is_err());
+    assert!(load(&root.join("entities"), Create).is_err());
+    assert!(load(&root.join("assets/maps/nested"), Create).is_err());
+    assert!(!root.join("assets/maps/nested").exists());
+    #[cfg(unix)]
+    {
+        let link = temp.path().join("alias");
+        std::os::unix::fs::symlink(root.join("entities"), &link).unwrap();
+        assert!(load(&link.join("child"), Create).is_err());
+        assert!(load(&link, Create).is_err());
+    }
+    std::fs::remove_file(root.join("project.json")).unwrap();
+    assert!(load(&root, open).is_err());
+    assert!(!root.join("project.json").exists());
+}
+
+#[test]
+fn directory_intents_pin_identity_across_moves_and_checkpoint_rebuilds() {
+    use crate::ProjectDirectoryIntent::{Create, Open};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Original");
+    let moved = temp.path().join("Moved");
+    let load =
+        |path: &Path, intent| ProjectStore::load_directory(path, intent, Default::default(), &[]);
+    let store = load(&root, Create).unwrap();
+    let id = store.info().unwrap().project_id.unwrap();
+    let open = Open {
+        expected_id: Some(id.clone()),
+    };
+    store.flush_checkpoint("portable copy").unwrap();
+    drop(store);
+    std::fs::rename(&root, &moved).unwrap();
+    std::fs::remove_dir_all(moved.join(".daena")).unwrap();
+    assert_eq!(
+        ProjectStore::inspect_directory(&moved, &open).unwrap(),
+        Some(id.clone())
+    );
+    assert!(!moved.join(".daena").exists());
+    drop(load(&root, Create).unwrap());
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    assert!(load(&root, open.clone()).is_err());
+    assert!(!root.join(".daena").exists());
+    let rebuilt = load(&moved, open).unwrap();
+    assert_eq!(rebuilt.info().unwrap().project_id, Some(id));
+    rebuilt.flush_checkpoint("rebuilt").unwrap();
+}
+
+#[test]
 fn directory_projects_create_portable_layout() {
     let root = std::env::temp_dir().join(format!("daena-project-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();
@@ -13145,6 +13224,18 @@ fn interrupted_install_child() {
         return;
     };
     let store = ProjectStore::open_directory(&root).unwrap();
+    if std::env::var("DAENA_TEST_INTERRUPT")
+        .unwrap()
+        .ends_with(":project.json")
+    {
+        store
+            .set_theme_pack(crate::ProjectThemePack::Builtin)
+            .unwrap();
+        store
+            .flush_checkpoint("interrupt manifest replacement")
+            .unwrap();
+        panic!("did not reach manifest interruption point");
+    }
     store
         .save_document(SaveDocument {
             entity_id: std::env::var("DAENA_TEST_ENTITY").unwrap(),
@@ -13173,6 +13264,34 @@ fn interrupted_fixture(point: &str, marker: bool) -> (PathBuf, String) {
         .unwrap();
     assert_eq!(status.code(), Some(73));
     (root, id)
+}
+
+#[test]
+fn interrupted_install_recovers_displaced_manifest_only_for_matching_identity() {
+    use crate::ProjectDirectoryIntent::Open;
+    let (root, store, _) = protected_checkpoint_fixture();
+    let id = store.info().unwrap().project_id;
+    drop(store);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("interrupted_install_child")
+        .env("DAENA_TEST_INSTALL_ROOT", &root)
+        .env("DAENA_TEST_INTERRUPT", "displaced:project.json")
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    assert!(!root.join("project.json").exists());
+    let load = |expected_id| {
+        ProjectStore::load_directory(&root, Open { expected_id }, Default::default(), &[])
+    };
+    assert!(load(Some(Uuid::new_v4().to_string())).is_err());
+    assert!(!root.join("project.json").exists());
+    let recovered = load(id.clone()).unwrap();
+    assert_eq!(recovered.info().unwrap().project_id, id);
+    recovered.flush_checkpoint("retry manifest").unwrap();
+    let manifest: crate::ProjectManifest = crate::read_json(&root.join("project.json")).unwrap();
+    assert_eq!(manifest.theme_pack, crate::ProjectThemePack::Builtin);
+    drop(recovered);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

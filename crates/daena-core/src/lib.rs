@@ -60,6 +60,12 @@ pub use storage::{
     CHECKPOINT_MANIFEST_FILE, CORE_PLUGIN_ID, PROJECT_FORMAT_VERSION,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectDirectoryIntent {
+    Open { expected_id: Option<String> },
+    Create,
+}
+
 #[derive(Default)]
 pub struct CoreService {
     project: Option<ProjectStore>,
@@ -141,8 +147,27 @@ impl CoreService {
         new_project_modules: &[(&str, bool)],
     ) -> Result<ProjectInfo, CoreError> {
         self.require_trusted_shell(context, "open project directory")?;
+        let intent = ProjectStore::directory_intent(path.as_ref())?;
+        self.load_directory(
+            context,
+            path.as_ref(),
+            intent,
+            project_records,
+            new_project_modules,
+        )
+    }
+
+    pub fn load_directory(
+        &mut self,
+        context: AuthorityContext,
+        path: &std::path::Path,
+        intent: ProjectDirectoryIntent,
+        project_records: RecordScopes,
+        new_project_modules: &[(&str, bool)],
+    ) -> Result<ProjectInfo, CoreError> {
+        self.require_trusted_shell(context, "open project directory")?;
         let project =
-            ProjectStore::open_directory_with_modules(path, project_records, new_project_modules)?;
+            ProjectStore::load_directory(path, intent, project_records, new_project_modules)?;
         let info = project
             .info()
             .ok_or_else(|| CoreError::Validation("project has no directory root".into()))?;

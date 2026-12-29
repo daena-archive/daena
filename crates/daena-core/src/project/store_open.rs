@@ -1,5 +1,69 @@
 // Project lifecycle, open, and checkpoint-barrier operations.
 use super::*;
+use crate::ProjectDirectoryIntent;
+
+fn require_outside_project(parent: &Path) -> Result<(), CoreError> {
+    for directory in parent.canonicalize()?.ancestors() {
+        for marker in [
+            "project.json",
+            ".daena",
+            "daena.sqlite",
+            crate::CHECKPOINT_MANIFEST_FILE,
+        ] {
+            if directory.join(marker).try_exists()? {
+                return Err(CoreError::Validation(
+                    "Choose a folder outside an existing project.".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn existing_project_id(root: &Path) -> Result<String, CoreError> {
+    let path = crate::normalized_project_path(root, "project.json")?;
+    if path.try_exists()? {
+        let manifest: crate::ProjectManifest = crate::read_json(&path)?;
+        manifest.validate(&path)?;
+        return Ok(manifest.id);
+    }
+    // An interrupted checkpoint can have moved the manifest into its backup.
+    // Only an actual pending install authorizes recovery without project.json.
+    let index = crate::normalized_project_path(root, ".daena/index.sqlite")?;
+    if index.is_file() {
+        let db = Connection::open_with_flags(&index, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if crate::sync::has_journal_table(&db)?
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM checkpoint_install WHERE singleton=1)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(db.query_row(
+                "SELECT project_id FROM runtime_meta WHERE key='runtime'",
+                [],
+                |row| row.get(0),
+            )?);
+        }
+    }
+    if index.try_exists()? || root.join(crate::CHECKPOINT_MANIFEST_FILE).try_exists()? {
+        return Err(CoreError::Conflict(
+            "project.json is missing from an existing project".into(),
+        ));
+    }
+    Err(CoreError::Validation(
+        "Choose a Daena project folder containing project.json.".into(),
+    ))
+}
+
+fn require_project_id(id: &str, expected: Option<&str>) -> Result<(), CoreError> {
+    if expected.is_some_and(|expected| expected != id) {
+        return Err(CoreError::Conflict(
+            "This folder contains a different project.".into(),
+        ));
+    }
+    Ok(())
+}
 
 impl ProjectStore {
     /// Open an independent read-only connection for project reads.
@@ -57,7 +121,12 @@ impl ProjectStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let path = path.as_ref();
         if path.is_dir() {
-            return Self::open_directory(path);
+            return Self::load_directory(
+                path,
+                ProjectDirectoryIntent::Open { expected_id: None },
+                Default::default(),
+                &[],
+            );
         }
         Err(CoreError::Validation(
             "project storage must be opened from a directory".into(),
@@ -72,15 +141,7 @@ impl ProjectStore {
         defaults: &[(&str, bool)],
     ) -> Result<PathBuf, CoreError> {
         let parent = parent.canonicalize()?;
-        for directory in parent.ancestors() {
-            for marker in ["project.json", ".daena", "daena.sqlite"] {
-                if directory.join(marker).try_exists()? {
-                    return Err(CoreError::Validation(
-                        "Choose a folder outside an existing project.".into(),
-                    ));
-                }
-            }
-        }
+        require_outside_project(&parent)?;
         let destination = parent.join("Eldermere");
         if destination.try_exists()? {
             return Err(CoreError::Conflict(
@@ -111,6 +172,8 @@ impl ProjectStore {
         Ok(destination)
     }
 
+    /// Provision a programmatically selected workspace, creating it if empty or
+    /// absent. Use `open` for an existing project or `load_directory` for picker input.
     pub fn open_directory(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         Self::open_directory_with_project_records(path, &[])
     }
@@ -132,15 +195,92 @@ impl ProjectStore {
         new_project_modules: &[(&str, bool)],
     ) -> Result<Self, CoreError> {
         let root = path.as_ref();
-        std::fs::create_dir_all(root).map_err(|error| CoreError::NotFound(error.to_string()))?;
-        if root.join("daena.sqlite").exists() {
+        Self::load_directory(
+            root,
+            Self::directory_intent(root)?,
+            project_records,
+            new_project_modules,
+        )
+    }
+
+    // Convenience for programmatically provisioned workspaces and fixtures.
+    // Desktop picker and recent paths always supply the user's explicit intent.
+    pub(crate) fn directory_intent(root: &Path) -> Result<ProjectDirectoryIntent, CoreError> {
+        if !root.try_exists()? || (root.is_dir() && std::fs::read_dir(root)?.next().is_none()) {
+            Ok(ProjectDirectoryIntent::Create)
+        } else {
+            Ok(ProjectDirectoryIntent::Open { expected_id: None })
+        }
+    }
+
+    /// Check the picker selection without creating directories or taking a writer lock.
+    pub fn inspect_directory(
+        root: &Path,
+        intent: &ProjectDirectoryIntent,
+    ) -> Result<Option<String>, CoreError> {
+        if matches!(intent, ProjectDirectoryIntent::Create) {
+            let parent = root
+                .parent()
+                .filter(|_| root.file_name().is_some())
+                .ok_or_else(|| {
+                    CoreError::Validation("Choose an empty folder for a new project.".into())
+                })?;
+            require_outside_project(if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            })?;
+            if root.try_exists()? {
+                crate::normalized_project_path(root, "project.json")?;
+                if !root.is_dir() || std::fs::read_dir(root)?.next().is_some() {
+                    return Err(CoreError::Validation(
+                        "Choose an empty folder for a new project.".into(),
+                    ));
+                }
+            }
+            return Ok(None);
+        }
+        if !root.try_exists()? || !std::fs::metadata(root)?.is_dir() {
+            return Err(CoreError::NotFound("Project folder not found.".into()));
+        }
+        if root.join("daena.sqlite").try_exists()? {
             return Err(CoreError::Validation(
                 "legacy daena.sqlite projects are not supported by format version 2".into(),
             ));
         }
-        std::fs::create_dir_all(crate::storage::normalized_project_path(root, ".daena")?)
-            .map_err(|error| CoreError::NotFound(error.to_string()))?;
+        let id = existing_project_id(root)?;
+        if let ProjectDirectoryIntent::Open { expected_id } = intent {
+            require_project_id(&id, expected_id.as_deref())?;
+        }
+        Ok(Some(id))
+    }
+
+    pub fn load_directory(
+        root: &Path,
+        intent: ProjectDirectoryIntent,
+        project_records: crate::RecordScopes,
+        new_project_modules: &[(&str, bool)],
+    ) -> Result<Self, CoreError> {
+        let identity = Self::inspect_directory(root, &intent)?;
+        let creating = intent == ProjectDirectoryIntent::Create;
+        if creating && !root.try_exists()? {
+            std::fs::create_dir(root)?;
+        }
+        let runtime = crate::normalized_project_path(root, ".daena")?;
+        if creating || !runtime.try_exists()? {
+            // Reserve only this directory. Never recreate missing ancestors on Open.
+            std::fs::create_dir(&runtime)?;
+        }
         let session_lock = crate::sync::ProjectSessionLock::acquire(root)?;
+        if creating {
+            for entry in std::fs::read_dir(root)? {
+                if entry?.file_name() != ".daena" {
+                    return Err(CoreError::Conflict(
+                        "Choose an empty folder for a new project.".into(),
+                    ));
+                }
+            }
+        }
         // An interrupted replacement may have temporarily moved project.json.
         // Recover before reading any portable metadata or starting the worker.
         let index_path = crate::storage::normalized_project_path(root, ".daena/index.sqlite")?;
@@ -162,6 +302,27 @@ impl ProjectStore {
                 crate::storage::validate_canonical_layout(root)?;
             }
         }
+        let metadata_path = crate::storage::normalized_project_path(root, "project.json")?;
+        let inventory = crate::storage::normalized_project_path(
+            root,
+            crate::storage::CHECKPOINT_MANIFEST_FILE,
+        )?;
+        let has_metadata = metadata_path.try_exists()?;
+        if !has_metadata && (!creating || index_path.try_exists()? || inventory.try_exists()?) {
+            return Err(CoreError::Conflict(
+                "project.json is missing from an existing project".into(),
+            ));
+        }
+        if has_metadata {
+            if creating {
+                return Err(CoreError::Conflict(
+                    "Choose an empty folder for a new project.".into(),
+                ));
+            }
+            let metadata = crate::read_json::<crate::ProjectManifest>(&metadata_path)?;
+            metadata.validate(&metadata_path)?;
+            require_project_id(&metadata.id, identity.as_deref())?;
+        }
         for directory in [
             "entities",
             "plugins",
@@ -179,22 +340,7 @@ impl ProjectStore {
             std::fs::create_dir_all(crate::storage::normalized_project_path(root, directory)?)
                 .map_err(|error| CoreError::NotFound(error.to_string()))?;
         }
-        let metadata_path = crate::storage::normalized_project_path(root, "project.json")?;
-        let inventory = crate::storage::normalized_project_path(
-            root,
-            crate::storage::CHECKPOINT_MANIFEST_FILE,
-        )?;
-        let has_metadata = metadata_path.try_exists()?;
-        if !has_metadata && (index_path.try_exists()? || inventory.try_exists()?) {
-            return Err(CoreError::Conflict(
-                "project.json is missing from an existing project".into(),
-            ));
-        }
-        if has_metadata {
-            let metadata =
-                crate::storage::read_json::<crate::storage::ProjectManifest>(&metadata_path)?;
-            metadata.validate(&metadata_path)?;
-        } else {
+        if creating {
             let name = root
                 .file_name()
                 .and_then(|value| value.to_str())
@@ -1109,6 +1255,14 @@ impl ProjectStore {
             crate::storage::ProjectThemePack::Follow
         });
         Some(ProjectInfo {
+            project_id: self
+                .connection
+                .query_row(
+                    "SELECT project_id FROM runtime_meta WHERE key='runtime'",
+                    [],
+                    |row| row.get(0),
+                )
+                .ok(),
             name: manifest.as_ref().map_or_else(
                 || {
                     root.file_name()

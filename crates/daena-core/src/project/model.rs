@@ -505,6 +505,8 @@ pub struct ProjectSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProjectInfo {
+    #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub name: String,
     pub root: String,
     pub index_status: String,

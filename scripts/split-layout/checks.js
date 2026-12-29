@@ -8,6 +8,9 @@ import { mountTimeline } from "../../packages/modules/timeline/src/index.ts";
 import "vis-timeline/styles/vis-timeline-graph2d.min.css";
 import Fixture from "./Fixture.svelte";
 import CollectionFixture from "./CollectionFixture.svelte";
+import ExtensionsPanel from "$lib/plugins/ExtensionsPanel.svelte";
+import { CatalogRefresh } from "$lib/plugins/catalog-refresh.svelte.ts";
+import notebook from "../../static/illustrations/notebook-compass.svg?inline";
 import SandboxView from "$lib/plugins/SandboxView.svelte";
 import { reserveMenuSpace } from "$lib/plugins/popover-overlap.ts";
 import Settings from "$lib/SettingsView.svelte";
@@ -713,6 +716,95 @@ async function calendarRuler() {
   }
 }
 
+async function checkExtensionDiscovery() {
+  pane.replaceChildren();
+  let requests = 0;
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const saved = Math.floor(now / 1000);
+  const click = (selector) => flushSync(() => get(selector).click());
+  const discover = ".sections button:nth-child(2)";
+  const toggle = ".catalog [role=switch]";
+  const browse = ".catalog .row button";
+  const show = (overrides = {}) => {
+    const app = mount(ExtensionsPanel, {
+      target: pane,
+      props: {
+        adminPlugins: [], missingPlugins: [], adminBusy: false, installing: false, pluginActionId: null,
+        registryCatalog: [], registryBusy: false, registryError: "", catalogSource: "none", catalogSavedAt: null,
+        actions: {
+          rememberTrigger() {},
+          catalogRefresh: new CatalogRefresh(),
+          async refreshPluginRegistry() { requests++; },
+        },
+        ...overrides,
+      },
+    });
+    flushSync();
+    return app;
+  };
+  let app = show();
+  click(discover);
+  check(requests === 0 && get(toggle).getAttribute("aria-checked") === "false", "Discover must start offline");
+  check(get(browse).textContent.includes("Browse extensions") && get(".connection").textContent.includes("GitHub"),
+    "missing first visit disclosure");
+  const drawing = get(".intro img");
+  check(drawing.getAttribute("src") === "/illustrations/notebook-compass.svg", "wrong illustration path");
+  // The standalone WebKit fixture has no static file server.
+  drawing.src = notebook;
+  await drawing.decode();
+  for (const [mode, width] of [["dark", 290], ["light", 820]]) {
+    pane.style.width = width + "px";
+    applyThemePreference(mode, document.documentElement, false);
+    [".extensions", ".catalog", ".connection", toggle, browse].forEach(fits);
+    check((getComputedStyle(drawing).filter !== "none") === (mode === "dark"), "notebook contrast in " + mode);
+  }
+  click(browse);
+  check(requests === 1 && !new CatalogRefresh().enabled, "manual browsing changed opt-in");
+  await unmount(app);
+
+  app = show({ catalogSource: "saved", catalogSavedAt: saved });
+  click(discover);
+  click(toggle);
+  check(new CatalogRefresh().enabled && requests === 1, "preference not saved or fresh cache ignored");
+  check(!pane.querySelector(".intro") && pane.textContent.includes("No community extensions"), "empty saved catalog");
+  await unmount(app);
+
+  app = show({ catalogSource: "saved", catalogSavedAt: saved - 86401 });
+  click(".sections button:nth-child(3)");
+  check(requests === 1, "opening Installed or Updates fetched the catalog");
+  click(discover);
+  check(requests === 2, "stale catalog did not refresh on Discover");
+  await unmount(app);
+
+  app = show({ registryError: "Offline" });
+  click(discover);
+  check(requests === 2 && get(browse).textContent.includes("Try again"), "unexpected automatic retry");
+  click(browse);
+  check(requests === 3 && !get("header button").disabled, "retry or offline install unavailable");
+  click(toggle);
+  check(!new CatalogRefresh().enabled, "opt-out did not persist");
+  await unmount(app);
+
+  const entry = { id: "notes", name: "Field notes", version: "1.0", publisher: "Atlas", artifactUrl: "" };
+  app = show({ catalogSource: "saved", registryCatalog: [entry], registryError: "Offline", catalogSavedAt: saved });
+  click(discover);
+  check(get("article").textContent.includes(entry.name) && get(".warning").textContent.includes("saved results"),
+    "offline failure hid saved entries");
+  await unmount(app);
+  app = show({ registryBusy: true });
+  click(discover);
+  check(get(browse).disabled && get(browse).textContent.includes("Loading"), "loading action still enabled");
+  await unmount(app);
+
+  const policy = new CatalogRefresh();
+  check(!policy.beginIfDue(null, now + 2 * day), "disabled refresh made a request");
+  policy.setEnabled(true);
+  check(!policy.beginIfDue(null, now + day - 1), "failed attempt ignored before 24 hours");
+  check(policy.beginIfDue(null, now + day + 60000), "automatic retry blocked after 24 hours");
+  policy.setEnabled(false);
+}
+
 async function checkTreeLink() {
   const records = [person, { ...person, id: "b", name: "Other candidate" }];
   const links = [];
@@ -799,6 +891,7 @@ async function checkCalendarEditor() {
 
 async function run() {
   checkAppearance();
+  await checkExtensionDiscovery();
   await compareCollections();
   await readArticle();
   await quickOpen();

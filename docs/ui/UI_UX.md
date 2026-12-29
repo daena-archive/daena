@@ -489,6 +489,14 @@ Empty Wiki and Graph offer a return to Library. An empty Timeline offers
 **New event** when available. Dates from other workspaces can still populate
 the plot before the first event.
 
+### Extensions
+
+**Project → Extensions** opens Installed. **Discover** shows the saved
+catalog and its date when available. On a first visit, **Browse extensions**
+explains the GitHub connection before fetching the catalog. **Install from
+file** remains available offline. **Automatically refresh the catalog**
+is optional and follows the [catalog refresh rules](../plugins/PLUGIN_REGISTRY.md#host-behavior).
+
 ### Workspace layout
 
 In populated Lore, Writing, Timeline and Houses collections, the list fills

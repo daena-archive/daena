@@ -1,7 +1,9 @@
 import { localizeUi } from "../i18n/ui.ts";
 import type { PluginAdminEntry, PluginCatalogEntry, PluginPackageReview } from "../project/types";
+import type { CatalogRefresh } from "./catalog-refresh.svelte";
 
 export interface ExtensionActions {
+  catalogRefresh: CatalogRefresh;
   rememberTrigger: (button: HTMLButtonElement) => void;
   installFromPicker: () => Promise<void>;
   refreshPluginRegistry: () => Promise<void>;

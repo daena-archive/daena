@@ -12,6 +12,7 @@ import {
   Compass,
   ExternalLink,
   FileUp,
+  Globe,
   Languages,
   Map as MapIcon,
   Package,
@@ -66,6 +67,7 @@ let {
   actions: ExtensionActions;
 } = $props();
 
+const panelId = $props.id();
 let panel: HTMLDivElement;
 onMount(() => {
   // WebKit can move focus to the workbench while a system file picker is open.
@@ -104,6 +106,20 @@ let updates = $derived(
   }),
 );
 let entries = $derived(sortedCatalog(registryCatalog, sort));
+const firstVisit = $derived(catalogSource === "none");
+const refresh = $derived(actions.catalogRefresh);
+
+let checkedThisVisit = false;
+$effect(() => {
+  if (section !== "Discover" || !refresh.enabled) {
+    checkedThisVisit = false;
+    return;
+  }
+  // Wait for the local catalog timestamp. Manual retries never trigger another automatic request.
+  if (checkedThisVisit || busy) return;
+  checkedThisVisit = true;
+  if (!registryBusy && refresh.beginIfDue(catalogSavedAt)) void actions.refreshPluginRegistry();
+});
 
 async function switchExtension(plugin: PluginAdminEntry, button: HTMLButtonElement) {
   if (busy) return;
@@ -128,7 +144,7 @@ async function openLink(url: string) {
 <div class="extensions" bind:this={panel}>
   <header>
     <ProjectSectionHeading title={$ui("Extensions")} />
-    <button class="primary" onclick={actions.installFromPicker} disabled={busy}>
+    <button class:primary={section !== "Discover" || !firstVisit} onclick={actions.installFromPicker} disabled={busy}>
       <FileUp size={16} aria-hidden="true" /> {$ui("Install from file")}
     </button>
   </header>
@@ -403,31 +419,76 @@ async function openLink(url: string) {
       {/each}
     {/if}
   {:else if section === "Discover"}
-    <div class="row">
-      <h3>{$ui("Community extensions")}</h3>
-      <button disabled={registryBusy || busy} onclick={actions.refreshPluginRegistry}>
-        <RefreshCw size={14} aria-hidden="true" /> {$ui("Refresh catalog")}
-      </button>
-    </div>
-    <div role="status" aria-atomic="true">
-      {#if registryBusy}<p class="note">{$ui("Loading catalog…")}</p>
-      {:else if registryError}
-        <p class="note warning">
-          {$ui(
-            catalogSource === "saved"
-              ? "Catalog unavailable. Showing saved results. {0}"
-              : "Catalog unavailable. You can still install from a file. {0}",
-            $nativeErrorText(registryError),
-          )}
+    <div class="catalog" class:intro={firstVisit}>
+      <div class="row">
+        {#if firstVisit}
+          <img src="/illustrations/notebook-compass.svg" alt="" width="220" height="104" />
+          <h3>{$ui("Discover community extensions")}</h3>
+          <p>{$ui("Explore new tools, integrations, and workspaces created by the Daena community.")}</p>
+        {:else}
+          <h3>{$ui("Community extensions")}</h3>
+        {/if}
+        <button
+          class:primary={firstVisit}
+          disabled={registryBusy || busy}
+          aria-describedby={firstVisit ? panelId + "-connection" : undefined}
+          onclick={actions.refreshPluginRegistry}>
+          {#if registryBusy}
+            <RefreshCw class="loading-icon" size={15} aria-hidden="true" /> {$ui("Loading catalog…")}
+          {:else if registryError}
+            <RotateCcw size={15} aria-hidden="true" /> {$ui("Try again")}
+          {:else if firstVisit}
+            <Compass size={16} aria-hidden="true" /> {$ui("Browse extensions")}
+          {:else}
+            <RefreshCw size={14} aria-hidden="true" /> {$ui("Refresh catalog")}
+          {/if}
+        </button>
+        {#if firstVisit}
+          <p class="connection" id={panelId + "-connection"}>
+            <Globe size={14} aria-hidden="true" />{$ui("Browsing connects to GitHub to load the catalog.")}
+            <br />{$ui("Nothing is installed automatically.")}
+          </p>
+        {/if}
+      </div>
+      <div role="status" aria-atomic="true">
+        {#if registryBusy}
+          <span class="sr-only">{$ui("Loading catalog…")}</span>
+        {:else if registryError}
+          <p class="note warning">
+            {$ui(
+              firstVisit
+                ? "Catalog unavailable. You can still install from a file. {0}"
+                : "Catalog unavailable. Showing saved results. {0}",
+              $nativeErrorText(registryError),
+            )}
+          </p>
+        {/if}
+        {#if !firstVisit && catalogSavedAt}
+          <p>{$ui("Catalog saved {0}", installedAtLabel(catalogSavedAt))}</p>
+        {:else if catalogSource === "saved" && !registryBusy && !registryError}
+          <p>{$ui("Showing the saved catalog. Refresh to check for changes.")}</p>
+        {/if}
+        {#if !entries.length && !firstVisit && !registryBusy}
+          <p>{$ui("No community extensions are listed yet.")}</p>
+        {/if}
+      </div>
+      <div class="catalog-preference">
+        <button
+          class="power"
+          role="switch"
+          aria-checked={refresh.enabled}
+          aria-describedby={panelId + "-automatic"}
+          onclick={() => refresh.setEnabled(!refresh.enabled)}>
+          <span class="track" aria-hidden="true"></span>
+          {$ui("Automatically refresh the catalog")}
+        </button>
+        <p id={panelId + "-automatic"}>
+          {$ui("Check GitHub when you open Discover, at most once every 24 hours across all projects on this device.")}
         </p>
-      {:else if catalogSource === "saved"}<p>{$ui("Showing the saved catalog. Refresh to check for changes.")}</p>
-      {:else if catalogSource === "none" && !adminBusy}<p>{$ui("Refresh the catalog to browse extensions from GitHub.")}</p>{/if}
-      {#if catalogSavedAt && !registryBusy}
-        <p>{$ui("Catalog saved {0}", installedAtLabel(catalogSavedAt))}</p>
-      {/if}
-      {#if !entries.length && catalogSource !== "none" && !registryBusy}<p>
-          {$ui("No community extensions are listed yet.")}
-        </p>{/if}
+        {#if refresh.storageError}
+          <p role="alert" class="note warning">{$ui("Could not save this preference. Automatic refresh is off for this session.")}</p>
+        {/if}
+      </div>
     </div>
     {#if entries.length}
       <div class="row results">
@@ -634,6 +695,79 @@ button[aria-disabled="true"] {
   color: var(--action-ink);
   background: var(--action-bg);
   font-weight: 700;
+}
+.catalog {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.catalog.intro {
+  text-align: center;
+  padding-top: clamp(24px, 6cqi, 56px);
+}
+.intro .row {
+  flex-direction: column;
+  gap: 12px;
+}
+.intro img {
+  width: min(220px, 70%);
+  height: auto;
+  margin-bottom: 8px;
+}
+:global(:root[data-theme="dark"]) .intro img {
+  filter: invert(1) hue-rotate(180deg);
+}
+.intro h3 {
+  max-width: 100%;
+  font: 500 24px/1.25 Georgia, serif;
+}
+.intro .row > p {
+  max-width: min(100%, 46ch);
+  text-wrap: balance;
+}
+.intro .primary {
+  margin-top: 8px;
+  padding-inline: 18px;
+}
+.connection :global(svg) {
+  margin-inline-end: 6px;
+  vertical-align: -2px;
+}
+.connection,
+.catalog-preference p,
+.catalog [role="status"] p {
+  font-size: 13px;
+  color: var(--secondary-ink);
+}
+.catalog-preference {
+  margin-block: 16px;
+}
+.intro .catalog-preference {
+  max-width: 54ch;
+  margin: 24px auto 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  text-wrap: balance;
+}
+.catalog-preference .track {
+  flex-shrink: 0;
+}
+.catalog .note.warning {
+  color: var(--warning);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .catalog :global(.loading-icon) {
+    animation: spin 1.2s linear infinite;
+  }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 .count {
   display: inline-grid;

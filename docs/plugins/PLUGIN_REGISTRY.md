@@ -312,7 +312,20 @@ ids are not reassigned; contact is a revocation and a new id.
 
 ## Host behavior
 
-On **Refresh catalog**, the desktop host performs these steps.
+**Discover** reads the saved catalog without contacting GitHub by default.
+On the first visit, **Browse extensions** fetches the catalog. **Refresh
+catalog** checks for changes later. After a failed request, **Try again**
+works immediately, even when automatic refresh is enabled.
+
+**Automatically refresh the catalog** is off by default. The preference
+applies across projects in this desktop profile. Enabling it or opening
+Discover while it is enabled checks GitHub if the catalog is missing or
+at least 24 hours old. An automatic attempt, including a failed one, starts
+a 24-hour wait before another automatic attempt. Opening Installed or
+Updates does not trigger a request. Turning the switch off preserves the
+saved catalog. Refreshing never installs or upgrades an extension.
+
+For either kind of refresh, the desktop host performs these steps.
 
 1. Fetch `trust.json` over HTTPS.
 2. Parse with `TrustSnapshot::from_bytes` (size limit, schema 1, fail closed).

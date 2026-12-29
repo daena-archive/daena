@@ -163,6 +163,7 @@ import {
 } from "$lib/plugins/webview-pool";
 import ExtensionDialog from "$lib/plugins/ExtensionDialog.svelte";
 import ExtensionPermissions from "$lib/plugins/ExtensionPermissions.svelte";
+import { CatalogRefresh } from "$lib/plugins/catalog-refresh.svelte";
 import { installationGuidance } from "$lib/plugins/extensions";
 import { LocationGroups, type NewTabOptions } from "$lib/location/location-groups";
 import { isHistoryShortcut } from "../../packages/modules/history-shortcuts";
@@ -754,6 +755,7 @@ let installReview = $state<{ path: string; review: PluginPackageReview; download
 let extensionNotice = $state<{ message: string; error?: boolean } | null>(null);
 let extensionTrigger = $state.raw<HTMLButtonElement | null>(null);
 let extensionDialogError = $state("");
+const catalogRefresh = new CatalogRefresh();
 let catalogSavedAt = $state<number | null>(null);
 let catalogSource = $state<"none" | "saved" | "fresh">("none");
 let registryCatalog = $state<PluginCatalogEntry[]>([]);
@@ -4978,6 +4980,7 @@ async function refreshAdmin() {
     missingPlugins = view.missing;
     themePacks = collectInstalledThemePacks(view.plugins);
     applyCurrentAppearance();
+    if (registryBusy) return view.plugins;
     try {
       const registry = await project.pluginRegistryCatalog();
       registryCatalog = registry.catalog?.plugins ?? [];
@@ -5312,6 +5315,7 @@ async function installFromPicker() {
   }
 }
 async function refreshPluginRegistry() {
+  if (registryBusy) return;
   registryBusy = true;
   try {
     const view = await project.refreshPluginRegistry();
@@ -6335,6 +6339,7 @@ function locationActions(loc: LocationStore) {
       cancelAiIndex,
     },
     extensionActions: {
+      catalogRefresh,
       rememberTrigger: (button: HTMLButtonElement) => {
         extensionTrigger = button;
       },

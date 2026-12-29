@@ -42,6 +42,11 @@ bedding and groundwater can change that ordering.
 
 ## Climate and ice
 
+The world engine supplies climate to Maps and Atlas. Climate calculations
+leave elevation unchanged. Apply historical epoch offsets after deriving
+the reference climate. See the [physical-world contract](MAPS.md#physical-world-contract)
+and [circulation checks](../plans/world-engine-circulation.md).
+
 - Seasonal winds, maritime heat and rainfall respond to rotation, orbit,
   land distribution, mountains and connected seas. Ocean heat and floating
   ice can move through water connections. They cannot cross land barriers.

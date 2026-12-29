@@ -13,9 +13,8 @@ It is subordinate to:
 3. [`STORAGE.md`](../storage/STORAGE.md) for durable and portable project data.
 4. [`UI_UX.md`](../ui/UI_UX.md) for author-facing Houses/Tree vocabulary and chrome.
 
-Exact field shapes live in `packages/modules/houses/manifest.json`. Host
-implementation lives in `src/lib/houses/`. If source and this document
-disagree, verify the source and tests, then update this document.
+The [Houses manifest](../../packages/modules/houses/manifest.json) defines
+the allowed fields and relationship types.
 
 ## Product model
 
@@ -154,9 +153,8 @@ Capabilities:
 Houses does not request document access, field writes, assets, search,
 records, AI, network, filesystem, or shell capabilities.
 
-The module is registered in the Rust bundled catalog. Houses is a fixed
-`WorkspaceSection`. Its rail item appears when the module is enabled and
-active. Tree is a workspace view, not a plugin-tool view.
+The rail shows Houses when the module is enabled and active. Tree is one
+of its workspace views.
 
 ## Genealogy model
 
@@ -309,42 +307,11 @@ relationships:
 Portable Houses data is house entities plus metadata on `family_parent_of`,
 `family_partner_with`, and `family_member_of`.
 
-## Host implementation
+## Tree access and navigation
 
-Host code lives under `src/lib/houses/`. Pure graph transformation stays in
-`.ts` files with no Svelte imports. Svelte components own rendering and
-interaction.
-
-```text
-src/lib/houses/
-  TreeSurface.svelte
-  TreeCanvas.svelte
-  TreeLanding.svelte
-  FamilyPersonNode.svelte
-  FamilyUnionNode.svelte
-  FamilyPersonPanel.svelte
-  FamilyHousePanel.svelte
-  FamilyRelationshipPanel.svelte
-  FamilyRelationshipEdge.svelte
-  FamilyMemberDialog.svelte
-  FamilyMembershipDialog.svelte
-  FamilyRootPicker.svelte
-  model.ts
-  projection.ts
-  unions.ts
-  layout.ts
-  layout.worker.ts
-  state.ts
-  fetch.ts
-  mutations.ts
-```
-
-`TreeSurface` is mounted from `src/routes/+page.svelte` with a Houses
-`ModuleContext`, the current project ID, an `onOpenEntity` callback that
-leaves Tree and runs Lore `selectEntity`, and shell-history callbacks for the
-current root. Houses components do not hold project or Tauri clients.
-
-Layout uses `@xyflow/svelte` and `elkjs`.
+The host owns the Tree view and its navigation history. Opening a person
+in Lore keeps the current root available on Back. Tree uses the Houses
+module’s grants for project access.
 
 Houses may create `daena.lore:person` because that type is owned by a
 required, active dependency. The create dialog sends only `name` and `type`.
@@ -587,25 +554,15 @@ Not part of this module:
 - a second entity editor
 - saved node positions or a manual-layout mode
 
-Do not add placeholder tables, feature flags, compatibility readers, empty
-services, or dormant UI for these.
-
 Persisting virtual unions, caching a second family graph, bypassing broker
 attribution, loading all people by default, or creating a Houses person type
 is an architecture regression.
 
-## Verification
+## Consistency checks
 
-Changes to Houses or Tree need evidence at the boundaries they affect:
-
-- `npm run check:houses` — projection and Lore field contribution
-- `npm run test:tree-interaction` — keyboard and canvas contracts
-- `npm run test:houses-management` — collection and membership
-- contract tests for relationship constraints, dependency-qualified types,
-  and bounded batch reads
-- clean-checkpoint rebuild after deleting a fixture project's `.daena/`
-- packaged desktop checks for pan/zoom, expand/collapse, Lore round-trip,
-  cycle and stale-revision handling, and reduced motion
-
-Passing unit tests alone does not prove rendered Tree behavior or
-persistence/recovery.
+Check parent cycles, stale revisions, membership changes and bounded
+relationship reads. Verify pan, zoom, expand, collapse, reduced motion and
+the round trip to Lore with the same root. Rebuild a clean disposable
+checkpoint without `.daena/` and compare relationship IDs, metadata and
+links. See the [workspace checks](../plans/workspace-ux.md#authoring-checks)
+for split views and navigation.

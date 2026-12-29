@@ -3,7 +3,7 @@
 Run Phase 5 on packaged builds for macOS, Windows and Linux. Use the
 [storage contract](../storage/STORAGE.md) to distinguish pending input,
 acknowledged runtime saves and portable checkpoints. Include the
-[development reload case](../OBSERVED_ISSUES.md#obs-003--writing-paused-for-a-checkpoint-review-with-matching-contents)
+[development reload case](desktop-qa.md#obs-003--writing-paused-for-a-checkpoint-review-with-matching-contents)
 and [Writing webview checks](writing-isolation.md).
 
 ## Phase 5 — Failure and recovery matrix

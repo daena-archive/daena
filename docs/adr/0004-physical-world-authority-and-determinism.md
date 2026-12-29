@@ -73,50 +73,24 @@ changes.
 - A clean portable checkpoint must preserve the accepted source, authored
   overlays, bindings, and materialized events, but not derived render products.
 
-## Decision history
+## Source compatibility and budgets
 
-- 2026-08-15: feasibility work established deterministic generation and the
-  immutable-source/derived-product split.
-- 2026-08-15: the production source adopted a strict hard-cut format and added
-  causal tectonic, climate, erosion, drainage, basin, contour, historical, and
-  hazard derivations under one identity.
-- 2026-08-16: production morphology and erosion refinements changed the
-  generator contract without changing source ownership.
-- 2026-08-26: phase and packet records were consolidated here; current product
-  behavior is documented in [`MAPS.md`](../maps/MAPS.md), and future work remains in
-  [`PHYSICAL_WORLD_ROADMAP.md`](../plans/PHYSICAL_WORLD_ROADMAP.md).
-- 2026-11-14: the product moved to the cube-sphere world engine
-  (`crates/daena-worldgen`) as a hard cut.
-  - The accepted source is `DAENAPW2`. It stores the resolved settings, the
-    tectonic record, the canonical elevation of every cube cell and the
-    generation hashes.
-  - `DAENAPW1` sources are rejected with `physical.source.unsupported-version`
-    and are not migrated.
-  - Materialized events stay authored history.
-  - Climate, hydrology, hazards, epochs, tools, Atlas and the frontend read
-    engine products. Humidity, ocean currents, terrain age and the evolution
-    products were removed rather than synthesized.
-  - See the [current source and budgets](../maps/MAPS.md#source-and-budgets).
-- 2026-11-21: the bounded product contracts were re-set from measured engine
-  envelopes, and the old generator was deleted.
+The E8 transition to the cube-sphere world engine retired the original
+generator. `DAENAPW2` stores the resolved settings, tectonic record,
+canonical elevation of every cube cell and generation hashes. A
+`DAENAPW1` source is rejected with `physical.source.unsupported-version`.
+There is no migration. Materialized events remain authored history.
 
-  | Constant                            | Value                              | Measured basis                                |
-  | ----------------------------------- | ---------------------------------- | --------------------------------------------- |
-  | Resolutions                         | `n = 512` (default) and `n = 1024` | –                                             |
-  | Generation time                     | 8 s                                | 4.2 s at `n = 1024`                           |
-  | Working memory                      | 1.5 GiB                            | 1.33 GB peak RSS for generation at `n = 1024` |
-  | Source size                         | 32 MiB                             | an `n = 1024` source is 25.2 MB               |
-  | Derived GeoJSON                     | 4 MiB                              | worst 243 KB in a 24-world sweep              |
-  | Top-level features and region rings | 4,096                              | worst 932                                     |
-  | Coastline segments                  | 65,536                             | worst 8,820                                   |
-  | Derived cache                       | 196 MiB                            | worst 97.6 MB                                 |
-  | Tool-surface cache                  | 640 MiB                            | –                                             |
+Maps and Atlas derive their views from the [world model](../maps/WORLD_MODEL.md).
+Climate, hydrology, hazards and epochs must use the same accepted source.
+Changes to a derivation must leave the source and authored events intact.
 
-  Asset transfer got its own 128 MiB limit, independent of the source limit.
-  The former 128 MB working-memory figure was below the engine's measured peak
-  and was not kept.
-
-  The earlier high-resolution Atlas memory overrun did not change the
-  working limit. Recent checks stayed within budget. See the
-  [remaining epoch memory work](../plans/world-engine.md#epoch-response-and-resource-limits)
-  for desktop verification across multiple views.
+The [source and budgets](../maps/MAPS.md#source-and-budgets) apply together.
+For both 512 and 1024, generation must finish within 8 s and working memory
+must stay within 1.5 GiB. Limit the source to 32 MiB and derived GeoJSON
+to 4 MiB, with 4,096 top-level features and region rings and 65,536 coastline
+segments. The derived cache has 196 MiB and the tool-surface cache has
+640 MiB. The 128 MiB transfer limit is independent of the source limit.
+See [epoch memory checks](../plans/world-engine.md#epoch-response-and-resource-limits)
+for concurrent desktop views and the [physical-world roadmap](../plans/PHYSICAL_WORLD_ROADMAP.md)
+for proposed uses of these products.

@@ -1,6 +1,6 @@
 # External import follow-up
 
-The [import contract and desktop checks](../import/EXTERNAL_IMPORT_SYSTEM.md#progress-and-desktop-verification)
+The [import guarantees](../import/EXTERNAL_IMPORT_SYSTEM.md#import-guarantees)
 cover Phases 1–3. [ADR 0008](../adr/0008-reviewed-external-imports.md)
 records the boundaries that future changes must preserve.
 
@@ -36,7 +36,14 @@ existing entry should count as a new attachment and preserve the earlier file.
 
 ## Deferred
 
-ODT and RTF remain subject to the [format acceptance criteria](../import/EXTERNAL_IMPORT_SYSTEM.md#deferred-odt-and-rtf-support).
-Keep additional adapters and broader workflow changes driven by concrete
-source examples. Before extending compatibility claims, exercise representative
-exports on the target platform through review, editing and checkpoint recovery.
+**ODT and RTF.** Require a maintained parser, malformed inputs and
+resource-limit tests for each format. Agree on conversion fidelity, link
+and attachment handling before enabling either format. Verify both the
+import and a clean checkpoint rebuild through the same staged contract.
+
+**Broader coverage.** Check third-party importers, representative production
+exports and Windows and Linux separately. Repeat linked Markdown and HTML
+with images, Obsidian frontmatter, embeds and wikilinks, and a MediaWiki
+multiline infobox and category. Append text in Lore and Writing, compare
+asset counts and link targets, and check the original and a copy rebuilt
+without `.daena/`. Require concrete examples before adding another adapter.

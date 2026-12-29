@@ -8,15 +8,12 @@
 
 [`LORE_PROFILES.md`](../lore/LORE_PROFILES.md) specifies optional structured
 attributes, skills, traits, resources, and related values on any Lore entity,
-with Timeline as the author-facing history. The current product in that
-document is section 27. Sections 8 and 14 specify preset behavior.
+with Timeline as the author-facing history.
 
-Current storage cannot host it as ordinary fields: `entity_fields` is a
-current-value UPSERT, Timeline only projects shared dates, and Fields & Types
-cannot absorb a D&D-sized component list. Asset `role: profile` already means
-portrait media. Record collections require a closed `ownerEntityTypes` list of
-package types, so overlay custom types cannot own a record today. Module
-records are capped at 64 KiB.
+Entity fields hold current values. Timeline projects dates across records.
+Neither alone describes an entity's independent schema and dated changes.
+The asset role `profile` already identifies portrait media. The ownership
+rules must cover custom Lore types and the 64 KiB record limit.
 
 ## Decision
 
@@ -109,10 +106,9 @@ and not an RPG engine.
   TypeScript; broker schema checks remain coarse. One-per-owner is enforced on
   `record.create` inside the core write transaction when that flag is set, not
   by a SQLite unique key.
-- Record-owner contracts need an explicit extension so overlay types in Lore
-  namespaces can own a Profile. That change begins in the Rust plugin API and
-  must compare qualified runtime type ids.
-- The [bundled catalog](../lore/LORE_PROFILES.md#81-preset-architecture)
+- Record ownership follows qualified runtime type IDs in Lore’s effective
+  schema, including eligible overlay types.
+- The [bundled catalog](../lore/LORE_PROFILES.md#preset-catalog)
   assigns stable IDs to project copies. Automatic upgrades require an
   exact match to a known shipped definition so that unmarked local
   changes survive. Visibility is independent of the definition. Trusted-shell
@@ -124,5 +120,3 @@ and not an RPG engine.
   on read and rewritten to those record IDs. The picker copies the stored
   record and suggests by qualified type. If no preset records exist, a new
   Profile is empty and `presetOrigin` is unset.
-- Product behavior remains [`LORE_PROFILES.md`](../lore/LORE_PROFILES.md)
-  sections 8, 14, and 27.

@@ -31,9 +31,3 @@ meaning. Add a new ADR when an accepted change reverses or materially replaces
 a current decision. Mark the replaced record as superseded and link both
 directions. Do not create an ADR for each delivery phase, algorithm tuning,
 fixture hash, or version bump.
-
-The previous set of plugin, AI, Physical World, and Atlas iteration records was
-consolidated into 0001–0005 on 2026-08-26. Superseded implementation details
-were removed; the dated history sections retain the rationale that is still
-useful. 0006 was added later for Lore Profiles. 0007 records plugin theme
-packs.

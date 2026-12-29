@@ -14,12 +14,11 @@ Standing decisions are [ADR 0001](../adr/0001-plugin-platform-boundary.md),
 [ADR 0007](../adr/0007-plugin-theme-packs.md). See [bundled webview checks](../plans/extensions.md#bundled-webviews)
 for remaining desktop coverage.
 
-The current implementation uses Rust-owned broker authority for plugin
+The Rust broker verifies plugin
 identity, capabilities, sessions, revisions, request IDs, and project data.
 Isolated plugin webviews communicate through the versioned RPC contract over
 same-origin `/__rpc`; they have no Tauri IPC. Frontend checks remain advisory;
-the Rust broker is the enforcement boundary. Remaining bundled-UI isolation
-does not change the isolation rule.
+the same authorization rules apply to bundled and installed packages.
 
 For the AI broker surface, see [`AI_INTEGRATION.md`](../ai/AI_INTEGRATION.md).
 AI grants do not imply project-data grants, provider access, or network access.
@@ -131,9 +130,8 @@ derives the tab and plugin from the label. This endpoint accepts no commands
 and grants no Tauri permissions. Plugin event forwarding and native navigation
 services take the caller's identity from the authorized session.
 
-Authorization lives in `PluginHost::authorize_rpc`. Method dispatch lives in
-the Tauri adapter (`src-tauri/src/broker.rs`) and calls `daena-core` with a
-plugin authority context. The wire envelope is still:
+The broker authorizes each operation before calling project services
+with the caller’s plugin authority. The wire envelope is
 
 ```text
 { rpcVersion, sessionId, requestId, method, payload }
@@ -208,7 +206,7 @@ The initial capability vocabulary is:
 | `host.surface:<name>@<major>`        | Use a versioned host-rendered surface declared by the plugin view.                                                      |
 | `service.provide:<name>`             | Register a declared service implementation.                                                                             |
 | `service.call:<name>`                | Call a declared service.                                                                                                |
-| `network:<origin>`                   | Make brokered requests to an approved HTTPS origin. Not in the first release.                                           |
+| `network:<origin>`                   | Reserved for approved HTTPS origins. Currently unavailable.                                                           |
 | `clipboard.read` / `clipboard.write` | Brokered clipboard operations with host policy. Not granted by default.                                                 |
 
 There is no generic `filesystem`, `shell`, `process`, `dialog`, `tauri`, or
@@ -423,8 +421,7 @@ returns an error instead of deadlocking. Provider failure is returned as a
 typed `provider-unavailable` error. Optional consumers must degrade gracefully.
 
 Services are appropriate for domain calculations or projections. Core storage
-operations remain core APIs and cannot be replaced by plugin services in the
-first release.
+operations remain under core authority. Plugins cannot replace them.
 
 ### 8. Lifecycle and failure behavior
 
@@ -697,58 +694,14 @@ Theme packs are host-painted JSON overlays. See
   the host falls back to builtin. Plugin CSS, fonts, images, and JavaScript
   never enter the host document.
 
-## Required code structure
+## Ownership boundaries
 
-The platform boundaries are:
-
-```text
-crates/
-  daena-core/          # Project model and application services
-  daena-plugin-api/    # Manifest, RPC, capability, event/service types
-  daena-plugin-host/   # Catalog, grants, sessions, authorize, runtimes
-  daena-ai/            # AI subsystem; not a plugin runtime
-  daena-atlas/         # Maps atlas; not a plugin runtime
-  daena-physical/      # Physical world; not a plugin runtime
-src-tauri/                    # Trusted Tauri adapter, RPC dispatch, assembly
-packages/
-  plugin-sdk/                 # Generated types and framework-neutral client
-  plugin-test-host/           # Fake broker and conformance helpers
-  plugin-cli/                 # daena-plugin authoring CLI
-  module-api/                 # ModuleContext and the broker-backed context used by plugin webviews
-  modules/                    # Bundled plugins: lore, timeline, maps, writing, houses, language
-schemas/
-  plugin-manifest-v1.json
-  plugin-rpc-v1.json
-  plugin-error-v1.json
-  capability-registry-v1.json
-  theme-tokens-v1.json
-  maps-domain-v1.json
-```
-
-`daena-core` must not depend on Tauri or plugin runtime implementations.
-It may depend on `daena-plugin-api` and domain crates (`daena-physical`,
-`daena-atlas`). It exposes typed services for entities, documents, fields,
-relationships, assets, search, migrations, and project lifecycle. The Tauri
-shell adapter and plugin broker both call these services with different
-authority contexts.
-
-`daena-plugin-host` contains:
-
-- `PluginCatalog` for installed packages and retained versions;
-- `validate_manifest` (in `daena-plugin-api`) and the ZIP package verifier
-  (`package.rs`);
-- `DependencyResolver`;
-- `GrantStore`;
-- `PluginHost` plus `LifecycleRegistry` as the lifecycle coordinator;
-- `SessionRegistry` with revocation and activation generations;
-- `PluginHost::authorize_rpc` for method-level authorization (dispatch is in
-  `src-tauri/src/broker.rs`);
-- `EventBus` and `ServiceRegistry`;
-- UI-webview policy and WASM runtime adapters (`runtime.rs`); and
-- bounded audit/diagnostic records.
-
-Bundled modules must not import the trusted `project` Tauri client. Frontend
-module lists are host UI state fed by `PluginHost`, not a source of truth.
+The core provides typed project services independently of Tauri and plugin
+runtimes. The desktop shell and broker call them with different authority
+contexts. The host owns the catalog, dependencies, retained versions,
+grants, activation generations, sessions, revocation, events, services and
+bounded diagnostics. A module list displayed in the UI cannot grant access.
+Bundled modules use the same broker boundary as installed extensions.
 
 ## Test and release requirements
 
@@ -777,68 +730,30 @@ Lifecycle and broker concurrency receive stress tests. Passing unit tests alone
 is insufficient; packaged application tests must exercise real Tauri webview
 isolation on every supported desktop platform.
 
-## Explicitly deferred decisions
+## Platform limits
 
-The following features are deferred, with their default behavior decided now:
+Version 1 targets desktop. Plugins run locally within a project, use
+namespaced core records and receive no ambient network, clipboard or WASI
+access. Native extension packages are unsupported. One provider serves
+each service major version. Events have session-local, at-most-once
+delivery. Registry distribution conveys no authorization. A verified
+local package works without GitHub. Theme packs follow the [color and
+selection rules](#13-theme-packs).
 
-- **Marketplace as authorization:** disallowed. Distribution is
-  [`PLUGIN_REGISTRY.md`](./PLUGIN_REGISTRY.md). Local verified packages work
-  without GitHub.
-- **Cloud execution or sync:** deferred; plugins are local and project-scoped.
-- **Arbitrary internet access:** deferred; denied. Later access is the
-  `network:<origin>` capability: HTTPS, origin-scoped, brokered, rate-limited,
-  and separately granted.
-- **Clipboard:** deferred; denied by default. Later access is `clipboard.read`
-  / `clipboard.write` with host policy.
-- **Native extension ABI:** deferred; unsupported packages are rejected.
-- **Multiple providers for one service:** deferred; exactly one active provider
-  per service major version.
-- **Durable plugin event queues:** deferred; events are session-local and
-  at-most-once.
-- **Plugin-owned databases:** deferred and disallowed; use namespaced core data.
-- **Headless automation:** deferred; when introduced it uses the same broker and
-  explicit non-interactive grants.
-- **Mobile/web plugin runtime:** deferred; the manifest may later declare target
-  compatibility, but version 1 targets the desktop host only.
-- **Theme fonts, images, radii, spacing, or motion tokens:** deferred; v1 packs
-  are parsed colors on the closed catalog only.
-- **Stacked theme packs:** deferred. One pack is active. A project may overlay
-  that choice while open; see Decision 13.
-- **Auto-apply a pack on install:** deferred and disallowed.
-- **Grantable WASI host functions:** deferred. v1 WASM is deny-all imports.
-- **Remaining bundled UIs in isolated webviews:** deferred. Chronology, the
-  Lore World graph, Language, and the Writing editor for manuscripts and
-  reference pages already run in their plugin webviews. The isolation rule is
-  unchanged. See [bundled editor boundaries](#bundled-editor-boundaries).
+See [deferred decisions](../plans/extensions.md#deferred-decisions) for
+conditions on expanding these boundaries. Changes to identity, isolation,
+authority, package integrity, data ownership or interaction semantics
+require an ADR and a compatibility plan.
 
-Any future change to identity, isolation, authority, package integrity, data
-ownership, or interaction semantics requires a new ADR and compatibility plan.
+## Public contract
 
-## Contract reconciliation and generation record
-
-This appendix is the implementation record of the contract-reconciliation
-effort. The overall decision — Rust owns the
-contract, schemas and TypeScript are generated artifacts — is
-[ADR 0002](../adr/0002-rust-owned-public-contracts.md).
-
-### Representations are unified under Rust
-
-The five parallel representations that previously disagreed are now derived
-from one source:
-
-| Representation                            | Location                                                                                                             | Role                                     |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| Rust contract types + `validate_manifest` | `crates/daena-plugin-api/src/lib.rs`                                                                                 | Single source of truth                   |
-| Theme catalog, merge, contrast            | `crates/daena-plugin-api/src/theme.rs`                                                                               | Token ids, builtin maps, pack validation |
-| RPC payload/envelope types                | `crates/daena-plugin-api/src/rpc.rs`                                                                                 | Pins exact wire names                    |
-| RPC method catalog                        | `crates/daena-plugin-api/src/catalog.rs`                                                                             | Methods, payload, revision, capability   |
-| JSON schemas                              | `schemas/plugin-{manifest,rpc,error}-v1.json`, `schemas/capability-registry-v1.json`, `schemas/theme-tokens-v1.json` | Generated build artifacts                |
-| TypeScript contract types                 | `packages/plugin-sdk/src/generated.ts`                                                                               | Generated build artifact                 |
-| TS rule validator                         | `packages/plugin-sdk/src/index.ts` (`validatePluginManifest`)                                                        | Mirror of Rust rules, conformance-tested |
-
-JSON Schema cannot express the cross-reference _rules_ (namespace ownership,
-migration contiguity, template-field typing), so rules stay handwritten in Rust
-and are mirrored in TypeScript. Shapes are generated; parity is enforced.
+[Rust owns the contract](../adr/0002-rust-owned-public-contracts.md).
+The [manifest schema](../../schemas/plugin-manifest-v1.json) and
+[RPC schema](../../schemas/plugin-rpc-v1.json) define wire shapes.
+Cross-reference rules such as namespace ownership, contiguous migrations
+and template-field typing require semantic validation in addition to the
+schema. Use the [SDK guide](PLUGIN_SDK.md#14-canonical-references) for
+the capability registry and generated client references.
 
 ### Canonical RPC method catalog
 
@@ -876,26 +791,17 @@ revision, field revisions in request order and the document revision
 (an empty string when omitted). See [editor saves](../storage/STORAGE.md#editor-saves)
 for the Language behavior.
 
-### Resolved contract decisions
+### Method and capability boundaries
 
-- **`asset.import` capability renamed to `asset.register` (breaking).** The old
-  capability implied a host file-picker import with no executable method; only
-  `asset.register` (plugin-supplied file) exists. The capability registry,
-  `KNOWN_CAPABILITIES`, the SDK validator's `knownCapabilities`, bundled
-  manifests, the frontend `checkCapability`, and this document's §4 all use
-  `asset.register`.
-- **`maps.*` methods are first-class broker methods.** Previously
-  `maps.locations.list` and `maps.reconcile.links` dispatched but had no
-  capability arm (broker-unreachable). Both now map to `asset.read:self`;
-  `reconcile.links` rebuilds the disposable map projection and does not mutate
-  canonical files.
-- **Capability-alias names are grouping keys, not methods.** `entity.read`,
-  `entity.write`, `document.read`, `document.write`, `relationship.read`,
-  `relationship.write`, `asset.read`, `field.write`, and `service.provide` were
-  `required_capabilities` arms with no dispatch target; a call would authorize
-  then fail with "unknown plugin RPC method". They are excluded from the
-  catalog and return `method.unknown`; the host `required_capabilities` is now
-  a catalog lookup.
+- **`asset.register`** covers a file supplied by a plugin. The old
+  `asset.import` name is unsupported. Plugins cannot open a host file picker.
+- **`maps.locations.list` and `maps.reconcile.links`** require
+  `asset.read:self`. Reconciliation rebuilds the disposable projection
+  and leaves canonical files untouched.
+- **Capability names** such as `entity.read`, `document.write` and
+  `service.provide` are not callable methods. Unknown methods return
+  `method.unknown`. Providers register at activation through
+  `services.provides` in the manifest.
 - **`schema.list` returns enabled effective manifests.** It requires
   `entity.read` and returns each enabled package manifest with the project's
   schema overlay merged, so isolated UIs such as Chronology can discover shared
@@ -946,12 +852,8 @@ for the Language behavior.
   `daena.lore/open-entity@1`, and `daena.timeline/shortcut@1` to the shell only when the event name's namespace
   equals the publishing plugin's ID. Declaring another plugin's event name in
   a manifest is not enough to reach the shell.
-- **`service.provide` is vestigial as a method.** Providers register at
-  activation; the manifest `services.provides` is the mechanism.
-- **Wire-name fidelity.** Payloads mix snake_case and camelCase by design
-  (`source_id`, `expectedRevision`, `mapEntityId`, `fileName`). The Rust payload
-  structs in `rpc.rs` pin these exact wire names through serde renames, so
-  `generated.ts` matches what the host actually sends.
+- **Wire names** preserve the spelling in the generated contract, including
+  `source_id`, `expectedRevision` and `mapEntityId`.
 - **`themes` is an optional defaulted manifest v1 field.** Same pattern as
   `records`. Pack-only plugins may be `kind: "declarative"` with empty
   entrypoints. Token catalog and builtin maps are generated into
@@ -960,53 +862,14 @@ for the Language behavior.
 
 ### Validation parity
 
-Rust `validate_manifest` and TS `validatePluginManifest` were aligned rule by
-rule:
+Generated schemas, TypeScript declarations and packaged SDK types must
+agree with the Rust contract. The CLI checks schema shape and semantic
+rules. Both validators must agree on the [shared fixtures](../../schemas/fixtures),
+including version ranges, path segments, preset typing, relationship types
+and empty view or command declarations.
 
-- Rust gained semver `-pre`/`+build` parsing, `is_host_api_range`, and `.`-path
-  segment rejection.
-- TS gained Rust's template-preset typing, relationship
-  `entityTypes`/`targetEntityTypes` duplicate/empty checks, and non-empty
-  `views`/`commands` rule checks.
-- `schemas/fixtures/manifest/` holds the shared manifest fixtures indexed
-  in `index.json`. Both validators must agree with the
-  indexed `expected` outcomes, enforced by
-  `crates/daena-plugin-api/tests/fixture_battery.rs`,
-  `deno task check:manifest-fixtures` and `deno task test:plugin-conformance`.
-  The latter also exercises project records, relationship reads and the
-  install, enable, upgrade, rollback and removal lifecycle in the test host.
-- Intentionally non-mutual rules (e.g. TS rejects duplicate capabilities and
-  unknown migration-item keys; Rust rejects duplicate command exposure) remain
-  outside the battery as non-contract-critical.
-
-### Generation pipeline and drift guard
-
-- `npm run gen:plugin-contract` runs the `gen-contract` bin
-  (`crates/daena-plugin-api/src/bin/gen-contract.rs`, `--features gen`) to
-  emit the schemas (manifest, RPC, error, capability registry, theme tokens),
-  then converts them to `packages/plugin-sdk/src/generated.ts`. The SDK `dist`
-  is rebuilt with `npm run build:plugin-sdk`.
-- `npm run check:plugin-contract` (in `npm run check`) regenerates everything
-  into a temp directory and byte-diffs the committed schemas, `generated.ts`,
-  and `dist/generated.*` against the fresh output. Any contract change that is
-  not followed by a regen fails the check; a gen-gated cargo test
-  (`committed_schemas_match_generation`) does the same in-process.
-- `schemas/fixtures/manifest/` is gitignored and regenerable:
-  `npm run gen:manifest-fixtures` re-derives the fixtures plus `index.json`
-  from the Lore manifest (`packages/modules/lore/manifest.json`), so the
-  directory contents can be deleted and rebuilt on demand (~50 ms). The
-  dependent checks auto-generate first via npm `pre` hooks
-  (`check:manifest-fixtures`, `test:plugin-conformance`), so a fresh clone
-  needs no manual step. `npm run check:manifest-fixtures` additionally
-  regenerates to a temp directory and byte-diffs the on-disk fixtures
-  (`check-manifest-fixtures-drift.mjs`), failing with "is stale" when hand-edited
-  files drift from the generator.
-- The `daena-plugin validate` CLI compiles
-  `schemas/plugin-manifest-v1.json` with `ajv` (draft 2020-12, strict, with the
-  non-standard `uint32` format registered) at startup and prepends
-  `schema:<instancePath>` errors to the TS validator's output in both validate
-  paths, so shape-only rejections are caught too.
-- The contract representations agree: generated types are reviewed, tests are
-  green, full suites are green, the drift guard fails on an intentional Rust
-  change without regen, and docs match code. See the
-  [remaining isolation checks](../plans/extensions.md#bundled-webviews).
+The shared fixture set does not guarantee identical diagnostics for every
+invalid manifest. TypeScript also checks duplicate capabilities and unknown
+migration keys. Rust checks duplicate command exposure. The host always
+makes the final decision. See [extension acceptance](../plans/extensions.md#e8--qualify-the-desktop-release)
+for desktop tests beyond contract validation.

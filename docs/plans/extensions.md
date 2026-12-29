@@ -196,8 +196,34 @@ versions through close. Saving one must expose the conflict in the other.
 Discard only the selected draft. Also test withdrawn read access, confirmed
 data deletion and upgrades after a denied save.
 
+## Proposed keyboard shortcuts
+
+Follow [K2 and K3](keyboard-shortcuts.md#k2-extension-commands) after the
+application shortcuts are configurable. Review command eligibility, project
+grants and consent for changing a Daena binding before extending the manifest.
+
 ## Deferred decisions
 
+Use the [platform limits](../plugins/PLUGIN_PLATFORM.md#platform-limits)
+as the default. The following proposals have no scheduled phase.
+
+- **Additional access.** Require an ADR, compatibility review and denial
+  tests before granting any new authority. A network proposal must address
+  brokered, origin-scoped HTTPS, rate limits and separate grants. Review
+  clipboard read and write independently. Keep WASI imports denied until a
+  capability model and isolation tests cover them. Native extensions and
+  private plugin databases remain outside the supported model.
+- **Other runtimes.** Cloud execution, sync, headless automation and mobile
+  or web targets require an explicit use case. Preserve project scope, the
+  same broker, non-interactive consent and target compatibility. Verify
+  refusal on unsupported hosts before extending the manifest.
+- **Services and events.** Before supporting multiple providers per major
+  version or durable queues, define selection, ordering and replay. Verify
+  revocation across restarts. Further bundled UI isolation requires the
+  [packaged webview checks](#bundled-webviews).
+- **Theme scope.** Keep a single explicit color pack. Revisit stacking,
+  fonts, images, geometry or motion only with accessibility, fallback and
+  isolation tests. Installation must never apply a pack without consent.
 - **Successful install counts.** If required, first define whether to count
   first installs, reinstalls, updates or active profiles. A static GitHub
   registry receives no completion signal. A separate opt-in reporting

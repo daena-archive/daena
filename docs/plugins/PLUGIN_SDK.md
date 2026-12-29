@@ -269,9 +269,11 @@ The host fetches data and applies field writes only after checking the active
 runtime, current project grant, source entity type, namespace, and manifest
 field declaration. Plugins do not receive a DOM handle, callback, or arbitrary
 component escape hatch. Commands default to `view` exposure when `exposure` is
-omitted for compatibility. Phase 3 supports `view` exposure for host-rendered
-buttons and `broker` exposure for host-routed invocations; menu and keyboard
-shortcut surfaces are intentionally not part of this contract yet. Commands
+omitted for compatibility. The manifest supports `view` exposure for host-rendered
+buttons and `broker` exposure for host-routed invocations. Menu and keyboard
+shortcut bindings are outside the current contract. See the
+[shortcut proposal](../plans/keyboard-shortcuts.md#k2-extension-commands)
+for planned command eligibility and consent. Commands
 may declare a small object-shaped input/output schema and required
 capabilities. Rust validates the declared schema,
 exposure, capability grants, and payload before invoking the host-owned action;

@@ -1,30 +1,12 @@
 # Daena AI integration
 
-## Status, authority, and purpose
+## Scope
 
-This document is the architecture for AI in Daena Archive. It governs provider
-integration, prompting, context assembly, retrieval-augmented generation (RAG),
-plugin access, privacy, and user experience. Unfinished evidence and later
-gated slices are in [`plans/ai.md`](../plans/ai.md).
-
-It supplements, and does not override, these authorities:
-
-- [`ARCHITECTURE.md`](../ARCHITECTURE.md) defines the product and shared
-  entity/document model.
-- [`PLUGIN_PLATFORM.md`](../plugins/PLUGIN_PLATFORM.md) defines plugin identity,
-  isolation, capabilities, broker authorization, and public-contract rules.
-- [`STORAGE.md`](../storage/STORAGE.md) defines the database-first runtime, portable
-  checkpoints, revisions, explicit import, and derived views.
-
-If this document conflicts with those boundaries, the stricter authority and
-storage rule wins. AI must not become an alternative data model, plugin bridge,
-filesystem API, network capability, or mutation authority.
-
-The shell and embedded Writing editor support text generation, retrieval
-and proposal review. Semantic indexing supports manual builds and opt-in automatic updates.
-See the [text and retrieval priorities](../plans/ai.md#text-and-retrieval-priorities) and
-[remaining release checks](../plans/ai.md#ai-6-checks-before-release) for verification
-scope and dependencies.
+This guide covers text generation, retrieval, proposal review and the
+privacy rules shared by providers. See [local image generation](AI_IMAGE_GENERATION.md)
+for ComfyUI, [ADR 0003](../adr/0003-ai-trust-privacy-and-proposals.md) for
+the trust model and [open AI work](../plans/ai.md) for release checks and
+deferred features.
 
 ### Current provider architecture
 
@@ -62,40 +44,22 @@ defines the live runtime and portable checkpoints.
 
 ---
 
-## 1. Current implementation baseline
+## 1. Access to project data
 
-These boundaries determine which data a request can read and how an
-accepted proposal reaches the project.
-
-| Existing boundary | Current source | Consequence for AI |
-| --- | --- | --- |
-| Shell and plugin authority | `crates/daena-core/src/authority.rs` and `src-tauri/src/host.rs` | Plugin requests retain the authorized session identity, grants and project scope. |
-| Core project service | `crates/daena-core/src/lib.rs` | The shell owns project lifecycle. Retrieval reads live project data through core services. |
-| Directory open and derived index | `crates/daena-core/src/project/store_open.rs` and `src-tauri/src/ai/index.rs` | A missing AI index allows the project to open and use keyword retrieval. |
-| Passage retrieval | `crates/daena-core/src/project/store_entities.rs` and `src-tauri/src/ai/retrieval.rs` | Full-text search scopes candidate documents before limiting results. The host ranks passages and verifies citations against live revisions. |
-| Canonical asset registration | `crates/daena-core/src/project/store_assets.rs` | Accepted generated images enter the existing revision-aware asset workflow; temporary generations are not canonical assets. |
-| Rust-owned capability registry | `crates/daena-plugin-api/src/lib.rs` | AI capabilities must be added here first and generated outward. They are not handwritten only in TypeScript. |
-| Canonical broker method catalog | `crates/daena-plugin-api/src/catalog.rs` | New plugin AI methods require Rust contract entries, schemas, payload limits, and grant mapping. |
-| Plugin RPC authorization and dispatch | `src-tauri/src/broker.rs` and `src-tauri/src/host.rs` | The broker session, origin, project binding, plugin identity, and grants remain the plugin enforcement boundary. |
-| Browser SDK transport/client | `packages/plugin-sdk/src/index.ts` | AI calls extend the broker-backed client; plugins never receive provider URLs or credentials. |
-| Generated RPC declarations | `packages/plugin-sdk/src/generated.ts` | Generated files are outputs. Change Rust types/generation sources, then regenerate them. |
-| Binary transfer lifecycle | `src-tauri/src/transfer.rs` | Image results should use bounded, expiring handles rather than large base64 JSON responses. |
-
-Important corrections to earlier proposals:
-
-1. Daena has a canonical **entity graph**, not a dedicated graph database. RAG
-   may traverse relationships through core APIs, but no new canonical knowledge
-   graph is required.
-2. FTS locates candidate documents. The host derives passage ranges and citations
-   from the matching live revision.
-3. `AuthorityContext::plugin()` carries no plugin ID or grant set. AI retrieval
-   from a plugin call must retain the already-authorized broker session scope; it
-   must not infer access from `AuthorityContext` alone.
-4. Local HTTP inference through a loopback provider still uses a network
-   transport. It is local because of the endpoint and data path, not because no
-   socket is involved. Plugins receive no network authority either way.
-
----
+- The shell owns the project lifecycle. Retrieval reads the live
+  [project data](../storage/STORAGE.md) and its existing entity relationships.
+  A missing AI index leaves keyword retrieval available.
+- Full-text search restricts candidate documents to the caller’s scope
+  before applying limits. The host ranks passages and verifies citations
+  against the live revision.
+- A plugin request keeps the authorized session, origin, project, identity
+  and grants through retrieval and review. A generic plugin identity is
+  insufficient. The [broker contract](../plugins/PLUGIN_PLATFORM.md#3-authority-and-backend-boundary)
+  governs each method, payload limit and capability.
+- Only accepted images enter the revision-aware asset workflow. Temporary
+  images use bounded, expiring handles.
+- A loopback provider uses a local network connection. Provider access
+  never gives a plugin network permission or provider credentials.
 
 ## 2. Goals, principles, and non-goals
 
@@ -137,9 +101,9 @@ Important corrections to earlier proposals:
 8. **Failure is non-destructive.** Provider errors, cancellation, invalid JSON,
    missing embeddings, or index rebuild failure leave canonical data unchanged.
 
-### 2.3 Initial non-goals
+### 2.3 Scope limits
 
-The following are explicitly outside Phases 0-5:
+The following uses are outside the AI contract.
 
 - autonomous agents or background project mutation;
 - model-selected tools or arbitrary function calling;
@@ -153,10 +117,7 @@ The following are explicitly outside Phases 0-5:
 - silently sending project context to a remote provider;
 - treating generated consistency findings as authoritative validation.
 
-Agentic tools are a separate future architecture. They require a tool permission
-model, step budgets, durable audit records, interruption/recovery semantics, and
-transactional user approval. They must not be smuggled in as a small extension
-to `generateStructured`.
+[Agentic tools](../plans/ai.md#agentic-tools) require a separate decision.
 
 ---
 
@@ -230,15 +191,14 @@ suggestions.
 
 ### 3.5 Images
 
-Later phases may generate portraits, locations, creatures, artifacts, emblems,
-and concept art. A project visual profile and selected entity data can provide
-consistent style. Generation remains temporary until accepted. Accepted bytes
-are hashed and registered through the normal asset service with optional
-provenance metadata.
+Authors can generate an entity image through a configured local
+[ComfyUI provider](AI_IMAGE_GENERATION.md). The author reviews the prompt
+and chooses whether to accept a temporary candidate. Acceptance registers
+the image and provenance through the normal asset service.
 
 ---
 
-## 4. Target architecture
+## 4. Request and review boundaries
 
 ```text
 trusted shell UI or isolated plugin UI
@@ -256,45 +216,20 @@ trusted shell UI or isolated plugin UI
       core project     +---- local provider
       APIs + AI index  +---- remote provider
             |
-      canonical files (read through core only)
+      live project data (read through core only)
 
 provider stream -> normalized events -> preview/proposal UI
                                       -> user accepts
                                       -> existing Daena mutation/asset API
 ```
 
-### 4.1 Code ownership
+### 4.1 Service boundaries
 
-The intended split is:
-
-```text
-crates/
-  daena-ai/                 # provider-neutral orchestration and contracts
-    src/provider.rs         # adapter trait and normalized errors/events
-    src/service.rs          # request validation, routing, cancellation
-    src/prompt.rs           # prompt/message assembly
-    src/context.rs          # budgets and provenance-bearing context
-    src/retrieval.rs        # hybrid retrieval and ranking
-    src/index.rs            # disposable chunk/embedding index
-    src/policy.rs           # privacy and caller policy
-  daena-core/               # canonical data and deterministic project APIs
-  daena-plugin-api/         # public plugin AI RPC/capability contract
-  daena-plugin-host/        # grants, sessions, broker authorization
-src-tauri/                  # application assembly, secure settings, provider I/O
-src/lib/ai/                 # trusted shell client/state/UI primitives
-packages/plugin-sdk/        # generated/provider-neutral plugin client
-packages/plugin-test-host/  # deterministic fake AI implementation
-```
-
-`daena-ai` must not depend on Tauri, Svelte, a specific provider SDK, or plugin
-runtime code. It may depend on provider-neutral HTTP abstractions only if those
-remain injectable in tests. `daena-core` must not depend on `daena-ai`; canonical
-storage is usable when AI is disabled or unavailable. Tauri assembles core,
-provider adapters, secure settings, and the plugin host.
-
-Provider adapters may live in `daena-ai` when runtime-independent, or in a small
-application adapter module when they need OS facilities. Do not put inference
-HTTP calls in Tauri command handlers or plugin RPC dispatch branches.
+Project storage must remain usable with AI disabled. The AI service
+defines provider-neutral requests, policy and results independently of
+the desktop UI and plugin runtimes. The trusted host connects provider
+adapters, secure settings and project access. All callers use the same
+authorization, cancellation and review rules.
 
 ### 4.2 Caller scope
 
@@ -324,8 +259,7 @@ and deadline expiry cancel in-flight work and discard late events.
 
 ### 5.1 Capabilities
 
-Internal providers advertise model-level capabilities rather than product
-names:
+Providers advertise capabilities per model.
 
 Daena's active provider setting is a machine-local profile. The profile stores
 the stable provider identity, adapter, endpoint, selected generation model,
@@ -340,8 +274,6 @@ text.generate
 text.generate.structured
 text.embed
 image.generate
-image.edit              # deferred
-vision.analyze          # deferred
 ```
 
 Capability discovery is per model. A provider supporting embeddings does not
@@ -663,7 +595,7 @@ RetrievalPolicy
 - mode: none | explicit_only | related | project
 - seed entity/document IDs
 - allowed source kinds
-- relationship depth (host-capped; default 1, maximum 2 initially)
+- relationship depth (host-capped; default 1, maximum 2)
 - passage count (host-capped)
 - include shared plugin fields: false by default
 ```
@@ -722,9 +654,9 @@ not overwrite. The accepted mutation obtains its own request ID and travels
 through the existing document/field/asset operation; the inference request ID is
 retained only as provenance.
 
-Generation history is machine-local and opt-in. Default retention should keep
-only active previews and minimal redacted diagnostics. A later user-facing
-history feature requires an explicit retention setting and delete controls.
+Keep only active previews and minimal redacted diagnostics by default.
+[Persistent generation history](../plans/ai.md#deferred-retrieval-and-review-changes)
+requires a separate retention decision.
 
 ---
 
@@ -836,11 +768,9 @@ The AI index contains:
 It contains no unique project data. Deleting `.daena/ai/` and rebuilding must
 produce equivalent retrievable sources without changing canonical files.
 
-Start with a portable embedded implementation. Do not require a network vector
-database or a dynamically loaded SQLite extension. For alpha-sized projects,
-exact cosine search over stored normalized vectors is acceptable if benchmarks
-meet the exit gate. Add an embedded approximate index only after measured need,
-with deterministic rebuild and recall tests.
+The index is local and rebuildable. It requires neither a network
+vector database nor a dynamically loaded SQLite extension. See the
+[retrieval checks](../plans/ai.md) for performance and recall.
 
 ### 8.5 Incremental indexing and model changes
 
@@ -910,23 +840,16 @@ live data. Keep `.daena/index.sqlite` and `.daena/assets/` intact.
 
 ### 9.1 Capabilities
 
-Initial public plugin capabilities are:
+The public AI capabilities cover text generation.
 
 ```text
 ai.text.generate
 ai.text.generate-structured
 ```
 
-Later phases may add:
-
-```text
-ai.image.generate
-```
-
-`ai.embed` is **not** a public plugin capability. Embeddings and semantic search
-are host implementation details. A future public semantic-search operation, if
-needed, should expose retrieval results rather than raw vectors or arbitrary
-embedding-provider access.
+Embedding access, raw vectors and semantic search stay inside the host.
+Plugins have no `ai.embed` or `ai.image.generate` capability. The
+[AI plan](../plans/ai.md) covers proposed extensions to this boundary.
 
 AI capability grants permit inference only. They do not imply `entity.read`,
 `document.read`, `field.read:*`, `relationship.read`, `asset.read:*`, or network
@@ -949,19 +872,10 @@ allowlist can narrow these grants further.
 
 ### 9.2 Public SDK shape
 
-The eventual provider-neutral SDK may expose:
-
-```ts
-context.ai.generateText(request, options?)
-context.ai.generateStructured(request, schema, options?)
-context.ai.generateImage(request, options?) // later phase
-context.ai.cancel(requestId)
-```
-
-This is a semantic sketch, not permission to hand-edit generated TypeScript.
-The canonical Rust request/result schemas belong in `daena-plugin-api`, the
-method catalog maps each method to a capability, and `npm run
-gen:plugin-contract` generates SDK declarations.
+The [plugin SDK](../../packages/plugin-sdk/src/index.ts) exposes
+`startAiRequest`, `pollAiRequest`, `cancelAiRequest`, `getAiResult`
+and `getAiCitations`. The [request lifecycle](#94-streaming-transport)
+defines completion, cancellation and release.
 
 Plugin payloads may provide user instructions, explicit values already visible
 to the plugin, seed IDs, domain guidance IDs declared by the package, and a
@@ -969,22 +883,12 @@ bounded retrieval intent. They may not provide provider endpoints, credentials,
 system prompts, raw model role messages, arbitrary file paths, arbitrary SQL, or
 caller identity.
 
-### 9.3 Declarative AI actions
+### 9.3 Manifest limits
 
-After the imperative API is proven, manifests may contribute declarative
-actions such as “Generate biography.” A declarative action must specify:
-
-- stable action ID and title;
-- required AI and data capabilities;
-- supported entity types/views;
-- host-recognized task kind;
-- bounded immediate/retrieval context recipe;
-- output contract or schema;
-- proposal target; and
-- optional plugin domain-guidance resource.
-
-The manifest must not contain secrets or provider-specific settings. Declarative
-actions go through the same broker and proposal UI as executable plugin calls.
+A capability declaration grants no provider access. Credentials and
+provider-specific settings stay out of manifests. See the
+[proposal for declarative actions](../plans/ai.md#deferred-retrieval-and-review-changes)
+for the additional controls required before exposing them.
 
 ### 9.4 Streaming transport
 
@@ -1200,14 +1104,9 @@ and source links that restore focus to the referenced entity/document.
 
 ## 12. Image generation and multimodal data
 
-Image generation follows the same provider and policy boundary with additional
-limits. V1 implements local text-to-image through a separately configured
-ComfyUI provider; there is no local-to-remote fallback. A project visual profile
-is portable author-owned content, not provider configuration. A later phase may
-add an optional, provider-neutral `visualProfile` object
-to canonical `project.json` (style, palette, influences, exclusions, and
-reference asset IDs) and updates the storage schema/plan in the same slice.
-Provider/model names, endpoints, seeds, and credentials are forbidden there.
+The [local image workflow](AI_IMAGE_GENERATION.md) uses a separately
+configured ComfyUI provider without remote fallback. Image provider
+configuration stays on the device.
 
 Additional image limits are:
 
@@ -1227,9 +1126,8 @@ context entity IDs, generation timestamp, and source request ID. This metadata
 is attached to the canonical asset and therefore leaves temporary storage only
 after explicit acceptance.
 
-Vision analysis, reference-image conditioning, image embeddings, and editing are
-later work. They require explicit asset-read scope and separate remote
-disclosure because image bytes may reveal more than text metadata.
+[Deferred image features](../plans/ai.md#deferred-image-features) require
+separate decisions about asset access and remote disclosure.
 
 ---
 
@@ -1245,7 +1143,7 @@ and scripted UI clients. The test matrix should exercise the following areas.
 - embeddings with known vectors;
 - delayed, malformed, oversized, and out-of-order events;
 - rate limits, authentication failures, disconnects, and cancellation races;
-- image handles/bytes in later phases.
+- temporary image expiry, byte limits and explicit acceptance.
 
 No required CI test depends on a local provider, internet access, a paid API, or
 nondeterministic model quality.
@@ -1265,10 +1163,8 @@ Measure at least:
 - behavior during stale/failed embedding state;
 - latency and memory on small, medium, and stress fixtures.
 
-The Phase 3 seed corpus is checked in at
-`crates/daena-ai/fixtures/retrieval-evaluation.json`. It includes related
-entities, a private marker, and adversarial instructions; the AI crate test
-loads it and asserts deterministic structure and byte identity.
+For reproducible comparisons, use the [retrieval corpus](../../crates/daena-ai/fixtures/retrieval-evaluation.json)
+with related entities, a private marker and adversarial instructions.
 
 ### 13.3 Generation evaluations
 
@@ -1332,70 +1228,9 @@ author selects Markdown-backed text
   -> normal revision-aware save handles persistence and conflicts
 ```
 
-The following reference flows describe design targets. Current verification
-covers the [text and retrieval workflows](../plans/ai.md#text-and-retrieval-priorities).
+### 14.2 Character portrait
 
-### 14.2 Plugin-generated character biography
-
-```text
-Lore plugin invokes declared action
-  -> broker verifies session + ai.text.generate + data-read grants
-  -> host resolves selected character and allowed fields/relationships
-  -> context builder adds provenance and budgets
-  -> provider returns text proposal
-  -> shared preview UI
-  -> user accepts
-  -> Lore uses normal revision-aware document/field operation
-```
-
-The AI service does not save the biography itself.
-
-### 14.3 Consistency analysis with RAG
-
-```text
-user selects entity/document scope
-  -> deterministic facts and related entities
-  -> lexical + semantic passage candidates
-  -> authorization filter at retrieval boundaries
-  -> hybrid rank + context budget
-  -> model returns typed findings with source refs
-  -> user opens cited passages
-```
-
-No project mutation occurs. A source edit marks affected findings/citations
-stale.
-
-### 14.4 Character portrait
-
-```text
-plugin requests image proposal
-  -> broker verifies AI and context grants
-  -> host applies visual profile and privacy policy
-  -> provider bytes arrive under host limits
-  -> expiring preview handle
-  -> user accepts
-  -> host validates MIME/hash/size
-  -> normal asset registration
-```
-
----
-
-## 15. Final architectural outcome
-
-The intended AI platform is a reusable host service rather than a
-collection of provider-specific plugin integrations:
-
-- local and approved remote models are selected by the host;
-- plugins request domain actions through one generated, brokered contract;
-- prompts separate trusted policy, user intent, and untrusted project data;
-- RAG combines direct facts, relationships, lexical passages, and embeddings
-  without weakening access control;
-- citations point back to exact canonical sources and revisions;
-- derived AI indexes can be deleted without data loss;
-- streamed results remain proposals until users accept them through ordinary
-  revision-aware operations;
-- provider failures, stale context, cancellation, and malformed output cannot
-  corrupt project data;
-- agentic mutation remains impossible until separately designed and approved.
-
-That boundary is what makes AI useful in Daena without making it authoritative.
+Select the character and review what is included in the prompt. Generate
+candidates on the local ComfyUI server. Discarding a preview leaves the
+entity unchanged. Accepting one registers a validated asset. The
+[image workflow](AI_IMAGE_GENERATION.md) defines the limits and provenance.

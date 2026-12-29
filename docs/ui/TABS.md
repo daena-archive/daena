@@ -171,6 +171,6 @@ group and divider position locally for each project. These preferences stay
 on this device. Reopening the project restores the active views first.
 
 See [Desktop behavior and limits](TABS_DESKTOP.md) for editor undo history,
-memory use and platform-specific keyboard behavior. See
+editor retention and platform-specific keyboard behavior. See
 [deferred tab work](../plans/workspace-ux.md#deferred-tab-work) for possible
 layouts and open questions.

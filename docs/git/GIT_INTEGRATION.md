@@ -1,27 +1,11 @@
 # Daena Git integration
 
-## Status, authority, and purpose
+## Scope
 
-This document is the contract for built-in Git in Daena Archive. It governs
-system Git detection, Project Center → Snapshots, portable file checks,
-selective staging, commit messages, read-only history, manual and automatic
-backup, hard reset and post-reset recovery.
-
-It supplements, and does not override, these authorities:
-
-- [`ARCHITECTURE.md`](../ARCHITECTURE.md) defines the product and shared
-  entity/document model.
-- [`STORAGE.md`](../storage/STORAGE.md) defines canonical project files, runtime
-  indexes, and the Git checkpoint boundary.
-- [`ARCHITECTURE.md`](../ARCHITECTURE.md) defines shell-owned helpers vs plugin
-  isolation.
-- [`PLUGIN_PLATFORM.md`](../plugins/PLUGIN_PLATFORM.md) forbids raw Git/Tauri
-  commands in plugin webviews.
-
-If this document conflicts with those boundaries, the stricter authority and
-storage rule wins. The live project and its portable checkpoint follow the
-[storage contract](../storage/STORAGE.md). Runtime data and local conflict
-copies stay outside Git.
+**Project Center → Snapshots** manages local Git history and optional
+remote backup. The [storage contract](../storage/STORAGE.md) defines
+the boundary between live edits and portable files. Runtime data and
+local conflict copies stay outside Git.
 
 ### What Snapshots supports today
 
@@ -73,46 +57,22 @@ any future automatic pull.
 - Staging noncanonical paths (anything outside the canonical allowlist).
 - Bare `git push --force` (lease-protected force only).
 - Exposing Git commands to plugins or sandboxed webviews.
-- AI-authored commit messages as a requirement of this contract (may appear later
-  under [`AI_INTEGRATION.md`](../ai/AI_INTEGRATION.md) without changing this
-  contract).
+- Requiring AI to create a snapshot. [Optional message suggestions](../ai/AI_INTEGRATION.md#current-provider-architecture)
+  use only the reviewed selection and recent title examples.
 
-### 1.3 Relationship to prior Phase 5 Git boundary
+## 2. Snapshot boundary
 
-[`STORAGE.md`](../storage/STORAGE.md) § Git, backups, plugins, and derived data
-already requires:
+The trusted host uses system Git. Plugins have no Git commands or remote
+credentials. Repository addresses belong to the local repository. The
+status center distinguishes local saves, snapshot changes and backup
+confirmation.
 
-1. flush pending autosaves;
-2. finish or recover journaled transactions;
-3. validate changed canonical files;
-4. ensure the index represents their current hashes;
-5. reject unresolved Git conflicts and invalid records; and
-6. show exactly which canonical files and assets will be staged.
-
-This document **extends** that boundary with selective staging among the
-preflight set, Snapshots UX, history/snapshot browsing, hard reset, remotes, and
-remote recovery. It does not weaken preflight rejection rules.
-
----
-
-## 2. Current implementation baseline
-
-Agents must extend the implementation that exists. Line numbers drift; symbol
-and filename are authoritative.
-
-| Boundary | Current source | Consequence |
-| --- | --- | --- |
-| System git CLI wrapper | `crates/daena-core/src/project.rs` (`git_command`, `run_git`, `git_status`, `git_status_reprobe`, `git_init`, `git_log`, `git_preflight`, `git_commit`) | Keep CLI-based integration; do not introduce a second VCS stack. Every Git spawn must go through `git_command` (§5.3). |
-| Canonical path allowlist | `ProjectStore::is_canonical_git_path` | Only `project.json`, `.gitignore`, `entities/`, `plugins/`, `assets/`. |
-| Preflight / staging preview | `git_preflight` / `git_staging_preview` | Commit must re-run preflight; block unmerged / noncanonical-staged / stale index. |
-| Tauri commands | `src-tauri/src/lib.rs` (`project_git_*`) | Shell-owned; never on the plugin broker catalog. |
-| Frontend client | `src/lib/project/client.ts` | Typed invoke wrappers for Git status/preflight/init/log/commit. |
-| Status center | `src/routes/+page.svelte` | Distinguish local saves, snapshot changes and confirmed or pending backups. Open Snapshots for review. |
-| Project Center | `src/lib/GitSettingsPanel.svelte` | Review changes, resolve conflicts and manage history and remotes. |
-| Open external URLs | `tauri-plugin-opener` already initialized in `src-tauri` | Use for `https://git-scm.com/downloads`. |
-| App settings file | `src-tauri/src/settings.rs` (`settings.json`) | Git tool prefs are not required in v1; remotes live in the repo’s `.git/`. |
-
----
+Before staging, flush both editors, finish or recover pending checkpoint
+work, validate changed files and compare their hashes. Review the exact
+files and assets. Only `project.json`, `.gitignore`, `entities/`, `plugins/`
+and `assets/` are eligible. Recheck the selection at commit time. A stale
+review, unresolved conflict or unrelated staged file blocks the commit.
+See [conflict resolution](#45-resolving-conflicts) for a merge in progress.
 
 ## 3. Locked decisions
 
@@ -595,10 +555,9 @@ scope unless this document is updated).
 
 ---
 
-## 8. API contract (core → Tauri → client)
+## 8. Snapshot operations
 
-All APIs are shell-owned. Names may be adjusted for Rust style, but semantics
-must match.
+The trusted shell owns these operations. Each check applies at the time of the action.
 
 | Capability | Core responsibility | Notes |
 | --- | --- | --- |
@@ -623,11 +582,6 @@ must match.
 | `git_run_pending_backup(projectId, requestId)` | Reconcile and send due work | Requires a current grant and reviewed snapshot chain |
 | `git_push(destination, forceWithLease)` | Push / lease force-push | No bare `--force` |
 | `git_restore_from_upstream(destination)` | Fetch, archive, reset and import upstream | Explicit recovery only |
-
-Wire each through `src-tauri/src/lib.rs` `generate_handler!` and
-`src/lib/project/client.ts`.
-
----
 
 ## 9. User experience
 

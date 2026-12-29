@@ -7,21 +7,24 @@ stories. This document is the project-wide architecture authority for the
 product model, host boundaries, project storage, bundled modules, and
 runtime plugins.
 
-It consolidates the former product and architecture documents. Detailed
-contracts remain in the focused documents below. Unfinished delivery work is
-in the [open work index](./plans/README.md).
+Use the references below for current behavior and the [ADR index](adr/README.md)
+for decisions. For proposed changes, pending verification and deferred
+questions, start with [open work](plans/README.md).
 
 - [`STORAGE.md`](./storage/STORAGE.md) defines the authoritative runtime database,
   portable project format, checkpoint, recovery, and rebuild contracts.
 - [`PLUGIN_PLATFORM.md`](./plugins/PLUGIN_PLATFORM.md) defines plugin
   isolation, package trust, broker authorization, lifecycle, and compatibility.
 - [`PLUGIN_SDK.md`](./plugins/PLUGIN_SDK.md) is the definitive plugin authoring guide.
+- [Plugin registry](plugins/PLUGIN_REGISTRY.md) covers discovery and distribution.
 - [`GIT_INTEGRATION.md`](./git/GIT_INTEGRATION.md) defines the optional built-in Git
   integration.
 - [`MAPS.md`](./maps/MAPS.md) defines map authoring, generated physical worlds,
   Atlas interaction and export, and map/entity integration.
+- [World model](maps/WORLD_MODEL.md) describes physical processes and
+  [Atlas checks](maps/ATLAS_CHECKS.md) defines repeatable verification.
 - [`AI_INTEGRATION.md`](./ai/AI_INTEGRATION.md) defines the provider-neutral text and image AI subsystem.
-- [`AI_IMAGE_GENERATION.md`](./ai/AI_IMAGE_GENERATION.md) defines the implemented local ComfyUI V1 workflow.
+- [`AI_IMAGE_GENERATION.md`](./ai/AI_IMAGE_GENERATION.md) defines the local ComfyUI workflow.
 - [`EXTERNAL_IMPORT_SYSTEM.md`](./import/EXTERNAL_IMPORT_SYSTEM.md) defines the
   reviewable external-source migration pipeline and importer boundary.
 - [`DESIGN_LANGUAGE.md`](./ui/DESIGN_LANGUAGE.md) defines the visual,
@@ -33,13 +36,11 @@ in the [open work index](./plans/README.md).
   shortcuts, and saving across panes.
 - [`HOUSES.md`](./houses/HOUSES.md) defines the Houses module and Tree view contracts.
 - [`LANGUAGE_MODULE.md`](./language/LANGUAGE_MODULE.md) defines the Language workspace and Grammar contracts.
-- [`LORE_PROFILES.md`](./lore/LORE_PROFILES.md) is product intent for optional Lore
-  Profiles; [`ADR 0006`](./adr/0006-lore-profiles.md) constrains storage, owners,
+- [`LORE_PROFILES.md`](./lore/LORE_PROFILES.md) describes optional Lore
+  Profiles. [`ADR 0006`](./adr/0006-lore-profiles.md) constrains storage, owners,
   history, and naming.
 
 Those documents may add detail but must not contradict the boundaries here.
-The consolidated [`ADR index`](./adr/README.md) records narrower decisions and
-security constraints.
 
 ## Product direction
 

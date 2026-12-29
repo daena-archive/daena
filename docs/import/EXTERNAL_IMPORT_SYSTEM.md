@@ -18,30 +18,19 @@ See [ADR 0008](../adr/0008-reviewed-external-imports.md) for the decisions
 behind this boundary and the [import plan](../plans/external-import.md)
 for remaining work.
 
-## Progress and desktop verification
+## Import guarantees
 
-| Phase | What authors can rely on |
+| Stage | What to expect |
 | --- | --- |
-| 1 · Validation and recovery | Plain text survives a checkpoint rebuild. Validation catches duplicate field targets, item and attachment errors, invalid relationship cycles and stale decisions. Moving an unchanged source folder still prompts duplicate review. |
-| 2 · Review and mapping | Search the full staged result, inspect one source at a time, apply mappings across pages and open the affected item from a validation issue. The searchable report separates created, mapped and skipped items. |
-| 3 · Editing and repeat imports | Follow resolved links, edit without losing supported images or source syntax, find attachments in both workspaces and see which files a repeat import will reuse. |
+| Phase 1 · Validation and recovery | Validation catches duplicate field targets, item and attachment errors, invalid relationship cycles and stale decisions. Moving an unchanged source folder still prompts duplicate review. |
+| Phase 2 · Review and mapping | Search the full staged result, apply mappings across pages and open the affected item from a validation issue. The report separates created, mapped and skipped items. |
+| Phase 3 · Editing and repeat imports | Follow resolved links, edit supported source syntax and see which files a repeat import will reuse. |
 
-The macOS desktop checks used constructed sources and repository documents.
-They covered the three built-in importers, cancellation, malformed inputs,
-review beyond the first page and a clean rebuild from portable files.
-The checks below covered the original project and a copy rebuilt without
-its `.daena/` directory. A second smoke test with World Engine V2 integrated
-confirmed ZIP import, article navigation, autosave and attachment reuse.
-
-| Scenario | Verified result |
-| --- | --- |
-| Import linked Markdown notes and a PNG from a ZIP, plus an HTML page with an image and a link. Append text and let Writing Studio autosave. | Article displays both images. Each link opens the target's title and body. The saved documents retain the image paths and target IDs. |
-| Append text in Lore to an Obsidian note and a MediaWiki page. | YAML, wikilinks, the embed, the multiline infobox and the category survive the edit. |
-| Compare **Assets → Attached files** with **Insert image or file → This entry**. | Each imported PNG appears once in both places. |
-| Map the ZIP note to its edited entry and skip the other note. | Validation and the report show zero added attachments and one reused. The local edit survives. |
-
-This coverage is limited to the exercised macOS cases. Third-party importers,
-other operating systems and arbitrary production exports need separate checks.
+For example, import two linked Markdown files and a PNG from a ZIP.
+After editing one entry, map the same source to that entry and skip the
+second. An unchanged image should count as one reused attachment and zero
+new ones. Keep the local edit. See [attachment visibility](#attachments-on-mapped-entries)
+and [source preservation](#editing-imported-documents).
 
 ## Product requirements
 
@@ -239,16 +228,6 @@ Markdown initially remains one staged object per file. Headings are preserved
 in the document body and do not create entities automatically. Obsidian adds
 frontmatter, aliases, wikilinks, embeds, attachments, and vault-resolution
 rules while producing the same staged contract.
-
-### Deferred ODT and RTF support
-
-ODT and RTF are not part of the current product. They are not advertised
-by the built-in importer and are not selectable in the current UI. Each format
-needs a maintained parser path, malformed-input and resource-limit fixtures,
-conversion-quality expectations, attachment/link handling, and commit plus
-clean-rebuild coverage before it can be enabled. This deferral does not change
-the neutral staged contract or block a future first-party or capability-gated
-plugin adapter.
 
 ### Obsidian adapter policy
 

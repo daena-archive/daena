@@ -130,10 +130,10 @@ agriculture, watershed or biome selection, historical route lineage and
 consequence plugins remain possible later uses of physical data. They
 require separate decisions before becoming commitments.
 
-## 6. Product rules that still apply
+## 6. Acceptance across milestones
 
-- Derived suggestions become canon only through explicit acceptance.
-- Epoch-sensitive answers must name the epoch.
-- Recommendations should expose the world properties behind them.
-- Git history records authored acceptance, not disposable derivation.
-- Plugins and AI consume structured world facts. They do not redefine physical truth.
+For each recommendation, verify that the author can identify the epoch
+and the physical properties behind it. Compare snapshots before and after
+acceptance. Only the accepted change should enter project history.
+Repeat with an extension or AI suggestion and confirm the underlying
+world remains unchanged.

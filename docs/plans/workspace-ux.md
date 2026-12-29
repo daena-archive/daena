@@ -3,15 +3,13 @@
 Start with the [Mac keyboard retest](#macos-paste-and-undo). Repeat the
 authoring checks on Windows and Linux, then with larger projects and
 assistive technology. Follow the [UI contract](../ui/UI_UX.md), [tabs
-guide](../ui/TABS.md) and [desktop matrix](../ui/TABS_DESKTOP.md#desktop-checks).
+guide](../ui/TABS.md) and [desktop matrix](#desktop-checks).
 
 ## macOS paste and undo
 
-Run [OBS-004](../OBSERVED_ISSUES.md#obs-004--undo-leaves-pasted-paragraphs-in-place)
-with a physical Mac keyboard in the packaged app. Repeat with a divider
-drag between paste and Undo. Record focus and failure frequency for each
-command route. One Undo must remove the paste and one Redo must restore
-it without affecting the neighboring editor.
+Run [OBS-004](desktop-qa.md#obs-004--undo-leaves-pasted-paragraphs-in-place)
+with a physical Mac keyboard in the packaged app. Include a standard input
+alongside the two editors.
 
 ## Authoring checks
 
@@ -87,6 +85,68 @@ and whether they can tell what was saved. Use that evidence to settle default
 Details visibility. Verify Language editing, imports, AI, snapshot recovery
 and [Maps](maps-ux.md) in separate tasks.
 
+## Desktop checks
+
+Use a disposable project. Record the OS, keyboard layout, webview runtime,
+window size and whether the window is in fullscreen.
+
+| Check | Procedure and expected result |
+| --- | --- |
+| Split restoration | Save different text in a manuscript and a Lore entry side by side. Reopen with each group active in turn. Repeat after restarting the app and hide it as the project opens. Bring it forward and verify both texts without touching the divider or tabs. Repeat with Wiki or Tree beside Writing, then edit the manuscript and reopen to check the saved change. |
+| Physical macOS keyboard | With inline predictions enabled, type part of a word in Writing. Press ⌘⌥→ once and immediately type a marker. Repeat with ⌘⌥← and after a word followed by a space. Compare the focus outline and both saved documents in windowed and fullscreen modes. Note any suggestion and whether a second shortcut was needed. |
+| Windows and Linux shortcuts | Try Ctrl+Alt+← and Ctrl+Alt+→ from the main window, Writing, Language, World graph and Chronology. Move a tab with `Ctrl+\`, then open, close and reopen one. Each command should run once in the intended group. Check for desktop shortcut conflicts and try Alt+Left and Alt+Right outside text fields. |
+| Windows and Linux layout | With two manuscripts open, resize across 960 px of usable width and enter and leave fullscreen. Check menu overlap and Quick Open visibility. Type and undo in each pane, then restart and compare saved text, focus and divider position. |
+| Windows memory | Repeat the [Writing memory comparison](#writing-memory-reference) with WebView2. Record the metric, runtime version and renderer count. Count shared processes once and confirm which editor reloads after opening the sixth manuscript. |
+
+### Additional checks
+
+- **Leaving a project.** Edit both panes, fold away Language and cancel
+  its leave prompt during quit. Both drafts should remain available.
+  Retry, reopen the project and compare the saved contents.
+- **Focus and links.** Test typing and undo with an input method and
+  autocorrection active. Follow a Lore or Timeline map link while changing
+  focus and check which pane opens the destination.
+- **Backups and export.** Include an unsaved edit in a folded pane.
+  Check that both panes' edits reach the backup or Markdown export.
+  Use the native backup folder pickers as well as Markdown export.
+
+### Narrow group regression checks
+
+When changing split layouts, run the [rendered checks](../../scripts/split-layout/checks.js)
+with `rtk deno task test:split-layout:macos` and repeat the affected cases
+in the packaged app. Test 480, 522 and 610 px group widths.
+
+- **OBS-092 and OBS-093** Open Layout over Writing and Language Samples.
+  Open the compact tab menu. Check that text stays visible below the menu
+  and Escape restores the pane. In Writing and Lore, resize with a Find
+  query and check More, Replace, All and Close.
+- **OBS-094 through OBS-096** Scroll a Wiki article from the heading and
+  date through the last line before the cards. Check the view switcher
+  from Wiki and Tree. Fit the tree and toggle details twice. The name
+  and Root badge must stay visible.
+- **OBS-097 and OBS-098** Use the pointer and Tab through Fields & Types
+  and Back. Resize Settings with System and Alpha selected. Both choices
+  must remain readable and unchanged.
+- **OBS-099 and OBS-101** Start in Graph and open Timeline in a fresh
+  project. Both the initial guide and replay must open creation in the
+  focused group. Change the hidden tab count and check the accessible
+  label for one tab and three tabs.
+
+### Writing memory reference
+
+On Windows, measure the WebView2 renderer processes after ten seconds
+at rest. Use two active editors and compare one versus three inactive
+editors. Repeat on macOS under the same visibility conditions. Separate
+resident size from physical footprint and count shared processes once.
+
+Use a fresh project with six distinct manuscripts for each size. Compare
+33 words in one paragraph with 33,000 words in 1,000 numbered paragraphs
+(186,891 bytes). Keep the first manuscript on the left and open the
+others on the right. Measure after the third and fifth loads. Opening
+the sixth should release the second editor. Check that the first stays
+open, revisiting the second starts a fresh editor and all saved lengths
+survive.
+
 ## Deferred tab work
 
 Keep [two groups and their local layouts](../ui/TABS.md#work-side-by-side),
@@ -122,8 +182,6 @@ unsent text, the editor keeps that text visible and asks the author to copy
 it before closing the tab. **Should this warning also offer to save the text
 as a separate Markdown recovery copy?**
 
-Two related cases already support recovery copies. A revision conflict offers
-**Save recovery copy**. When external project changes block checkpoint import,
-**Save draft as recovery copy** can preserve a draft that Daena has received.
-The copy covers that version of the text. Later edits and independently
-changed fields still need to be saved or resolved.
+Compare the [existing recovery options](../ui/TABS.md#saving-and-recovery).
+Verify any proposed copy against the unsent text, including newer edits
+and independent field changes.

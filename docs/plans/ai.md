@@ -8,12 +8,15 @@ and Linux. Repeat the native checks on all three platforms for
 [AI contract](../ai/AI_INTEGRATION.md) and
 [ADR 0003](../adr/0003-ai-trust-privacy-and-proposals.md).
 
+For live prompt and editor behavior, run the [desktop AI cases](desktop-qa.md#ai-integration-desktop-qa)
+with synthetic content before treating automated checks as release evidence.
+
 ### AI-6 checks before release
 
 **Windows and Linux credential stores.** Run the following explicit check
 in an interactive session on each OS. It writes two unique synthetic keys,
 checks replacement and endpoint isolation, deletes both and verifies absence. It
-requires no provider account or network. It passed on macOS.
+requires no provider account or network.
 
 ```sh
 rtk cargo test -p daena --lib --locked --offline native_ai_credential_round_trip_and_removal -- --ignored
@@ -85,16 +88,46 @@ and synthetic text.
   a rejected second link. Check revision handoff, duplicate acceptance,
   tab changes and newer drafts after failure or a competing save.
 
+## Deferred retrieval and review changes
+
+- **Generation history.** Before keeping previews beyond their active
+  session, define opt-in local retention, expiry and deletion. Verify that
+  declined previews leave no persistent history by default.
+- **Declarative plugin actions.** First verify the
+  [request lifecycle](../ai/AI_INTEGRATION.md#94-streaming-transport).
+  For a character biography, declare a stable ID, title, target types and
+  views, task kind, AI and data grants, bounded context, output schema,
+  proposal target and optional guidance resource. Check that the broker
+  rejects missing grants and provider overrides. Confirm only an explicit
+  acceptance writes the biography through a revision-checked save.
+- **Consistency review.** Compare conflicting passages and related facts
+  within a selected scope. Require typed findings with accessible source
+  references. Change a source and verify the finding becomes stale.
+  Analysis alone must leave project content unchanged.
+
+- Consider an embedded approximate index only if measured vector scans
+  miss the performance target. Compare recall with exact cosine search
+  and verify deterministic rebuilds before changing the index.
+- Revisit plugin search only for a concrete use case. Define a scoped
+  retrieval result and test denied records and revoked access. Keep
+  provider access and raw vectors private to the host.
+
 ## Deferred image features
 
 Plan each feature separately from the [local ComfyUI workflow](../ai/AI_IMAGE_GENERATION.md).
 
-- provider-neutral plugin image capabilities
-- project visual profiles
-- image editing
-- reference images
-- vision analysis
-- image embeddings
+- **Plugin image proposals.** Define a provider-neutral grant such as
+  `ai.image.generate` and a scoped review flow. Reject undeclared context
+  and expired handles. Validate image type, hash and size before registering
+  an explicitly accepted asset.
+- **Visual profiles.** Decide whether portable `visualProfile` data belongs
+  in `project.json`. Define style, palette, influences, exclusions and
+  reference asset IDs. Check compatibility with older checkpoints and
+  exclude provider names, models, endpoints, seeds and credentials.
+- **Editing, reference images, vision analysis and image embeddings.**
+  Define asset-read scope for each operation and separate remote disclosure
+  before sending any bytes. Verify refusal, cancellation and temporary
+  result cleanup without altering the source asset.
 
 ## Agentic tools
 

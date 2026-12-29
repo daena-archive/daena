@@ -1,6 +1,6 @@
 # Lore Profile authoring
 
-[Current behavior](../lore/LORE_PROFILES.md#27-current-product) and
+[Current behavior](../lore/LORE_PROFILES.md#current-product) and
 [ADR 0006](../adr/0006-lore-profiles.md) remain authoritative. Desktop
 acceptance for LP1–LP5 remains open. The shared editor and Wiki use the
 same dated values for [Overview and progression](../lore/LORE_PROFILES.md#overview-and-progression).
@@ -29,7 +29,7 @@ reopening the project.
 
 ## Priorities for acceptance
 
-- Check [dated editing](../lore/LORE_PROFILES.md#24-data-integrity) against
+- Check [dated editing](../lore/LORE_PROFILES.md#data-integrity) against
   the old failure modes. Separate edits after 1158 must never create
   1159 and 1160 automatically. Verify actual transitions on each row.
 - Check that [field customization](../lore/LORE_PROFILES.md#customizing-fields)
@@ -49,8 +49,8 @@ partially allocated budgets.
 a D&D character using the suggested scores with live modifiers, redistributed
 Fantasy values, a blank Profile with a rank and a trait, and a custom Lore
 type with no matching preset. Reopen each. Check cancellation and a failed
-save. Reproduce the [reported picker timing case](../ADDRESSED_ISSUES.md)
-by selecting a custom preset immediately on open. A late load must never
+save. Reproduce the picker timing case
+by selecting a custom preset immediately on open and again after the list settles. A late load must never
 replace the explicit selection or typed values.
 
 ## LP2 · Read and change a Profile through time
@@ -59,13 +59,6 @@ Check the [Timeline flow](../lore/LORE_PROFILES.md#timeline) using LP1's
 value controls. Verify **Starting values**, **As of** and
 **Latest** above Overview, Values and History. Changing the viewing date
 only reads. Always display the active calendar and date when applicable.
-
-| Intent | Author action | Result |
-| --- | --- | --- |
-| Fix setup before history | Edit starting values | Save the baseline, with no dated row. |
-| Show growth or loss | Record change | Choose a date or dated event, edit multiple fields, review before → after, add an optional reason and save once. |
-| Fix a recorded mistake | Edit the history entry | Show the original date, source and affected fields. Update only that entry. |
-| Inspect a past chapter | Select a date or history entry | Reconstruct the values and derived results. Offer a clear return to Latest. |
 
 - From Latest, require a date or event. Check that an explicit viewing
   date or event preselects the right day, no year advances automatically
@@ -90,8 +83,21 @@ only reads. Always display the active calendar and date when applicable.
 save, two events and a manual entry on one date, invalid days, custom
 calendars, rapid date changes during saves, event moves, unlinking and
 deletion. Check reason-only edits, conflicting tabs and Cancel after Escape.
-Recheck [OBS-064 through OBS-068](../ADDRESSED_ISSUES.md), including
-removing and recreating one participant's Profile.
+Repeat the timing and participant regressions.
+
+- **OBS-064** Alternate years quickly, including 1158 and 1157. Keep the
+  selected year visible during entry. Changing only a reason must never
+  create a new history row.
+- **OBS-065** Tab out of Reason and press Escape on new and edited scores
+  in preset and custom Profiles. Cancel retains both fields. Reopen after
+  Save and Discard and check both scores and reasons.
+- **OBS-066** Save two participants in either order. Only the saved row
+  should refresh. Reopen and compare both.
+- **OBS-067** Remove and recreate one participant’s Profile. Verify both
+  events survive, only that participant's history and links disappear,
+  and the other participant's scores stay intact.
+- **OBS-068** Reject out-of-range scores at both limits. The field must
+  explain the error and revert. Step once and reopen a valid score.
 
 ## LP3 · Show strengths, weaknesses and development
 
@@ -121,19 +127,17 @@ and their exclusion from **Save as Preset**.
 ## LP4 · Edit the Profile or the project preset
 
 Check [field customization](../lore/LORE_PROFILES.md#customizing-fields) and
-[reusable defaults](../lore/LORE_PROFILES.md#14-user-defined-presets).
+[reusable defaults](../lore/LORE_PROFILES.md#user-defined-presets).
 Verify **Customize this Profile** alongside
 **Manage presets**. Show the target and scope in the title and save action.
 Make the library reachable without first creating a Profile. Opening it
 from setup preserves the in-progress draft.
 
-| Action | Scope and safeguards |
-| --- | --- |
-| Customize this Profile | Add, rename, reorder or hide fields locally. Preserve IDs on rename. Show dependent formulas and history before removal. Block incompatible changes to referenced fields and offer hiding instead. |
-| New preset or Duplicate | Open an unsaved draft from blank or a copy. Name, choose suggested types or universal, set genre and preview before saving. Offer **Use this preset** on return. |
-| Save as Preset | Copy structure and starting defaults. Review defaults explicitly if the origin changed or disappeared. Exclude personal progress, history, event links and reasons. |
-| Edit project preset | Preview the effect on future Profiles. Offer **Save as copy**. Existing Profiles retain all of their values, structure and rules. |
-| Restore bundled preset | Show differences from shipped defaults and confirm. Restore visibility. Bundled presets may be hidden. Only user presets may be deleted, with confirmation. |
+Compare a local edit, a new preset, a duplicate, **Save as Preset**,
+**Save as copy** and a bundled reset. Verify the scope, confirmation
+and fallback defaults against the [preset rules](../lore/LORE_PROFILES.md#presets).
+Check that removing a referenced field explains the dependency and
+offers hiding it instead.
 
 Check the grouped list, field editor and sample at narrow widths.
 Test keyboard reordering, duplication and draft undo. Edit ordered
@@ -148,12 +152,15 @@ edit a rank scale, create a formula by name and change the budget. Create
 two characters across a preset edit and restore. Only future copies should
 reflect each revision. Check invalid formulas, missing origins, hidden
 presets and a canceled reset. Verify all 16 bundled definitions
-load and create valid Profiles after adding a field to empty Custom. Retest OBS-069 and OBS-070.
+load and create valid Profiles after adding a field to empty Custom. For OBS-069, reject `Courage * 2`, explain the field ID
+syntax and accept `{attribute-courage} * 2`. Switch presets after a failure.
+For OBS-070, require a first attribute in Custom and check both single-field
+and multi-field creation.
 
 ## LP5 · Review the catalog and project defaults
 
 **Desktop acceptance remains open.** In a disposable Tauri project,
-verify the [catalog](../lore/LORE_PROFILES.md#81-preset-architecture)
+verify the [catalog](../lore/LORE_PROFILES.md#preset-catalog)
 and [project preferences](#project-preferences) at full width and 480 px.
 Check that authors can predict which setup, type and project each action
 will affect. Run the regression cases before considering further changes
@@ -170,7 +177,7 @@ to the templates.
   the preferred preset beyond the first 100 rows. Reopen the library.
   Expect no duplicate records, unchanged visibility and the right default.
 - **Catalog upgrades.** Verify unchanged, hidden, customized and divergent
-  copies against the [upgrade policy](../lore/LORE_PROFILES.md#82-bundled-and-user-presets).
+  copies against the [upgrade policy](../lore/LORE_PROFILES.md#preset-compatibility).
   Rename Strength to Might on unmarked legacy D&D, Fantasy and Sci-Fi
   copies. Confirm each edit survives alongside unchanged IDs and history.
 - **Suggestions.** Hide Custom on an unmatched overlay. Check that Colony /
@@ -272,11 +279,27 @@ drafts and accidental edits to other characters as release blockers.
    at every date. Explore dated pins only if authors need historical
    interpretations.
 
-**Later work.** Revisit [cross-character comparison](../lore/LORE_PROFILES.md#18-profile-comparison)
-after compatible scales can be matched reliably. Verify different dates
-and mismatched units. Keep [historical search](../lore/LORE_PROFILES.md#22-search-and-filtering)
-and [import and export](../lore/LORE_PROFILES.md#25-import--export) separate.
-Verify search against reconstructed values and interchange against stable
-IDs and formulas. Advanced progression rules and opt-in migration of existing
-Profiles require separate decisions about historical effects and conflict
-handling. Never propagate a preset edit silently.
+## Deferred features
+
+- **Cross-character comparison.** Define how to match fields, scales and
+  units first. Compare two entities at the same date and at different
+  dates. Flag mismatched units and missing scores.
+- **Historical search.** Once comparison rules are stable, test numeric
+  ranges, ordered ranks and trait text against reconstructed values. A
+  search for factions with Military Power above 80 in 500 AE must ignore
+  changes from 501 AE.
+- **Interchange.** Define how to resolve missing events and ID conflicts.
+  Round-trip an individual Profile without the original preset. Preserve
+  origin, customizations, values, history, Timeline links, formulas,
+  scales, traits and resources.
+- **Progression and event rules.** Agree on limits, increments, permitted
+  gains or losses and allowed event effects before offering automatic
+  calculations. Test multiple participants, conditions and resources
+  against backdated entries. Keep the cause author-controlled.
+- **Formula extensions.** Check the supported operations before expanding
+  them. For any new aggregates, rounding or conditions, specify missing
+  inputs and cycle handling and test old formulas unchanged.
+- **Preset migration.** Require explicit selection and a preview of
+  historical effects before applying a template revision to existing
+  Profiles. Test local customizations and concurrent changes. A preset
+  edit on its own must never migrate existing Profiles.

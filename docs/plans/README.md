@@ -9,6 +9,7 @@ deferred decisions. For current behavior, start with the
 
 | Plan | Next step |
 | --- | --- |
+| [Keyboard shortcuts](keyboard-shortcuts.md) | Prototype and test New tab remapping across native menus and bundled editors before adding extension commands and reviewed overrides. |
 | [Snapshots](snapshots.md#b3--recover-on-a-new-device) | Prove B3 recovery from a remote alone before adding incoming updates. |
 | [External import](external-import.md) | Identify the attachment that changed after validation and explain how to restart review. |
 | [Extensions](extensions.md#e7-operations) | Verify E7 registry rollout and finish E8 packaged release checks. |
@@ -22,6 +23,7 @@ deferred decisions. For current behavior, start with the
 
 | Plan | Next check |
 | --- | --- |
+| [Desktop QA](desktop-qa.md) | Reproduce the development reload and physical keyboard cases, then [retest Timeline and AI](desktop-qa.md#desktop-retest-scenarios). |
 | [Save reliability](save-reliability.md) | Run the Phase 5 failure and recovery matrix across platforms and filesystems. |
 | [Workspace and tabs](workspace-ux.md) | Retest paste and undo on a physical Mac keyboard, then verify split views and focus. |
 | [Writing Studio](writing-isolation.md) | Check editing, navigation, AI and shutdown together in packaged webviews. |
@@ -31,9 +33,6 @@ deferred decisions. For current behavior, start with the
 | [Maps usability](maps-ux.md) | Test editing, navigation and Studio layout together in real projects. |
 | [Map Canvas](map-canvas.md) | Compare in-place and full-pane editing, then check recovery, imports and printing. |
 | [Circulation](world-engine-circulation.md) | Verify transport, regional climate, streamlines and resource limits. Keep new solvers deferred. |
-
-For individual defects, see [open issues](../OBSERVED_ISSUES.md) and
-[desktop retests](../ADDRESSED_ISSUES.md#ready-for-desktop-retest).
 
 ## Deferred work
 

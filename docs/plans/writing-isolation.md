@@ -7,7 +7,7 @@ Check the isolated view and its grants (slice 1) before testing slices
 views. Repeat close and quit (3a) across desktop platforms.
 Follow the [Writing bridge rules](../plugins/PLUGIN_PLATFORM.md#bundled-editor-boundaries),
 [editor save contract](../storage/STORAGE.md#editor-saves) and
-[tab checks](../ui/TABS_DESKTOP.md#desktop-checks).
+[tab checks](workspace-ux.md#desktop-checks).
 
 1. **Editing and saving (2 and 5).** Create a manuscript with an opening
    note, then try a refused note save. Verify the entry remains and the

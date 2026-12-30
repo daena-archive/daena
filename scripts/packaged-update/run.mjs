@@ -65,22 +65,18 @@ function build(version) {
   return result;
 }
 
-async function exercise(installer, log, verifyRequests) {
-  let executable = installer;
-  if (mac) executable = path.join(installer, "Contents/MacOS/daena");
-  if (windows) {
-    run(installer, ["/S"], { timeout: 120000 });
-    executable = path.join(env.LOCALAPPDATA, product, "daena.exe");
-  }
-  const desktop = { ...env };
+async function launch(installer, log, verifyRequests, scenario) {
+  const executable = mac ? path.join(installer, "Contents/MacOS/daena") : installer;
+  const desktop = { ...env, DAENA_FIXTURE_CASE: scenario };
   if (platform === "linux") {
-    fs.chmodSync(installer, 0o755);
     for (const kind of ["DATA", "CACHE", "CONFIG", "STATE"]) desktop[`XDG_${kind}_HOME`] = path.join(work, kind);
   }
+  fs.writeFileSync(log, "");
   const child = spawn(executable, [], { cwd: work, env: desktop, stdio: "inherit" });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
   let failed;
   child.on("error", (error) => (failed = error));
-  const expected = ["rejected", "verified", "deferred", "confirmed", "reopened"];
+  const expected = scenario === "manual" ? ["manual"] : ["rejected", "verified", "deferred", "confirmed", "reopened"];
   let seen = 0;
   let original;
   try {
@@ -94,6 +90,11 @@ async function exercise(installer, log, verifyRequests) {
           console.log(version, step);
           original ??= pid;
           assert.equal(step, expected[seen]);
+          if (step === "manual") {
+            verifyRequests(0);
+            assert.equal(await exited, 0);
+            return;
+          }
           if (step === "rejected") verifyRequests(1);
           if (step === "verified" || step === "reopened") verifyRequests(2);
           assert.equal(version, step === "reopened" ? to : from);
@@ -111,8 +112,39 @@ async function exercise(installer, log, verifyRequests) {
     }
     throw Error("Timed out waiting for " + expected[seen]);
   } finally {
-    if (child.exitCode === null) child.kill();
+    if (child.exitCode === null && !failed) {
+      child.kill();
+      await exited;
+    }
   }
+}
+
+async function exercise(installer, log, verifyRequests) {
+  const manual = (file) => launch(file, log, verifyRequests, "manual");
+  if (mac) {
+    const alias = path.join(work, "alias");
+    fs.symlinkSync(path.dirname(installer), alias);
+    console.log("Checking a symlinked macOS launch path");
+    await manual(path.join(alias, path.basename(installer)));
+
+    console.log("Checking a read-only disk image");
+    const image = path.join(work, "fixture.dmg");
+    const mount = path.join(work, "mounted");
+    fs.mkdirSync(mount);
+    run("hdiutil", ["create", "-srcfolder", path.dirname(installer), "-format", "UDZO", "-volname", product, image]);
+    run("hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, image]);
+    try {
+      await manual(path.join(mount, path.basename(installer)));
+    } finally {
+      run("hdiutil", ["detach", mount]);
+    }
+  } else if (platform === "linux") {
+    fs.chmodSync(installer, 0o755);
+  } else {
+    run(installer, ["/S"], { timeout: 120000 });
+    installer = path.join(env.LOCALAPPDATA, product, "daena.exe");
+  }
+  await launch(installer, log, verifyRequests, "upgrade");
 }
 
 let server;

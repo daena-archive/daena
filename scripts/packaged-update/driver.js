@@ -30,6 +30,18 @@ async function exercise({ from, to, project, attachment }) {
   try {
     await see(".rail");
     const version = await invoke("app_version");
+    const scenario = await invoke("fixture_case");
+    if (scenario === "manual") {
+      check(version === from, "Unexpected starting version");
+      await settings();
+      await click(".update-actions button", "Check for update");
+      await see(".update-status", `v${to}`);
+      await see(".update-status", "can’t update in place");
+      await see(".update-actions button", "View release");
+      check(!document.querySelector(".transfer"), "Offered a download from a restricted installation");
+      await report("manual", true);
+      return;
+    }
     const saved = JSON.parse(localStorage.getItem("fixture"));
     if (version === to) {
       await see(".lifecycle-toast", `v${to} is now installed`);

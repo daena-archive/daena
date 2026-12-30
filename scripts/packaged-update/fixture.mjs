@@ -56,8 +56,17 @@ export function stage(root, work, origin, identifier, productName) {
   // process IDs in the same private directory even after the runner's child exits.
   const result = path.join(work, "progress.jsonl");
   const setup = "app_update::download::setup(app)?;";
+  const shell = path.join(native, "src/lib.rs");
+  const handler = ".invoke_handler(tauri::generate_handler![";
+  patch(shell, handler, handler + "fixture_case,");
+  fs.appendFileSync(shell, `
+    #[tauri::command]
+    fn fixture_case() -> String {
+      std::env::var("DAENA_FIXTURE_CASE").unwrap_or_default()
+    }
+  `);
   patch(
-    path.join(native, "src/lib.rs"),
+    shell,
     setup,
     setup +
       `
@@ -182,7 +191,9 @@ export function serve(server, origin, target, version, payload) {
   });
   const sequence = ["/feed", base + "updater.json", base + name];
   return (count) => {
-    if (count === 1) assert.deepEqual(requests.slice(0, sequence.length), sequence);
+    if (count === 0) {
+      assert.deepEqual(requests.splice(0), ["/feed"], "Manual fallback must not fetch a manifest or installer");
+    } else if (count === 1) assert.deepEqual(requests.slice(0, sequence.length), sequence);
     else assert.deepEqual(requests, [...sequence, ...sequence]);
   };
 }

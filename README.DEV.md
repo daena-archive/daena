@@ -61,8 +61,9 @@ using temporary credentials.
 
 ## Packaged update test
 
-Run [Packaged update](.github/workflows/packaged-update.yml) from GitHub
-Actions to test each native release target independently. On Apple Silicon
+The [Packaged update workflow](.github/workflows/packaged-update.yml) runs
+only on manual dispatch. Start it in GitHub Actions to test all five native
+release targets in one run. On Apple Silicon
 or a supported Linux desktop with the build dependencies and OpenSSL,
 run `rtk deno task test:packaged-update` locally. Allow the test windows
 to open and restart. Windows runs only on disposable GitHub-hosted runners
@@ -72,14 +73,15 @@ The test builds two prerelease versions in a temporary workspace, skipping
 one beta. It uses a separate app identifier, a temporary signing key and
 a local HTTPS feed. The test opens a disposable project, checks rejection
 of altered bytes, chooses **Later**, then installs the verified package
-from **Settings → Updates**. A new process must confirm the expected
+from **Settings → General → Updates**. A new process must confirm the expected
 version, reopen the project and retain its last edit, attachment, release
 channel and automatic-check consent.
 
 The test uses release builds with compiler optimizations disabled and a
 separate Cargo cache in `target/packaged-update`. It needs no release
-credentials and publishes nothing. It exercises a writable app bundle,
-NSIS installation or AppImage. Distribution through GitHub, OS publisher
+credentials and publishes nothing. On macOS it also checks that a launch
+through a symbolic link or from a read-only disk image offers manual
+downloads without fetching an installer. Distribution through GitHub, OS publisher
 checks and installation permission prompts need separate verification.
 
 ## Where to work

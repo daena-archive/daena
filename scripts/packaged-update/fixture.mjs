@@ -58,7 +58,38 @@ export function stage(root, work, origin, identifier, productName) {
   const setup = "app_update::download::setup(app)?;";
   const shell = path.join(native, "src/lib.rs");
   const handler = ".invoke_handler(tauri::generate_handler![";
-  patch(shell, handler, handler + "fixture_case,");
+  const windows = process.platform === "win32";
+  patch(shell, handler, handler + (windows ? "fixture_case,fixture_peer," : "fixture_case,"));
+  if (windows) {
+    // Run a second copy of this exact installed executable. Stop before
+    // WebView2 initialization so the peer never opens the test project.
+    const flag = JSON.stringify(path.join(work, "peer.running"));
+    patch(path.join(native, "src/main.rs"), "fn main() {", `fn main() {
+      if std::env::var_os("DAENA_FIXTURE_PEER").is_some() {
+        for _ in 0..600 {
+          if !std::path::Path::new(${flag}).exists() { return; }
+          std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        std::process::exit(1);
+      }`);
+    fs.appendFileSync(shell, `
+      #[tauri::command]
+      fn fixture_peer(start: bool) {
+        static PEER: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+        let mut peer = PEER.lock().unwrap();
+        if start {
+          std::fs::write(${flag}, b"").unwrap();
+          *peer = Some(std::process::Command::new(std::env::current_exe().unwrap())
+            .env("DAENA_FIXTURE_PEER", "1").spawn().unwrap());
+        } else {
+          let mut child = peer.take().unwrap();
+          assert!(child.try_wait().unwrap().is_none());
+          std::fs::remove_file(${flag}).unwrap();
+          assert!(child.wait().unwrap().success());
+        }
+      }
+    `);
+  }
   fs.appendFileSync(shell, `
     #[tauri::command]
     fn fixture_case() -> String {
@@ -94,6 +125,7 @@ export function stage(root, work, origin, identifier, productName) {
 
   const args = {
     ...versions(work),
+    windows,
     project: path.join(work, "FixtureStory"),
     attachment: path.join(work, "notes.txt"),
   };

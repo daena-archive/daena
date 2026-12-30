@@ -82,8 +82,11 @@ The test uses release builds with compiler optimizations disabled and a
 separate Cargo cache in `target/packaged-update`. It needs no release
 credentials and publishes nothing. On macOS it also checks that a launch
 through a symbolic link or from a read-only disk image offers manual
-downloads without fetching an installer. Distribution through GitHub, OS publisher
-checks and installation permission prompts need separate verification.
+downloads without fetching an installer. On Windows it starts another
+copy of the installed executable, checks that installation is blocked
+with the project still open, then closes the second copy and retries.
+Distribution through GitHub, OS publisher checks and installation
+permission prompts need separate verification.
 
 ## Where to work
 

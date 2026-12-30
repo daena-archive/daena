@@ -167,6 +167,10 @@ the [checkpoint](../storage/STORAGE.md#editor-saves) cannot finish, the
 project stays open. Resolve the problem and confirm installation again.
 The launcher skips project saves when no project is open.
 
+On Windows, save your work and close other copies of Daena before
+installing. If Daena detects another copy before closing the project,
+the project stays open and you can retry with the verified download.
+
 If installation fails after the project closes, Daena returns to the launcher
 with **View release** available in Updates. After restart, Daena confirms
 success only when the running version matches the verified version.

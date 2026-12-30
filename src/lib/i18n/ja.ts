@@ -89,6 +89,7 @@ export const ja = {
     installLauncherPrompt: "更新をインストールするために Daena を再起動します。「後で」を選ぶと、終了するまでダウンロードを保持します。",
     installingUpdate: "アップデートをインストールして再起動しています…",
     updateInterrupted: "インストールを中止しました。未保存の変更を確認してから、もう一度お試しください。",
+    updateOtherInstance: "ほかの Daena ウィンドウで作業を保存し、そのウィンドウを閉じてから、もう一度インストールをお試しください。",
     updateHandoff: "更新を開始できませんでした。リリースページから手動でダウンロードしてください。",
     updateInstalled: (tag: string) => `Daena Archive ${tag} に更新しました。`,
     incompleteTitle: "更新が完了していません",

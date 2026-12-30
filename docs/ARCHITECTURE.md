@@ -365,6 +365,11 @@ the host blocks new project commands, drains active commands and requires
 successful checkpoint and teardown of the reviewed project. A recovery
 copy or forced quit cannot authorize installation.
 
+Windows checks for another `daena.exe` before preparing the close and
+again before teardown. The NSIS installer and uninstaller also refuse to
+proceed while Daena is running. This protects drafts in other processes,
+including copies launched during handoff.
+
 Before handing the package to Tauri, Daena records the expected version in
 application data. Windows can exit during installer handoff. On macOS and
 Linux, Daena allows the successful installer to request restart through

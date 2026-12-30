@@ -88,6 +88,7 @@ const downloadStatus = $derived.by(() => {
   const copy = $messages.settings;
   if (!appUpdates.result?.newer || !offer) return "";
   if (appUpdates.installError === "handoff") return copy.updateHandoff;
+  if (appUpdates.installError === "otherInstance") return copy.updateOtherInstance;
   if (appUpdates.installError === "interrupted") return copy.updateInterrupted;
   if (offer.kind !== "available") return copy[offer.kind];
   switch (appUpdates.transfer) {

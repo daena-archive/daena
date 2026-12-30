@@ -77,6 +77,7 @@ async function launch(installer, log, verifyRequests, scenario) {
   let failed;
   child.on("error", (error) => (failed = error));
   const expected = scenario === "manual" ? ["manual"] : ["rejected", "verified", "deferred", "confirmed", "reopened"];
+  if (windows) expected.splice(expected.indexOf("confirmed"), 0, "blocked");
   let seen = 0;
   let original;
   try {

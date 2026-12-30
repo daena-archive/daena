@@ -1,6 +1,6 @@
 // Loaded only by the disposable app. Exercise the rendered Settings and close
 // dialogs so the test crosses the same IPC, save and restart boundaries as a user.
-async function exercise({ from, to, project, attachment }) {
+async function exercise({ from, to, project, attachment, windows }) {
   const invoke = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args);
   const report = (step, done = false) =>
     invoke("plugin:event|emit", { event: "fixture-progress", payload: { step, done } });
@@ -105,6 +105,20 @@ async function exercise({ from, to, project, attachment }) {
     await click(".transfer button", "Install and restart");
     await click(".dialog-cancel", "Later");
     await report("deferred");
+
+    if (windows) {
+      await invoke("fixture_peer", { start: true });
+      try {
+        await click(".transfer button", "Install and restart");
+        await click(".dialog-confirm", "Install and restart");
+        await see(".update-status.error", "Close other copies of Daena");
+        await see(".rail:not(.startup-rail)");
+        await see(".transfer button", "Install and restart");
+      } finally {
+        await invoke("fixture_peer", { start: false });
+      }
+      await report("blocked");
+    }
 
     await invoke("project_save_document", {
       input: { entity_id: saved.entityId, body: "Last edit", format: "markdown" },

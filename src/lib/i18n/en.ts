@@ -89,6 +89,7 @@ export const en = {
     installLauncherPrompt: "Daena will restart to install this update. Choose Later to keep the download until you quit.",
     installingUpdate: "Installing update and restarting…",
     updateInterrupted: "Installation stopped. Review any unsaved changes before trying again.",
+    updateOtherInstance: "Close other copies of Daena before installing. Save your work in those windows, close them and try again.",
     updateHandoff: "Daena couldn’t start the update. View the release to download it manually.",
     updateInstalled: (tag: string) => `Daena Archive ${tag} is now installed.`,
     incompleteTitle: "Update incomplete",

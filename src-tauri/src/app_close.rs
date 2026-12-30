@@ -596,9 +596,22 @@ pub(crate) fn app_close_cancel(window: tauri::Window) -> Result<(), String> {
 #[serde(tag = "kind", content = "message", rename_all = "camelCase")]
 pub(crate) enum InstallError {
     Interrupted,
+    #[cfg(target_os = "windows")]
+    OtherInstance,
     Stale,
     Close(String),
     Handoff,
+}
+
+fn check_install_ready<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), InstallError> {
+    if !installed_bundle(app) {
+        return Err(InstallError::Stale);
+    }
+    #[cfg(target_os = "windows")]
+    if !crate::app_update::install::windows::can_install() {
+        return Err(InstallError::OtherInstance);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -608,9 +621,10 @@ pub(crate) fn app_prepare_update<R: tauri::Runtime>(
     id: Uuid,
 ) -> Result<Uuid, InstallError> {
     crate::require_settings_shell(&webview).map_err(|_| InstallError::Stale)?;
-    if !downloads.verified(id) || !installed_bundle(webview.app_handle()) {
+    if !downloads.verified(id) {
         return Err(InstallError::Stale);
     }
+    check_install_ready(webview.app_handle())?;
     handshake()
         .prepare_update(id)
         .ok_or(InstallError::Interrupted)
@@ -650,9 +664,10 @@ fn run_update(
     let mut worker = start_close_worker();
     let downloads = app.state::<Downloads>();
     // The installation can move or become read-only during the save prompts.
-    if !downloads.verified(id) || !installed_bundle(&app) {
+    if !downloads.verified(id) {
         return Err(InstallError::Stale);
     }
+    check_install_ready(&app)?;
     let root = crate::current_info(app.state::<SharedCore>().inner())
         .map_err(InstallError::Close)?
         .map(|info| info.root);

@@ -100,6 +100,7 @@ const finished = [];
 let allowInstall = false;
 let prepare = async () => true;
 let rejectInstall;
+let rejectPrepare;
 let confirmations = 0;
 const host = {
   projectRoot: () => "/test/project",
@@ -122,6 +123,7 @@ window.__TAURI_INTERNALS__ = {
   invoke(command, args) {
     if (command === "app_prepare_update") {
       assert.deepEqual(Object.keys(args), ["id"]);
+      if (rejectPrepare) return Promise.reject(rejectPrepare);
       return Promise.resolve("ticket-" + tickets.push(args.id));
     }
     if (command === "app_cancel_install") {
@@ -416,13 +418,20 @@ await click("Install and restart");
 assert.equal(tickets.length, 0, "Later keeps the verified download available");
 assert.equal(updates.transfer, "verified");
 allowInstall = true;
+rejectPrepare = { kind: "otherInstance" };
+prepare = () => assert.fail("preflight must stop before editor teardown");
+await click("Install and restart");
+assert.match(target.textContent, /Close other copies of Daena/);
+assert.equal(updates.transfer, "verified");
+assert.equal(tickets.length, 0);
+rejectPrepare = null;
 let answer;
 prepare = () => new Promise((resolve) => (answer = resolve));
 await click("Install and restart");
 void updates.install();
 void updates.discard();
 await settle();
-assert.equal(confirmations, 2, "duplicate clicks cannot start a second confirmation");
+assert.equal(confirmations, 3, "duplicate clicks cannot start a second confirmation");
 assert.equal(installs.length, 0, "wait for the last editor");
 answer(false);
 await settle();
@@ -436,6 +445,16 @@ assert.deepEqual(installs.at(-1), { ticket: "ticket-2", projectRoot: "/test/proj
 assert.equal(finished.at(-1), false);
 assert.equal(updates.transfer, "verified");
 assert.match(status(), /Checkpoint conflict/);
+rejectInstall = { kind: "otherInstance" };
+await click("Install and restart");
+assert.equal(finished.at(-1), false, "another instance blocks installation before teardown");
+assert.equal(updates.transfer, "verified");
+assert.match(target.textContent, /Close other copies of Daena/);
+setDisplayLanguage("ja");
+await settle();
+assert.match(target.textContent, /ほかの Daena ウィンドウ/);
+setDisplayLanguage("en");
+await settle();
 rejectInstall = { kind: "handoff" };
 await click("Install and restart");
 assert.equal(finished.at(-1), true, "after teardown the launcher must be usable");
@@ -448,8 +467,8 @@ launcher.result = structuredClone(offer);
 launcher.transfer = "verified";
 await launcher.install();
 await launcher.install();
-assert.equal(installs.length, 3);
-assert.deepEqual(installs.at(-1), { ticket: "ticket-4", projectRoot: null });
+assert.equal(installs.length, 4);
+assert.deepEqual(installs.at(-1), { ticket: "ticket-5", projectRoot: null });
 assert.equal(launcher.installing, true, "no more clicks while restart is queued");
 updates.transfer = "verified";
 updates.installError = "";

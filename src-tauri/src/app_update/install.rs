@@ -9,6 +9,9 @@ use std::{
 
 use serde::Serialize;
 
+#[cfg(target_os = "windows")]
+pub(crate) mod windows;
+
 const MARKER: &str = "pending-app-update";
 
 pub(crate) struct Startup(Mutex<Option<Outcome>>);

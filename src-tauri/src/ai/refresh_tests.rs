@@ -62,6 +62,7 @@ impl EmbeddingProvider for &Recorder {
 #[test]
 fn automatic_refresh_coalesces_saves_and_tracks_import_delete_restore_and_close() {
     let directory = std::env::temp_dir().join(format!("ai-refresh-{}", Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
     {
         let core = crate::new_shared_core();
         let session = crate::current_session(&core).unwrap();
@@ -266,6 +267,7 @@ fn loopback_failure_waits_for_retry_and_reports_progress_without_touching_checkp
         Err(error) => panic!("{error}"),
     };
     let directory = std::env::temp_dir().join(format!("ai-retry-{}", Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
     {
         let core = crate::new_shared_core();
         let session = crate::current_session(&core).unwrap();

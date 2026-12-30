@@ -1682,6 +1682,7 @@ fn switching_projects_erases_old_deltas_proposals_and_evidence() {
 #[test]
 fn rebuild_checks_runtime_saves_and_profile_before_publication_and_recovers_from_index_loss() {
     let directory = std::env::temp_dir().join(format!("daena-ai-rebuild-{}", Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
     {
         let core = crate::new_shared_core();
         let session = crate::current_session(&core).unwrap();

@@ -7523,6 +7523,7 @@ fn plugin_backup_copy_restores_pre_migration_and_deleted_content_after_move() {
 #[test]
 fn plugin_backup_copy_rejects_unverified_files_without_publishing() {
     let parent = std::env::temp_dir().join(format!("daena-backup-reject-{}", Uuid::new_v4()));
+    std::fs::create_dir(&parent).unwrap();
     let root = parent.join("source");
     let store = ProjectStore::open_directory(&root).unwrap();
     let id = store

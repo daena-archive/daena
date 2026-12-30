@@ -43,6 +43,7 @@
     "tauri": "tauri",
     "test": "npm run test:unit && npm run test:plugins && npm run test:maps",
     "test:app-update": "node --experimental-strip-types scripts/app-update.test.mjs",
+    "test:packaged-update": "deno task build && node scripts/packaged-update/run.mjs",
     "test:ai-settings": "node --experimental-strip-types scripts/ai-settings.test.mjs && node scripts/ai-index-panel.test.mjs",
     "test:ai-stream": "node --experimental-strip-types scripts/ai-stream-state.test.mjs && node scripts/ai-writing-dialog.test.mjs",
     "test:external-import": "svelte-kit sync && node --experimental-strip-types scripts/external-import-mapping.test.ts && node scripts/external-import-dialog.test.mjs",

@@ -59,6 +59,29 @@ With Minisign, Deno and Node installed, run
 `rtk node scripts/updater-release.test.mjs` to check both release modes
 using temporary credentials.
 
+## Packaged update test
+
+Run [Packaged update](.github/workflows/packaged-update.yml) from GitHub
+Actions to test each native release target independently. On Apple Silicon
+or a supported Linux desktop with the build dependencies and OpenSSL,
+run `rtk deno task test:packaged-update` locally. Allow the test windows
+to open and restart. Windows runs only on disposable GitHub-hosted runners
+because the NSIS installer changes the registry.
+
+The test builds two prerelease versions in a temporary workspace, skipping
+one beta. It uses a separate app identifier, a temporary signing key and
+a local HTTPS feed. The test opens a disposable project, checks rejection
+of altered bytes, chooses **Later**, then installs the verified package
+from **Settings → Updates**. A new process must confirm the expected
+version, reopen the project and retain its last edit, attachment, release
+channel and automatic-check consent.
+
+The test uses release builds with compiler optimizations disabled and a
+separate Cargo cache in `target/packaged-update`. It needs no release
+credentials and publishes nothing. It exercises a writable app bundle,
+NSIS installation or AppImage. Distribution through GitHub, OS publisher
+checks and installation permission prompts need separate verification.
+
 ## Where to work
 
 Read the [architecture](docs/ARCHITECTURE.md) for shared boundaries,

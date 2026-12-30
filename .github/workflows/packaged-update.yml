@@ -1,0 +1,60 @@
+name: Packaged update
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    name: Upgrade ${{ matrix.target }}
+    timeout-minutes: 60
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-aarch64, runner: macos-15 }
+          - { target: windows-x86_64, runner: windows-2025 }
+          - { target: windows-aarch64, runner: windows-11-arm }
+          - { target: linux-x86_64, runner: ubuntu-22.04 }
+          - { target: linux-aarch64, runner: ubuntu-22.04-arm }
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev libdbus-1-dev pkg-config libfuse2 \
+            patchelf xdg-utils xvfb xauth dbus-x11
+
+      - name: Install frontend dependencies
+        run: deno install --node-modules-dir=auto
+
+      - name: Exercise signed upgrade and restart
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          test "${host%%-*}" = "${TARGET##*-}"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export WEBKIT_DISABLE_DMABUF_RENDERER=1
+            xvfb-run -a dbus-run-session -- deno task test:packaged-update "$TARGET"
+          else
+            deno task test:packaged-update "$TARGET"
+          fi

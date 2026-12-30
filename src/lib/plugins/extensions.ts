@@ -14,6 +14,7 @@ export interface ExtensionActions {
   catalogRefresh: CatalogRefresh;
   rememberTrigger: (button: HTMLButtonElement) => void;
   installFromPicker: () => Promise<void>;
+  retryAdmin: () => Promise<void>;
   refreshPluginRegistry: () => Promise<void>;
   installFromCatalog: (entry: PluginCatalogEntry) => Promise<void>;
   previewUpgrade: (plugin: PluginAdminEntry, version: string) => Promise<void>;

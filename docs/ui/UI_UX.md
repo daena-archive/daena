@@ -586,6 +586,12 @@ eligible card keeps its action while you install other extensions. Cancel
 leaves the extension installed and disabled. After approval the card shows
 **Enabled in this project**. Use **Installed** to turn it off or manage access.
 
+If Daena cannot refresh the project’s extension list, **Retry loading
+extensions** stays available even if you open and cancel another file
+review. A successful retry restores the action for the package you
+installed, including a file absent from Discover. It never installs the
+package again.
+
 ### Workspace layout
 
 In populated Lore, Writing, Timeline and Houses collections, the list fills

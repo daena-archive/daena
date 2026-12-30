@@ -200,6 +200,7 @@ interface Props {
   adminPlugins: PluginAdminEntry[] | null;
   missingPlugins: MissingProjectPlugin[];
   adminBusy: boolean;
+  adminError: string;
   pluginActionId: string | null;
   installing: InstallProgress;
   extensionNotice: ExtensionNotice | null;
@@ -449,6 +450,7 @@ let {
   adminPlugins,
   missingPlugins,
   adminBusy,
+  adminError,
   pluginActionId,
   installing,
   extensionNotice,
@@ -869,6 +871,7 @@ function observePanel(panel: HTMLElement) {
           {adminPlugins}
           {missingPlugins}
           {adminBusy}
+          {adminError}
           {pluginActionId}
           {installing}
           {extensionNotice}

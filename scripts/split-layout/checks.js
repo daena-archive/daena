@@ -938,6 +938,8 @@ async function checkExtensionActions() {
   };
   const second = { ...plugin, id: "maps", name: "Atlas".repeat(20) };
   const local = { ...plugin, id: "file-only", name: "Local notes" };
+  const failure = writable("");
+  const adminError = fromStore(failure);
   const plugins = writable([second]);
   const current = fromStore(plugins);
   const notice = writable(null);
@@ -964,6 +966,9 @@ async function checkExtensionActions() {
       get adminPlugins() {
         return current.current;
       },
+      get adminError() {
+        return adminError.current;
+      },
       get extensionNotice() {
         return feedback.current;
       },
@@ -978,6 +983,10 @@ async function checkExtensionActions() {
         rememberTrigger: (button) => (trigger = button),
         installFromCatalog: review,
         installFromPicker: () => review(local),
+        retryAdmin: () => {
+          plugins.set([plugin, local]);
+          failure.set("");
+        },
         togglePluginEnabled: review,
         previewUpgrade: (item, version) => (upgrade = [item.id, version]),
       },
@@ -1052,9 +1061,27 @@ async function checkExtensionActions() {
   await tick();
   check(!pane.querySelector(button) && !pane.querySelector(shortcut), "offered to enable a different package");
 
-  plugins.set([plugin, local]);
+  plugins.set(null);
+  notice.set(null);
+  failure.set("Could not refresh");
+  await tick();
+  check(!pane.querySelector(button) && get(shortcut).textContent.includes("Retry loading"), "stale project action");
+  click("header button");
+  click("dialog footer button");
+  await tick();
+  check(get(shortcut).textContent.includes("Retry loading"), "cancelling a file review lost retry");
   notice.set({ message: "Installed Local notes from file", installed: local });
   await tick();
+  check(get(shortcut).textContent.includes("Retry loading"), "install notice hid retry");
+  get(shortcut).focus();
+  click(shortcut);
+  await tick();
+  await tick();
+  check(get(button).textContent.includes("Enable in this project"), "retry did not restore the current project");
+  check(
+    document.activeElement === get(shortcut) && get(shortcut).textContent.includes("Enable"),
+    "retry lost the file shortcut",
+  );
   click(shortcut);
   check(requested === local.id && trigger === get(shortcut), "file installation shortcut lost the reviewed extension");
   await unmount(dialog);

@@ -6018,6 +6018,7 @@
   "Enable in this project": "このプロジェクトで有効にする",
   "Enable in this project · {0}": "このプロジェクトで有効にする · {0}",
   "Enabled in this project": "このプロジェクトで有効",
+  "Retry loading extensions": "拡張機能の読み込みを再試行",
   "The installed package could not be matched to this release. Check its details in Installed.": "インストール済みのパッケージがこのリリースと一致することを確認できませんでした。「インストール済み」で詳細を確認してください。",
   "Quarantined. Retry from Installed.": "隔離されています。「インストール済み」から再試行してください。",
   "This project uses v{0}.": "このプロジェクトは v{0} を使用しています。",

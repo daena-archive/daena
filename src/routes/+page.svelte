@@ -761,6 +761,7 @@ let providerGeneration = 0;
 let adminPlugins = $state<PluginAdminEntry[] | null>(null);
 let missingPlugins = $state<MissingProjectPlugin[]>([]);
 let adminBusy = $state(false);
+let adminError = $state("");
 let pluginActionId = $state<string | null>(null);
 let installing = $state<InstallProgress>(null);
 let installReview = $state<{ path: string; review: PluginPackageReview; downloaded: boolean } | null>(null);
@@ -5156,10 +5157,15 @@ async function loadThemePacks() {
     applyCurrentAppearance();
   }
 }
-async function refreshAdmin() {
+async function reloadExtensionState() {
+  await refreshAdmin({ reloadModules: true });
+}
+async function refreshAdmin({ reloadModules = false } = {}) {
   adminBusy = true;
   try {
     const view = await project.adminView();
+    if (reloadModules) modules = await project.listModuleManifests();
+    adminError = "";
     adminPlugins = view.plugins;
     installedLocalizations = view.plugins.filter((plugin) => plugin.localization);
     missingPlugins = view.missing;
@@ -5180,10 +5186,10 @@ async function refreshAdmin() {
     }
     return view.plugins;
   } catch (cause) {
-    if (loc.showSettings && loc.settingsSurface === "project" && loc.projectSection === "extensions") {
-      extensionNotice = { message: friendlyError(cause), error: true };
-    } else {
-      error = friendlyError(cause);
+    adminPlugins = null;
+    adminError = friendlyError(cause);
+    if (!loc.showSettings || loc.settingsSurface !== "project" || loc.projectSection !== "extensions") {
+      error = adminError;
     }
   } finally {
     adminBusy = false;
@@ -5546,13 +5552,11 @@ async function confirmReviewedInstall() {
   installing = { id: review.pluginId, version: review.version, publisher: review.publisher, digest: review.digest };
   try {
     const installed = await project.installPlugin(path, review);
-    const plugins = await refreshAdmin();
-    modules = await project.listModuleManifests();
-    if (!plugins) return; // Keep the refresh error instead of suggesting an action from stale project state.
     extensionNotice = {
       message: $ui("Installed {0} v{1} in your profile.", review.name, installed.version),
       installed,
     };
+    await reloadExtensionState();
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
@@ -5578,9 +5582,10 @@ async function confirmUpgrade() {
   upgradeBusy = true;
   try {
     await project.upgradePlugin(preview.entry.id, preview.version, preview.plan.consent.requiresRenewal);
-    await refreshAdmin();
+    const plugins = await refreshAdmin();
     upgradePreview = null;
     modules = await project.listModuleManifests();
+    if (!plugins) return;
     extensionNotice = {
       message: $ui(
         "Upgraded {0} to {1}.",
@@ -5728,7 +5733,7 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
           await project.enableModule(plugin.id, granted);
           modules = await project.listModuleManifests();
           await reconcileModules();
-          await refreshAdmin();
+          if (!(await refreshAdmin())) return;
           extensionNotice = {
             message: $ui("Enabled {0} in this project.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
           };
@@ -5806,6 +5811,7 @@ function resetProjectSessionState() {
   projectStatusEpoch += 1;
   modules = [];
   adminPlugins = null;
+  adminError = "";
   extensionNotice = null;
   extensionTrigger = null;
   missingPlugins = [];
@@ -6538,6 +6544,7 @@ function locationActions(loc: LocationStore) {
         extensionTrigger = button;
       },
       installFromPicker,
+      retryAdmin: reloadExtensionState,
       refreshPluginRegistry,
       installFromCatalog,
       previewUpgrade,
@@ -7384,6 +7391,7 @@ function panelId(group: ShellTabGroup) {
             {adminPlugins}
             {missingPlugins}
             {adminBusy}
+            {adminError}
             {pluginActionId}
             {installing}
             {extensionNotice}

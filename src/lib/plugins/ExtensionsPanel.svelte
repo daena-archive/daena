@@ -48,6 +48,7 @@ let {
   adminPlugins,
   missingPlugins,
   adminBusy,
+  adminError,
   pluginActionId,
   installing,
   extensionNotice,
@@ -61,6 +62,7 @@ let {
   adminPlugins: PluginAdminEntry[] | null;
   missingPlugins: MissingProjectPlugin[];
   adminBusy: boolean;
+  adminError: string;
   pluginActionId: string | null;
   installing: InstallProgress;
   extensionNotice: ExtensionNotice | null;
@@ -133,6 +135,16 @@ async function switchExtension(plugin: PluginAdminEntry, button: HTMLButtonEleme
   // A state filter can remove the focused switch as soon as the project updates.
   if (!button.isConnected && panel?.isConnected && document.activeElement === document.body) {
     panel.querySelector<HTMLSelectElement>(".filters select")?.focus();
+  }
+}
+
+async function retryAdmin() {
+  if (busy) return;
+  await actions.retryAdmin();
+  await tick();
+  if (panel?.isConnected && document.activeElement === document.body) {
+    const next = panel.querySelector<HTMLButtonElement>("[data-extension-action] button:enabled");
+    (next ?? panel.querySelector<HTMLButtonElement>('[aria-pressed="true"]'))?.focus();
   }
 }
 
@@ -220,6 +232,12 @@ async function openLink(url: string) {
               : $ui("Loading extensions…")}
       </p>
     {:else}
+      {#if adminError}
+        <div class="note row warning">
+          <span>{adminError}</span>
+          <button onclick={retryAdmin}>{$ui("Retry loading extensions")}</button>
+        </div>
+      {/if}
       {#if extensionNotice}
         {@const release = extensionNotice.installed}
         {@const plugin = release && plugins.find((p) => p.id === release.id)}

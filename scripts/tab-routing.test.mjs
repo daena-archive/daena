@@ -998,4 +998,56 @@ for (const failure of ["save", "prune", null]) {
     assert.match(route.error, /re-enabled/);
   } else assert.deepEqual(calls, ["disable", "save", "prune", "disabled", "reconcile"]);
 }
+// A local install has no Discover card to fall back to if the project refresh fails.
+{
+  const installed = { id: "local.notes", version: "1.0.0", publisher: "Local", digest: "a".repeat(64) };
+  let installs = 0;
+  let failure = "admin";
+  const route = shell(
+    ["installFromPicker", "confirmReviewedInstall", "closeInstallReview", "refreshAdmin", "reloadExtensionState"],
+    {
+      loc: { showSettings: true, settingsSurface: "project", projectSection: "extensions" },
+      friendlyError: (error) => error.message,
+      collectInstalledThemePacks: () => [],
+      applyCurrentAppearance() {},
+      registryBusy: false,
+      project: {
+        pickPluginPackage: async () => "notes.daenaplugin",
+        reviewPlugin: async () => ({ ...installed, pluginId: installed.id, name: "Notes" }),
+        installPlugin: async () => {
+          installs++;
+          return installed;
+        },
+        adminView: async () => {
+          if (failure === "admin") throw Error("Cannot list extensions");
+          return { plugins: [installed], missing: [] };
+        },
+        listModuleManifests: async () => {
+          if (failure === "modules") throw Error("Cannot list modules");
+          return [installed];
+        },
+        pluginRegistryCatalog: async () => ({ cached: false }),
+      },
+    },
+  );
+  await route.installFromPicker();
+  await route.confirmReviewedInstall();
+  assert.equal(route.adminError, "Cannot list extensions");
+  assert.equal(route.adminPlugins, null);
+  assert.equal(route.extensionNotice.installed.digest, installed.digest);
+  await route.installFromPicker();
+  await route.closeInstallReview();
+  assert.equal(route.adminError, "Cannot list extensions");
+  assert.equal(route.extensionNotice.installed.id, installed.id);
+  failure = "modules";
+  await route.reloadExtensionState();
+  assert.equal(route.adminError, "Cannot list modules");
+  assert.equal(route.adminPlugins, null);
+  failure = null;
+  await route.reloadExtensionState();
+  assert.equal(route.adminError, "");
+  assert.equal(route.adminPlugins[0].id, installed.id);
+  assert.equal(route.extensionNotice.installed.digest, installed.digest);
+  assert.equal(installs, 1);
+}
 console.log("tab routing checks passed");

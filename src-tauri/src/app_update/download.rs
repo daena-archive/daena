@@ -207,13 +207,41 @@ enum Phase {
     #[default]
     Idle,
     Running(oneshot::Sender<()>),
-    Verified {
-        _update: Box<Update>,
-        _bytes: Vec<u8>,
-    },
+    Verified(VerifiedUpdate),
+}
+
+pub(crate) struct VerifiedUpdate {
+    update: Box<Update>,
+    bytes: Vec<u8>,
+}
+
+impl VerifiedUpdate {
+    pub(crate) fn version(&self) -> &str {
+        &self.update.version
+    }
+
+    pub(crate) fn install(self) -> tauri_plugin_updater::Result<()> {
+        self.update.install(self.bytes)
+    }
 }
 
 impl Downloads {
+    pub(crate) fn verified(&self, id: Uuid) -> bool {
+        let slot = self.slot.lock().unwrap();
+        slot.id == id && matches!(slot.phase, Phase::Verified(_))
+    }
+
+    pub(crate) fn take_verified(&self, id: Uuid) -> Option<VerifiedUpdate> {
+        let mut slot = self.slot.lock().unwrap();
+        if slot.id != id || !matches!(slot.phase, Phase::Verified(_)) {
+            return None;
+        }
+        let Phase::Verified(package) = std::mem::take(&mut *slot).phase else {
+            unreachable!()
+        };
+        Some(package)
+    }
+
     pub(super) fn begin_check(&self, channel: UpdateChannelPreference) -> Uuid {
         let id = Uuid::new_v4();
         *self.slot.lock().unwrap() = Slot {
@@ -293,10 +321,10 @@ impl Downloads {
         match result {
             Ok((update, bytes)) => {
                 let tag = format!("v{}", update.version);
-                slot.phase = Phase::Verified {
-                    _update: Box::new(update),
-                    _bytes: bytes,
-                };
+                slot.phase = Phase::Verified(VerifiedUpdate {
+                    update: Box::new(update),
+                    bytes,
+                });
                 Ok(tag)
             }
             Err(error) => {

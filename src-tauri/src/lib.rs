@@ -146,13 +146,13 @@ fn wait_for_project_commands() {
 }
 
 struct CloseWorkerGuard {
-    destroy_scheduled: bool,
+    exit_scheduled: bool,
 }
 
 impl Drop for CloseWorkerGuard {
     fn drop(&mut self) {
         ON_CLOSE_THREAD.with(|flag| flag.set(false));
-        if !self.destroy_scheduled {
+        if !self.exit_scheduled {
             app_close::abandon_close();
         }
     }
@@ -698,6 +698,7 @@ fn settings_update(
     update: AppSettingsUpdate,
 ) -> Result<AppSettings, String> {
     require_settings_shell(&webview)?;
+    let _guard = begin_project_command()?;
     if let Some(patch) = update.ai.as_ref().and_then(|ai| ai.provider.as_ref()) {
         if patch.expected.is_none()
             || patch.id.is_some()
@@ -797,6 +798,7 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| error.to_string())?;
+            app.manage(app_update::install::Startup::read(&app_data));
             if let Ok(cache) = app.path().app_cache_dir() {
                 let _ = daena_core::cleanup_snapshot_cache(&cache.join("snapshot-readers"));
             }
@@ -890,6 +892,10 @@ pub fn run() {
             app_update::app_check_update,
             app_update::download::app_download_update,
             app_update::download::app_cancel_update,
+            app_update::install::app_update_outcome,
+            app_close::app_prepare_update,
+            app_close::app_cancel_install,
+            app_close::app_install_update,
             settings_get,
             settings_update,
             plugin_appearance_sync,

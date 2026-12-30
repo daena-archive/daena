@@ -28,6 +28,13 @@ export function cancelUpdate(id: string, retry = false) {
   return invoke<string | null>("app_cancel_update", { id, retry });
 }
 
+export const updateInstall = {
+  prepare: (id: string) => invoke<string>("app_prepare_update", { id }),
+  cancel: (ticket: string) => invoke<void>("app_cancel_install", { ticket }),
+  start: (ticket: string, projectRoot: string | null) => invoke<void>("app_install_update", { ticket, projectRoot }),
+  outcome: () => invoke<{ installed: boolean; expected: string | null } | null>("app_update_outcome"),
+};
+
 export function normalizeUpdateChannelPreference(value: unknown): UpdateChannelPreference {
   return value === "stable" || value === "beta" || value === "alpha" || value === "auto" ? value : "auto";
 }

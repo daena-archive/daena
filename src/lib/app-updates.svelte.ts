@@ -4,6 +4,7 @@ import {
   downloadUpdate,
   openDownloadPage,
   readUpdateChannelPreference,
+  updateInstall,
   type AppUpdateCheck,
   type DownloadProgress,
   type UpdateChannelPreference,
@@ -25,8 +26,17 @@ function timestamp(key: string) {
   return Number.isSafeInteger(value) && value > 0 && value <= 8.64e15 ? value : 0;
 }
 
+type InstallHost = {
+  confirm: (tag: string) => Promise<boolean>;
+  projectRoot: () => string | null;
+  prepare: () => Promise<boolean>;
+  finish: (closed: boolean) => void;
+};
+
 /** One per shell, including the launcher and all Settings tabs. */
 export class AppUpdates {
+  constructor(private readonly host?: InstallHost) {}
+
   channel = $state(readUpdateChannelPreference());
   enabled = $state(read("enabled") === "true");
   storageError = $state(false);
@@ -36,6 +46,8 @@ export class AppUpdates {
   lastSuccess = $state(timestamp("last-success"));
   limitedUntil = $state(0);
   notice = $state("");
+  installing = $state(false);
+  installError = $state<"interrupted" | "handoff" | "">("");
   transfer = $state<"idle" | "running" | "cancelling" | "cancelled" | "network" | "verification" | "missing" | "stale" | "verified">("idle");
   progress = $state<DownloadProgress | null>(null);
   locked = $derived(this.transfer === "running" || this.transfer === "cancelling" || this.transfer === "verified");
@@ -86,6 +98,54 @@ export class AppUpdates {
     if (offer?.kind === "available") void cancelUpdate(offer.id).catch(() => {});
     this.transfer = "idle";
     this.progress = null;
+    this.installError = "";
+  }
+
+  async install() {
+    const result = this.result;
+    const offer = result?.download;
+    if (!this.host || !result || offer?.kind !== "available" || this.transfer !== "verified" || this.installing) return;
+    this.installing = true;
+    this.installError = "";
+    this.error = "";
+    const attempt = this.attempt;
+    const root = this.host.projectRoot();
+    let ticket: string | undefined;
+    let prepared = false;
+    let closed = false;
+    let started = false;
+    try {
+      if (!(await this.host.confirm(result.latest)) || attempt !== this.attempt) return;
+      ticket = await updateInstall.prepare(offer.id);
+      if (attempt !== this.attempt || root !== this.host.projectRoot()) return;
+      prepared = await this.host.prepare();
+      if (!prepared || root !== this.host.projectRoot() || attempt !== this.attempt) {
+        this.installError = "interrupted";
+        return;
+      }
+      await updateInstall.start(ticket, root);
+      // Remain frozen while the native run loop processes the restart.
+      started = true;
+    } catch (cause) {
+      if (attempt !== this.attempt) return;
+      const kind = cause && typeof cause === "object" && "kind" in cause ? cause.kind : null;
+      if (kind === "handoff") {
+        closed = true;
+        this.transfer = "stale";
+        this.installError = "handoff";
+      } else if (kind === "stale") {
+        this.transfer = "stale";
+      } else {
+        this.installError = "interrupted";
+        if (cause && typeof cause === "object" && "message" in cause) this.error = String(cause.message);
+      }
+    } finally {
+      if (!started) {
+        if (ticket) await updateInstall.cancel(ticket).catch(() => {});
+        this.installing = false;
+        if (prepared) this.host.finish(closed);
+      }
+    }
   }
 
   async download() {
@@ -112,6 +172,8 @@ export class AppUpdates {
   }
 
   async discard() {
+    if (this.installing) return;
+    this.installError = "";
     const offer = this.result?.download;
     if (offer?.kind !== "available" || (this.transfer !== "running" && this.transfer !== "verified")) return;
     const completed = this.transfer === "verified";
@@ -149,7 +211,7 @@ export class AppUpdates {
   }
 
   async check(automatic = false) {
-    if (this.pending || this.locked) return;
+    if (this.pending || this.locked || this.installing) return;
     const now = Date.now();
     if (automatic) {
       if (!this.enabled) return;
@@ -173,6 +235,7 @@ export class AppUpdates {
     this.transfer = "idle";
     this.progress = null;
     this.pending = automatic ? "automatic" : "manual";
+    this.installError = "";
     this.error = "";
     this.limitedUntil = 0;
     this.result = null;

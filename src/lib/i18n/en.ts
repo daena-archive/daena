@@ -84,6 +84,17 @@ export const en = {
     stale: "This download is no longer available. Check for updates again.",
     verified: (tag: string) => `${tag} downloaded and verified. Daena keeps it in memory until you quit.`,
     discardUpdate: "Discard download",
+    installUpdate: "Install and restart",
+    later: "Later",
+    installTitle: (tag: string) => `Install Daena Archive ${tag}?`,
+    installPrompt: "Daena will save your work, close the open project and restart. Choose Later to keep the download until you quit.",
+    installLauncherPrompt: "Daena will restart to install this update. Choose Later to keep the download until you quit.",
+    installingUpdate: "Installing update and restarting…",
+    updateInterrupted: "Installation stopped. Review any unsaved changes before trying again.",
+    updateHandoff: "Daena couldn’t start the update. View the release to download it manually.",
+    updateInstalled: (tag: string) => `Daena Archive ${tag} is now installed.`,
+    incompleteTitle: "Update incomplete",
+    incompleteUpdate: (version: string) => `Daena is running v${version}. The last update couldn’t be confirmed. You can download it manually from GitHub.`,
     updateAvailable: (version: string, channel: string | null) =>
       `Update available: ${version}${channel ? ` (${channel.toLowerCase()})` : ""}`,
     upToDate: (version: string, channel: string | null) =>

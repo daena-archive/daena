@@ -148,14 +148,21 @@ fn plugin_webview_cannot_use_a_live_handle() {
         .manage(downloads)
         .invoke_handler(tauri::generate_handler![
             app_download_update,
-            app_cancel_update
+            app_cancel_update,
+            crate::app_close::app_prepare_update,
+            crate::app_close::app_cancel_install
         ])
         .build(mock_context(noop_assets()))
         .unwrap();
     let plugin = tauri::WebviewWindowBuilder::new(&app, "plugin-example", Default::default())
         .build()
         .unwrap();
-    for cmd in ["app_download_update", "app_cancel_update"] {
+    for cmd in [
+        "app_download_update",
+        "app_cancel_update",
+        "app_prepare_update",
+        "app_cancel_install",
+    ] {
         tauri::test::assert_ipc_response(
             &plugin,
             tauri::webview::InvokeRequest {
@@ -164,12 +171,18 @@ fn plugin_webview_cannot_use_a_live_handle() {
                 error: tauri::ipc::CallbackFn(1),
                 url: "tauri://localhost".parse().unwrap(),
                 body: tauri::ipc::InvokeBody::Json(
-                    json!({"id":id,"progress":"__CHANNEL__:4","retry":false}),
+                    json!({"id":id,"ticket":id,"progress":"__CHANNEL__:4","retry":false}),
                 ),
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.into(),
             },
-            Err("stale"),
+            Err(
+                if cmd == "app_prepare_update" || cmd == "app_cancel_install" {
+                    json!({"kind":"stale"})
+                } else {
+                    json!("stale")
+                },
+            ),
         );
     }
     assert!(app.state::<Downloads>().start(id).is_ok());
@@ -250,7 +263,11 @@ async fn signed_download_and_manifest_binding() {
     assert_eq!(bytes, PAYLOAD.as_bytes());
     assert_eq!(downloads.finish(id, Ok((update, bytes))).unwrap(), "v1.2.3");
     assert!(matches!(downloads.start(id), Err(Failure::Busy)));
-    downloads.cancel(id, false);
+    assert!(downloads.verified(id));
+    assert!(downloads.take_verified(Uuid::new_v4()).is_none());
+    let package = downloads.take_verified(id).unwrap();
+    assert_eq!(package.version(), "1.2.3");
+    assert!(downloads.take_verified(id).is_none());
     assert!(matches!(downloads.start(id), Err(Failure::Stale)));
 }
 

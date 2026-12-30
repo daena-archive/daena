@@ -352,6 +352,19 @@ Apple silicon app bundle, Windows NSIS installation or Linux AppImage.
 Windows and Linux support x86-64 and ARM64. Other builds and releases
 without a matching package retain manual downloads.
 
+Installation requires a single-use request from the main shell bound to
+the verified download. A concurrent Quit supersedes a pending request
+and can only close the app. After the [editor checks](storage/STORAGE.md#editor-saves),
+the host blocks new project commands, drains active commands and requires
+successful checkpoint and teardown of the reviewed project. A recovery
+copy or forced quit cannot authorize installation.
+
+Before handing the package to Tauri, Daena records the expected version in
+application data. Windows can exit during installer handoff. On macOS and
+Linux, Daena allows the successful installer to request restart through
+the normal exit handler. The next launch consumes the version record
+once to report the [update result](ui/UI_UX.md#application-updates).
+
 **Project Center → Snapshots** provides optional Git history for portable
 files. Before committing, the Rust core flushes saved changes, validates
 the checkpoint, rejects unresolved conflicts and presents the exact staging

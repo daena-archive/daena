@@ -93,7 +93,25 @@ const day = 86_400_000;
 let now = Date.UTC(2026, 0, 1);
 const realNow = Date.now;
 Date.now = () => now;
-const updates = new AppUpdates();
+const installs = [];
+const tickets = [];
+const aborted = [];
+const finished = [];
+let allowInstall = false;
+let prepare = async () => true;
+let rejectInstall;
+let confirmations = 0;
+const host = {
+  projectRoot: () => "/test/project",
+  confirm: async (tag) => {
+    confirmations++;
+    assert.equal(tag, available.latest);
+    return allowInstall;
+  },
+  prepare: () => prepare(),
+  finish: (closed) => finished.push(closed),
+};
+const updates = new AppUpdates(host);
 const checks = [];
 const opened = [];
 const downloads = [];
@@ -102,6 +120,18 @@ let failOpen = true;
 window.__TAURI_INTERNALS__ = {
   transformCallback: () => 1,
   invoke(command, args) {
+    if (command === "app_prepare_update") {
+      assert.deepEqual(Object.keys(args), ["id"]);
+      return Promise.resolve("ticket-" + tickets.push(args.id));
+    }
+    if (command === "app_cancel_install") {
+      aborted.push(args.ticket);
+      return Promise.resolve();
+    }
+    if (command === "app_install_update") {
+      installs.push(args);
+      return rejectInstall ? Promise.reject(rejectInstall) : Promise.resolve();
+    }
     if (command === "app_download_update") {
       assert.deepEqual(Object.keys(args), ["id", "progress"]);
       return new Promise((resolve, reject) => downloads.push({ ...args, resolve, reject }));
@@ -356,6 +386,48 @@ settings = mount(Settings, { target, props });
 await settle();
 assert.match(target.textContent, /v0.1.0-beta.2 downloaded and verified/);
 assert.equal(button("Check for update").disabled, true);
+await click("Install and restart");
+assert.equal(tickets.length, 0, "Later keeps the verified download available");
+assert.equal(updates.transfer, "verified");
+allowInstall = true;
+let answer;
+prepare = () => new Promise((resolve) => (answer = resolve));
+await click("Install and restart");
+void updates.install();
+void updates.discard();
+await settle();
+assert.equal(confirmations, 2, "duplicate clicks cannot start a second confirmation");
+assert.equal(installs.length, 0, "wait for the last editor");
+answer(false);
+await settle();
+assert.deepEqual(aborted, ["ticket-1"]);
+assert.equal(installs.length, 0);
+assert.match(target.textContent, /Installation stopped/);
+prepare = async () => true;
+rejectInstall = { kind: "close", message: "Checkpoint conflict" };
+await click("Install and restart");
+assert.deepEqual(installs.at(-1), { ticket: "ticket-2", projectRoot: "/test/project" });
+assert.equal(finished.at(-1), false);
+assert.equal(updates.transfer, "verified");
+assert.match(status(), /Checkpoint conflict/);
+rejectInstall = { kind: "handoff" };
+await click("Install and restart");
+assert.equal(finished.at(-1), true, "after teardown the launcher must be usable");
+assert.match(target.textContent, /download it manually/);
+assert.equal(button("Install and restart"), undefined);
+assert.equal(button("View release").disabled, false);
+rejectInstall = null;
+const launcher = new AppUpdates({ ...host, projectRoot: () => null });
+launcher.result = structuredClone(offer);
+launcher.transfer = "verified";
+await launcher.install();
+await launcher.install();
+assert.equal(installs.length, 3);
+assert.deepEqual(installs.at(-1), { ticket: "ticket-4", projectRoot: null });
+assert.equal(launcher.installing, true, "no more clicks while restart is queued");
+updates.transfer = "verified";
+updates.installError = "";
+await settle();
 await click("Discard download");
 await click("Download update");
 await click("Stable");

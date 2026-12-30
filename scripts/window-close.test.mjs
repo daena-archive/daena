@@ -92,10 +92,15 @@ assert.match(
 );
 assert.match(
   prepare,
-  /closingWebviews = true;\s*await closeNativePluginWebviews\(\);[\s\S]*?approved = locations\.draftsClean\(\);[\s\S]*?return approved;/,
+  /closingWebviews = true;\s*const closed = await closeNativePluginWebviews\(\);[\s\S]*?approved = locations\.draftsClean\(\)[\s\S]*?return approved;/,
   "flush debounced edits after the last asynchronous step before allowing a reset or exit",
 );
 assert.match(prepare, /if \(!approved\) closingWebviews = false;/);
+assert.match(prepare, /if \(!closed && appUpdates\.installing\) return false;/);
+const update = between(page, "async function prepareUpdateInstall()", "\n}\n");
+assert.match(update, /if \(ready && !\(await prepareProjectClose\(\)\)\) return false;[\s\S]*closingWebviews = true;[\s\S]*projectTransitionBusy = true;/);
+assert.doesNotMatch(update, /appCloseAfterFailedSave|appCloseConfirm/);
+assert.match(handler, /if \(appUpdates\.installing\) \{[\s\S]*appCloseCancel\(\)[\s\S]*?return;/);
 assert.match(page, /inert=\{finalizingClose \|\| closingWebviews \|\| entityEditDialog !== null\}/);
 assert.match(
   prepare,

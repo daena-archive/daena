@@ -20,8 +20,10 @@ use tauri::{ExitRequestApi, Manager};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
+use uuid::Uuid;
 
 use crate::ai::SharedAiRuntime;
+use crate::app_update::{download::Downloads, install::handoff};
 use crate::image_generation::SharedImageGeneration;
 use crate::project_commands::close_project_for_app;
 use crate::watcher::SharedProjectWatcher;
@@ -33,13 +35,14 @@ use crate::{
 /// How long a held close request waits for the shell to acknowledge it before asking the author.
 pub(crate) const CLOSE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Set just before a confirmed close destroys the main window. The exit that follows (the last window going
-/// away) was asked for by this module, so it must not be routed back into a close.
+/// Set just before destroying the main window or requesting a verified
+/// installer restart. Neither exit should be routed back into a close.
 static EXIT_FROM_CONFIRMED_CLOSE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Idle,
+    PreparingUpdate { id: Uuid, ticket: Uuid },
     Pending,
     InProgress,
 }
@@ -69,7 +72,9 @@ impl CloseHandshake {
     /// Records a close request. Returns the generation for the fallback timer, or `None` when a close is
     /// already pending or in progress, in which case the caller only keeps the window open.
     pub(crate) fn request(&mut self) -> Option<u64> {
-        if self.stage != Stage::Idle {
+        // A real Quit supersedes an outstanding update prompt/save. Even
+        // the native fallback can then authorize only an ordinary exit.
+        if !matches!(self.stage, Stage::Idle | Stage::PreparingUpdate { .. }) {
             return None;
         }
         self.generation += 1;
@@ -77,6 +82,34 @@ impl CloseHandshake {
         self.acknowledged = false;
         self.repeat_ready = false;
         Some(self.generation)
+    }
+
+    fn prepare_update(&mut self, id: Uuid) -> Option<Uuid> {
+        if self.stage != Stage::Idle {
+            return None;
+        }
+        let ticket = Uuid::new_v4();
+        self.stage = Stage::PreparingUpdate { id, ticket };
+        Some(ticket)
+    }
+
+    fn answer_update(&mut self, ticket: Uuid, approved: bool) -> Option<Uuid> {
+        let Stage::PreparingUpdate {
+            id,
+            ticket: pending,
+        } = self.stage
+        else {
+            return None;
+        };
+        if ticket != pending {
+            return None;
+        }
+        self.stage = if approved {
+            Stage::InProgress
+        } else {
+            Stage::Idle
+        };
+        approved.then_some(id)
     }
 
     /// The shell is alive and working on the request for `generation`. The fallback timer is disarmed, so
@@ -348,37 +381,39 @@ pub(crate) fn finish_close(
     Ok(())
 }
 
+fn start_close_worker() -> CloseWorkerGuard {
+    ON_CLOSE_THREAD.with(|flag| flag.set(true));
+    let worker = CloseWorkerGuard {
+        exit_scheduled: false,
+    };
+    wait_for_project_commands();
+    worker
+}
+
+fn teardown(app: &tauri::AppHandle, discard_root: Option<&str>) -> Result<(), String> {
+    close_project_for_app(
+        app,
+        app.state::<SharedCore>().inner(),
+        app.state::<SharedPhysicalJobs>().inner(),
+        app.state::<SharedPluginHost>().inner(),
+        app.state::<SharedAiRuntime>().inner(),
+        app.state::<SharedProjectWatcher>().inner(),
+        app.state::<SharedImageGeneration>().inner(),
+        discard_root,
+    )
+}
+
 /// Runs on a blocking worker. Only successful teardown permits destruction.
 fn run_confirmed_close(
     app: tauri::AppHandle,
     window: tauri::Window,
     failed_save_root: Option<String>,
 ) -> Result<(), String> {
-    ON_CLOSE_THREAD.with(|flag| flag.set(true));
-    let mut close_worker = CloseWorkerGuard {
-        destroy_scheduled: false,
-    };
-    wait_for_project_commands();
+    let mut close_worker = start_close_worker();
     let core = app.state::<SharedCore>();
-    let jobs = app.state::<SharedPhysicalJobs>();
-    let plugins = app.state::<SharedPluginHost>();
-    let ai_runtime = app.state::<SharedAiRuntime>();
-    let watcher = app.state::<SharedProjectWatcher>();
-    let image_jobs = app.state::<SharedImageGeneration>();
     finish_close(
         failed_save_root.as_deref(),
-        |discard_root| {
-            close_project_for_app(
-                &app,
-                core.inner(),
-                jobs.inner(),
-                plugins.inner(),
-                ai_runtime.inner(),
-                watcher.inner(),
-                image_jobs.inner(),
-                discard_root,
-            )
-        },
+        |discard_root| teardown(&app, discard_root),
         |error| {
             const RETRY: &str = "Retry";
             const QUIT: &str = "Quit without saving";
@@ -467,7 +502,7 @@ fn run_confirmed_close(
     })
     .map_err(|error| error.to_string())?;
     receive.recv().map_err(|error| error.to_string())??;
-    close_worker.destroy_scheduled = true;
+    close_worker.exit_scheduled = true;
     Ok(())
 }
 
@@ -482,8 +517,8 @@ pub(crate) fn should_intercept_exit(initiated_by_us: bool, main_window_exists: b
 ///
 /// Tauri 2.11.6 raises `ExitRequested` from two places only: when the last window is destroyed
 /// (`tauri-runtime-wry`, `TaoWindowEvent::Destroyed` with an empty window store), and when the app asks to
-/// exit (`RequestExit`, from `AppHandle::exit` / `restart`). The app does neither today, so this is a guard
-/// for those paths. The macOS Quit menu item does not reach it. The predefined Quit item (`muda`) sends
+/// exit (`RequestExit`, including an updater restart). The macOS Quit menu item does not reach it.
+/// The predefined Quit item (`muda`) sends
 /// `terminate:` to `NSApp`, and tao 0.35.3 implements no `applicationShouldTerminate:`, so Cmd+Q raises
 /// neither `ExitRequested` nor `CloseRequested`.
 pub(crate) fn on_exit_requested(app: &tauri::AppHandle, api: &ExitRequestApi) {
@@ -552,4 +587,192 @@ pub(crate) fn app_close_cancel(window: tauri::Window) -> Result<(), String> {
     require_main_window(&window)?;
     cancel_close();
     Ok(())
+}
+
+#[derive(Debug, serde::Serialize, PartialEq)]
+#[serde(tag = "kind", content = "message", rename_all = "camelCase")]
+pub(crate) enum InstallError {
+    Interrupted,
+    Stale,
+    Close(String),
+    Handoff,
+}
+
+#[tauri::command]
+pub(crate) fn app_prepare_update<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    downloads: tauri::State<'_, Downloads>,
+    id: Uuid,
+) -> Result<Uuid, InstallError> {
+    crate::require_settings_shell(&webview).map_err(|_| InstallError::Stale)?;
+    if !downloads.verified(id) {
+        return Err(InstallError::Stale);
+    }
+    handshake()
+        .prepare_update(id)
+        .ok_or(InstallError::Interrupted)
+}
+
+#[tauri::command]
+pub(crate) fn app_cancel_install<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    ticket: Uuid,
+) -> Result<(), InstallError> {
+    crate::require_settings_shell(&webview).map_err(|_| InstallError::Stale)?;
+    handshake().answer_update(ticket, false);
+    Ok(())
+}
+
+fn finish_update(
+    reviewed_root: Option<&str>,
+    current_root: Option<&str>,
+    close: impl FnOnce() -> Result<(), String>,
+    install: impl FnOnce() -> Result<(), ()>,
+) -> Result<(), InstallError> {
+    if reviewed_root != current_root {
+        return Err(InstallError::Interrupted);
+    }
+    if current_root.is_some() {
+        // No recovery, discard or retry can substitute for a clean checkpoint.
+        close().map_err(InstallError::Close)?;
+    }
+    install().map_err(|_| InstallError::Handoff)
+}
+
+fn run_update(
+    app: tauri::AppHandle,
+    id: Uuid,
+    reviewed_root: Option<String>,
+) -> Result<(), InstallError> {
+    let mut worker = start_close_worker();
+    let downloads = app.state::<Downloads>();
+    if !downloads.verified(id) {
+        return Err(InstallError::Stale);
+    }
+    let root = crate::current_info(app.state::<SharedCore>().inner())
+        .map_err(InstallError::Close)?
+        .map(|info| info.root);
+    finish_update(
+        reviewed_root.as_deref(),
+        root.as_deref(),
+        || teardown(&app, None),
+        || {
+            let package = downloads.take_verified(id).ok_or(())?;
+            let version = package.version().to_owned();
+            let dir = app.path().app_data_dir().map_err(|_| ())?;
+            handoff(&dir, &version, || package.install())
+        },
+    )?;
+    // Windows hands restart to the installer and exits inside install().
+    // Other desktop targets return and deliver ExitRequested to our run loop.
+    worker.exit_scheduled = true;
+    EXIT_FROM_CONFIRMED_CLOSE.store(true, Ordering::Release);
+    app.request_restart();
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn app_install_update(
+    webview: tauri::Webview,
+    ticket: Uuid,
+    project_root: Option<String>,
+) -> Result<(), InstallError> {
+    crate::require_settings_shell(&webview).map_err(|_| InstallError::Stale)?;
+    let app = webview.app_handle().clone();
+    let id = {
+        let mut state = handshake();
+        let id = state
+            .answer_update(ticket, true)
+            .ok_or(InstallError::Interrupted)?;
+        CLOSE_IN_PROGRESS.store(true, Ordering::Release);
+        id
+    };
+    tauri::async_runtime::spawn_blocking(move || run_update(app, id, project_root))
+        .await
+        .map_err(|_| InstallError::Interrupted)?
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn app_update_requires_fresh_intent_and_quit_never_installs() {
+        let mut state = CloseHandshake::new();
+        let id = Uuid::new_v4();
+        let first = state.prepare_update(id).unwrap();
+        assert!(!state.confirm());
+        assert!(state.prepare_update(id).is_none());
+        assert!(state.answer_update(first, false).is_none());
+        let second = state.prepare_update(id).unwrap();
+        assert!(state.answer_update(first, true).is_none());
+        let quit = state.request().unwrap();
+        assert!(state.answer_update(second, true).is_none());
+        assert!(state.prepare_update(id).is_none());
+        assert!(state.timeout_decision(quit, true));
+        assert!(state.answer_update(second, true).is_none());
+        state.abandon();
+        let ticket = state.prepare_update(id).unwrap();
+        assert_eq!(state.answer_update(ticket, true), Some(id));
+        assert!(state.answer_update(ticket, true).is_none());
+        assert!(state.request().is_none());
+        assert!(!state.repeated_decision(quit, true));
+    }
+
+    #[test]
+    fn app_update_requires_clean_teardown_and_skips_absent_project() {
+        let root = Some("active");
+        let mut starts = 0;
+        let mut install = || {
+            starts += 1;
+            Ok(())
+        };
+        for error in [
+            "missing folder",
+            "external edit",
+            "saved recovery copy",
+            "teardown failed",
+        ] {
+            let result = finish_update(root, root, || Err(error.into()), &mut install);
+            assert_eq!(result, Err(InstallError::Close(error.into())));
+        }
+        for other in [None, Some("switched")] {
+            assert_eq!(
+                finish_update(root, other, || panic!(), &mut install),
+                Err(InstallError::Interrupted)
+            );
+        }
+        assert_eq!(starts, 0);
+        let mut steps = Vec::new();
+        finish_update(
+            root,
+            root,
+            || {
+                steps.push("closed");
+                Ok(())
+            },
+            || {
+                starts += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(steps, ["closed"]);
+        assert_eq!(starts, 1);
+        assert_eq!(
+            finish_update(None, None, || panic!(), || Err(())),
+            Err(InstallError::Handoff)
+        );
+        finish_update(
+            None,
+            None,
+            || panic!(),
+            || {
+                starts += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(starts, 2);
+    }
 }

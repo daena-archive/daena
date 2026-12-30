@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::settings::UpdateChannelPreference;
 
 pub(crate) mod download;
+pub(crate) mod install;
 
 pub const DOWNLOAD_PAGE: &str = "https://github.com/daena-archive/daena/releases";
 const RELEASES_URL: &str = "https://api.github.com/repos/daena-archive/daena/releases?per_page=100";

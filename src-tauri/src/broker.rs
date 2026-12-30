@@ -1528,6 +1528,7 @@ pub(super) async fn project_close(
     watcher: tauri::State<'_, SharedProjectWatcher>,
     image_jobs: tauri::State<'_, image_generation::SharedImageGeneration>,
 ) -> Result<(), String> {
+    let _guard = begin_project_command()?;
     cancel_physical_jobs(jobs.inner())?;
     cancel_external_import_jobs()?;
     let plugins = plugins.inner().clone();

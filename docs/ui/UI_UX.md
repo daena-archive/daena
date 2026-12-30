@@ -143,10 +143,23 @@ cancellation or a connection failure, **Retry** starts from the beginning.
 A failed verification discards the download. Check again for a corrected
 release. **View release** remains available.
 
-After verification, Updates shows the verified version. The package stays
-in memory until you choose **Discard download**, switch channels or quit.
-It does not install or restart Daena. Scheduled checks pause while a
-download is in progress or held in memory.
+After verification, choose **Install and restart** and confirm the version.
+**Later** keeps the package in memory until you install it, choose
+**Discard download**, switch channels or quit. Scheduled checks pause
+while a download is in progress or held in memory. Quitting never installs
+an update.
+
+Daena checks both editor groups, including hidden editors, before closing
+the open project. If an editor cannot confirm its changes, a save fails or
+the [checkpoint](../storage/STORAGE.md#editor-saves) cannot finish, the
+project stays open. Resolve the problem and confirm installation again.
+The launcher skips project saves when no project is open.
+
+If installation fails after the project closes, Daena returns to the launcher
+with **View release** available in Updates. After restart, Daena confirms
+success only when the running version matches the verified version.
+Otherwise it offers the release page for manual recovery. It never
+automatically retries installation.
 
 ## Shared lifecycle
 

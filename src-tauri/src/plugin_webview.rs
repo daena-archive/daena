@@ -84,13 +84,14 @@ pub(super) fn append_host_surface_query(url: &mut String, host_surface: Option<(
     url.push_str(&major.to_string());
 }
 
-fn close_plugin_surface(app: &tauri::AppHandle, label: &str) {
+fn close_plugin_surface(app: &tauri::AppHandle, label: &str) -> tauri::Result<()> {
     // Closing just the webview of a detached window leaves the native window's label occupied.
     if let Some(window) = app.get_window(label) {
-        let _ = window.close();
+        window.close()?;
     } else if let Some(webview) = app.get_webview(label) {
-        let _ = webview.close();
+        webview.close()?;
     }
+    Ok(())
 }
 
 pub(super) fn close_plugin_webview(app: &tauri::AppHandle, plugin_id: &str) {
@@ -114,7 +115,7 @@ pub(super) fn close_plugin_webview(app: &tauri::AppHandle, plugin_id: &str) {
         if let Ok(mut states) = embedded_webview_states().lock() {
             states.remove(label);
         }
-        close_plugin_surface(app, label);
+        let _ = close_plugin_surface(app, label);
     }
 }
 
@@ -1201,11 +1202,13 @@ pub(super) fn plugin_close_all_webviews(app: tauri::AppHandle, include_detached:
     for label in &labels {
         cancel_plugin_webview_ai(&app, label);
     }
+    let mut result = Ok(());
     for label in labels {
         if let Ok(mut states) = embedded_webview_states().lock() {
             states.remove(&label);
         }
-        close_plugin_surface(&app, &label);
+        // Attempt every close while preserving the first failure for the shell.
+        result = result.and(close_plugin_surface(&app, &label));
     }
-    Ok(())
+    result.map_err(|error| error.to_string())
 }

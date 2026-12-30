@@ -70,6 +70,8 @@ const downloadStatus = $derived.by(() => {
   const offer = appUpdates.result?.download;
   const copy = $messages.settings;
   if (!offer) return "";
+  if (appUpdates.installError === "handoff") return copy.updateHandoff;
+  if (appUpdates.installError === "interrupted") return copy.updateInterrupted;
   if (offer.kind !== "available") return copy[offer.kind];
   switch (appUpdates.transfer) {
     case "idle": return "";
@@ -167,7 +169,7 @@ async function handleClose() {
           {#each ["auto", "stable", "beta", "alpha"] as channel}
             {@const value = channel as UpdateChannelPreference}
             {@const hint = $messages.settings[`${value}Hint`]}
-            <button type="button" class:active={appUpdates.channel === value} aria-pressed={appUpdates.channel === value}
+            <button type="button" disabled={appUpdates.installing} class:active={appUpdates.channel === value} aria-pressed={appUpdates.channel === value}
               aria-describedby={settingsId + value} title={hint} onclick={() => onUpdateChannelChange(value)}>{$messages.settings[value]}</button>
             <span hidden id={settingsId + value}>{hint}</span>
           {/each}
@@ -201,7 +203,7 @@ async function handleClose() {
         {#if appUpdates.result.latestPrerelease}
           <p class="update-status">{$messages.settings.previewBackup}</p>
         {/if}
-        <p class="update-status" role="status" class:error={["network", "verification", "stale"].includes(appUpdates.transfer)}>{downloadStatus}</p>
+        <p class="update-status" role="status" class:error={appUpdates.installError || ["network", "verification", "stale"].includes(appUpdates.transfer)}>{downloadStatus}</p>
         {#if appUpdates.result.download?.kind === "available" && !["verification", "missing", "stale"].includes(appUpdates.transfer)}
           {@const state = appUpdates.transfer}
           {@const progress = appUpdates.progress}
@@ -213,14 +215,21 @@ async function handleClose() {
                 <span>{progress.total ? Math.floor(progress.received / progress.total * 100) + "%" : megabytes.format(progress.received / 1e6)}</span>
               {/if}
             {/if}
-            <button type="button" class={appUpdates.locked ? "quiet-button" : "primary-button"}
-              aria-disabled={state === "cancelling"} onclick={() => appUpdates.locked ? appUpdates.discard() : appUpdates.download()}>
-              {#if appUpdates.locked}
-                {state === "verified" ? $messages.settings.discardUpdate : $ui("Cancel")}
+            <button type="button" class={state === "running" || state === "cancelling" ? "quiet-button" : "primary-button"}
+              aria-disabled={state === "cancelling" || appUpdates.installing}
+              onclick={() => state === "verified" ? appUpdates.install() : appUpdates.locked ? appUpdates.discard() : appUpdates.download()}>
+              {#if state === "verified"}
+                {$messages.settings.installUpdate}
+              {:else if appUpdates.locked}
+                {$ui("Cancel")}
               {:else}
                 {state === "idle" ? $messages.settings.downloadUpdate : $ui("Retry")}
               {/if}
             </button>
+            {#if state === "verified"}
+              <button type="button" class="quiet-button" disabled={appUpdates.installing}
+                onclick={() => appUpdates.discard()}>{$messages.settings.discardUpdate}</button>
+            {/if}
           </div>
         {/if}
       {/if}

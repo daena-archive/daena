@@ -84,6 +84,17 @@ export const ja = {
     stale: "このダウンロードは無効です。もう一度アップデートを確認してください。",
     verified: (tag: string) => `${tag} のダウンロードと検証が完了しました。Daena を終了するまでメモリに保持されます。`,
     discardUpdate: "ダウンロードを破棄",
+    installUpdate: "インストールして再起動",
+    later: "後で",
+    installTitle: (tag: string) => `Daena Archive ${tag} をインストールしますか？`,
+    installPrompt: "作業を保存し、開いているプロジェクトを閉じて Daena を再起動します。「後で」を選ぶと、終了するまでダウンロードを保持します。",
+    installLauncherPrompt: "更新をインストールするために Daena を再起動します。「後で」を選ぶと、終了するまでダウンロードを保持します。",
+    installingUpdate: "アップデートをインストールして再起動しています…",
+    updateInterrupted: "インストールを中止しました。未保存の変更を確認してから、もう一度お試しください。",
+    updateHandoff: "更新を開始できませんでした。リリースページから手動でダウンロードしてください。",
+    updateInstalled: (tag: string) => `Daena Archive ${tag} に更新しました。`,
+    incompleteTitle: "更新が完了していません",
+    incompleteUpdate: (version: string) => `現在のバージョンは v${version} です。前回の更新を確認できませんでした。GitHub から手動でダウンロードできます。`,
     updateAvailable: (version: string, channel: string | null) =>
       `アップデートがあります（${version}${channel ? `、${channel}版` : ""}）`,
     upToDate: (version: string, channel: string | null) =>

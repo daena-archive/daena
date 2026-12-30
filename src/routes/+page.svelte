@@ -237,7 +237,10 @@ import languageManifestJson from "../../packages/modules/language/manifest.json"
 import housesManifestJson from "../../packages/modules/houses/manifest.json";
 import {
   cacheUpdateChannelPreference,
+  DOWNLOAD_PAGE,
   normalizeUpdateChannelPreference,
+  openDownloadPage,
+  updateInstall,
   type UpdateChannelPreference,
 } from "$lib/appUpdate.ts";
 import { AppUpdates } from "$lib/app-updates.svelte";
@@ -327,7 +330,17 @@ let themePreference = $state<ThemePreference>(initialThemePreference);
 let themePack = $state<ThemePackRef | null>(null);
 let projectThemePack = $state<ReturnType<typeof normalizeProjectThemePack>>({ mode: "follow" });
 let themePacks = $state<InstalledThemePack[]>([]);
-const appUpdates = new AppUpdates();
+const appUpdates = new AppUpdates({
+  projectRoot: () => projectInfo?.root ?? null,
+  confirm: (tag) => confirmDialog({
+    title: $messages.settings.installTitle(tag),
+    message: ready ? $messages.settings.installPrompt : $messages.settings.installLauncherPrompt,
+    confirmLabel: $messages.settings.installUpdate,
+    cancelLabel: $messages.settings.later,
+  }),
+  prepare: prepareUpdateInstall,
+  finish: finishUpdateInstall,
+});
 let updateSettingsLoaded = $state(false);
 $effect(() => {
   if (updateSettingsLoaded && appUpdates.enabled) return untrack(() => appUpdates.watch());
@@ -1444,8 +1457,10 @@ function sectionEnabled(loc: LocationStore = focusedLocation()) {
 async function closeNativePluginWebviews(includeDetached = true) {
   try {
     await runWebviewOperation(() => project.closeAllPluginWebviews(includeDetached));
+    return true;
   } catch {
-    // The webview cleanup is best effort so browser previews remain usable.
+    // Browser previews can navigate without native webviews. An install must stop.
+    return false;
   }
 }
 
@@ -3645,10 +3660,13 @@ async function prepareProjectClose(onFailedSave?: () => void): Promise<boolean> 
     }
     persistShellTabs();
     closingWebviews = true;
-    await closeNativePluginWebviews();
+    const closed = await closeNativePluginWebviews();
+    // A partial close also invalidates the pool. Rebuild it on a failed install.
     webviewPool = emptyWebviewPool;
     languageCreatedState.clear();
+    if (!closed && appUpdates.installing) return false;
     // Input already queued in the shell can arrive while the host is closing.
+    // The guard already resolved map save and discard decisions.
     approved = locations.draftsClean();
     if (!approved) error = "New edits arrived while closing. Review your changes and try again.";
     return approved;
@@ -3656,6 +3674,46 @@ async function prepareProjectClose(onFailedSave?: () => void): Promise<boolean> 
     finalizingClose = false;
     if (!approved) closingWebviews = false;
     shellNavigationBusy = false;
+  }
+}
+
+async function prepareUpdateInstall() {
+  if (projectTransitionBusy || shellNavigationBusy || closingWebviews || dialogState.open) return false;
+  if (ready !== Boolean(projectInfo)) return false;
+  if (ready && !(await prepareProjectClose())) return false;
+  closingWebviews = true;
+  projectStatusEpoch++;
+  projectTransitionBusy = true;
+  projectTransitionMessage = $messages.settings.installingUpdate;
+  return true;
+}
+
+function finishUpdateInstall(closed: boolean) {
+  projectTransitionBusy = false;
+  projectTransitionMessage = "";
+  closingWebviews = false;
+  if (closed) {
+    resetProjectSessionState();
+    void openAppUpdates();
+  }
+}
+
+async function reportUpdateOutcome() {
+  const outcome = await updateInstall.outcome().catch(() => null);
+  if (!outcome) return;
+  if (outcome.installed && outcome.expected) {
+    showLifecycleToast({ message: $messages.settings.updateInstalled("v" + outcome.expected) });
+    return;
+  }
+  const view = await confirmDialog({
+    title: $messages.settings.incompleteTitle,
+    message: $messages.settings.incompleteUpdate(await appVersion()),
+    confirmLabel: $ui("View release"),
+    cancelLabel: $messages.settings.later,
+  });
+  if (view) {
+    const page = outcome.expected ? `${DOWNLOAD_PAGE}/tag/v${outcome.expected}` : DOWNLOAD_PAGE;
+    await openDownloadPage(page).catch((cause) => showToast(friendlyError(cause)));
   }
 }
 
@@ -5845,6 +5903,7 @@ $effect(() => {
 onMount(() => {
   const stopObservingDialogs = observeModalDialogs(document.body, (open) => (renderedModalOpen = open));
   void appVersion().then((v) => (displayVersion = v));
+  void reportUpdateOutcome();
   void loadRecentProjects().then(() => (updateSettingsLoaded = true));
   void closeNativePluginWebviews();
   const themeMedia = matchMedia("(prefers-color-scheme: dark)");
@@ -5933,6 +5992,12 @@ onMount(() => {
   void getCurrentWindow()
     .onCloseRequested(async (event) => {
       event.preventDefault();
+      // Native Quit supersedes a pending install. Never run a second set
+      // of leave guards concurrently or release an active installer freeze.
+      if (appUpdates.installing) {
+        void project.appCloseCancel().catch(() => {});
+        return;
+      }
       // A second request while one is being decided is already held open natively, so it needs no decision.
       if (closeDecisionPending) return;
       closeDecisionPending = true;
@@ -6612,10 +6677,10 @@ function panelId(group: ShellTabGroup) {
       <div class="project-transition-card">
         <span class="project-transition-spinner" aria-hidden="true"></span>
         <strong>{projectTransitionMessage}</strong>
-        <small
+        {#if !appUpdates.installing}<small
           >{projectTransitionClosing
             ? $messages.projectSwitcher.returningToLauncher
-            : $messages.projectSwitcher.projectWillBeReady}</small>
+            : $messages.projectSwitcher.projectWillBeReady}</small>{/if}
       </div>
     </div>
   {/if}

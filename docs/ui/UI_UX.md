@@ -174,7 +174,8 @@ installing. If Daena detects another copy before closing the project,
 the project stays open and you can retry with the verified download.
 
 If installation fails after the project closes, Daena returns to the launcher
-with **View release** available in Updates. After restart, Daena confirms
+with **View release** available in Updates. On macOS, a failed bundle
+replacement leaves the installed app in place. After restart, Daena confirms
 success only when the running version matches the verified version.
 Otherwise it offers the release page for manual recovery. It never
 automatically retries installation.

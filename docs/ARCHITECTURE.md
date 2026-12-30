@@ -370,11 +370,14 @@ again before teardown. The NSIS installer and uninstaller also refuse to
 proceed while Daena is running. This protects drafts in other processes,
 including copies launched during handoff.
 
-Before handing the package to Tauri, Daena records the expected version in
-application data. Windows can exit during installer handoff. On macOS and
-Linux, Daena allows the successful installer to request restart through
-the normal exit handler. The next launch consumes the version record
-once to report the [update result](ui/UI_UX.md#application-updates).
+Before installation, Daena records the expected version in application
+data. Windows can exit during installer handoff. On macOS the host stages
+the verified app beside the installed bundle, checks its code signature
+and exchanges the directories atomically. If the exchange fails, the
+installed app stays in place. On macOS and Linux the host requests a
+restart through the normal exit handler after success. The next launch
+consumes the version record once to report the
+[update result](ui/UI_UX.md#application-updates).
 
 **Project Center → Snapshots** provides optional Git history for portable
 files. Before committing, the Rust core flushes saved changes, validates

@@ -93,22 +93,22 @@ fn replaceable(path: &std::path::Path) -> bool {
         && access(parent, Access::WRITE_OK | Access::EXEC_OK).is_ok()
 }
 
+#[cfg(target_os = "macos")]
+fn installed_app_path() -> Option<std::path::PathBuf> {
+    let exe = tauri::utils::platform::current_exe().ok()?;
+    let bundle = tauri_plugin_updater::extract_path_from_executable(&exe).ok()?;
+    (bundle.extension().is_some_and(|ext| ext == "app")
+        && !bundle.starts_with("/Volumes")
+        && !bundle.iter().any(|part| part == "AppTranslocation")
+        && replaceable(&bundle))
+    .then_some(bundle)
+}
+
 pub(crate) fn installed_bundle<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> bool {
     use tauri::utils::platform::bundle_type;
     #[cfg(target_os = "macos")]
     {
-        // Use the same launch path policy as the updater and restart code.
-        let Ok(exe) = tauri::utils::platform::current_exe() else {
-            return false;
-        };
-        let Ok(bundle) = tauri_plugin_updater::extract_path_from_executable(&exe) else {
-            return false;
-        };
-        bundle_type() == Some(BundleType::App)
-            && bundle.extension().is_some_and(|ext| ext == "app")
-            && !bundle.starts_with("/Volumes")
-            && !bundle.iter().any(|part| part == "AppTranslocation")
-            && replaceable(&bundle)
+        bundle_type() == Some(BundleType::App) && installed_app_path().is_some()
     }
     #[cfg(target_os = "linux")]
     {
@@ -241,6 +241,13 @@ impl VerifiedUpdate {
         &self.update.version
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn install(self) -> std::io::Result<()> {
+        let bundle = installed_app_path().ok_or_else(|| std::io::Error::other("App moved"))?;
+        super::install::macos::install(&bundle, &self.bytes)
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn install(self) -> tauri_plugin_updater::Result<()> {
         self.update.install(self.bytes)
     }

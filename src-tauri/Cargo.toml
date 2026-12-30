@@ -51,6 +51,9 @@ tauri = { version = "2", features = ["test"] }
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+flate2 = "1"
+tar = "0.4"
+tempfile = "3"
 block2 = "0.6.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSEvent", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSSecureTextField", "NSTextField", "NSView", "NSWindow", "block2", "std"] }
 objc2 = "0.6"

@@ -37,7 +37,8 @@ fi
 if [[ -n "${2:-}" ]]; then
   version=${3:?Expected release version}
   [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
-  lipo -verify_arch arm64 "$app/Contents/MacOS/daena"
+  # Xcode 16 treats every argument after -verify_arch as an architecture.
+  lipo "$app/Contents/MacOS/daena" -verify_arch arm64
   COPYFILE_DISABLE=1 tar -czf "$2" -C "$mount" "Daena Archive.app"
   mkdir "$work/reopened"
   tar -xzf "$2" -C "$work/reopened"

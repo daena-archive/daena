@@ -366,6 +366,8 @@ jobs:
 
           cat > release-notes.md <<'EOF'
 
+          For a manual installation, extract the `daena-` archive for your platform. Daena uses `updater.json` and `updater-` files internally. If your installed version supports in-app updates, choose **Settings → General → Updates → Check for update**.
+
           ### First Launch
 
           Daena Archive is currently distributed without a code-signing certificate, so your operating system may warn you when launching it.

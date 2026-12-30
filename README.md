@@ -28,19 +28,39 @@ Some features described here may be ahead of the latest release.
 
 ## Download
 
-Choose a build from [GitHub Releases](https://github.com/daena-archive/daena/releases)
-and extract the archive. Windows and Linux ARM64 builds start with the next
-alpha after `v0.1.0-alpha.8`. Intel Macs are unsupported.
+On [GitHub Releases](https://github.com/daena-archive/daena/releases),
+download the **`daena-` archive** for your computer and extract it.
+Daena uses `updater.json` and `updater-` files for in-app updates.
+Windows and Linux ARM64 builds start with the first alpha after
+`v0.1.0-alpha.8`. Intel Macs are unsupported.
 
 | Platform | Archive ending | Open |
 | --- | --- | --- |
-| macOS on Apple Silicon | `macos-aarch64.zip` | The `.dmg` disk image |
+| macOS on Apple Silicon | `macos-aarch64.zip` | Open the `.dmg`, drag Daena Archive to Applications and launch it there |
 | Windows x86_64 | `windows-x86_64.zip` | The `.exe` installer |
 | Windows ARM64 | `windows-aarch64.zip` | The `.exe` installer |
 | Linux x86_64 | `linux-x86_64.tar.gz` | Run `./Daena.AppImage` |
 | Linux ARM64 | `linux-aarch64.tar.gz` | Run `./Daena.AppImage` |
 
-See the release notes for first-launch instructions or [build from source](README.DEV.md#setup).
+On Linux, keep the AppImage in a folder you can write to. If needed, run
+`chmod +x Daena.AppImage` before launching it. See the release notes for
+first-launch instructions or [build from source](README.DEV.md#setup).
+
+### Updating Daena
+
+If your version predates in-app installation, [install a newer version
+manually](#download) once. For subsequent updates, open **Settings →
+General → Updates** and select **Check for update**. The **Auto** channel
+follows your installed version. **Automatically check for updates** is
+off by default. If enabled, Daena checks GitHub at most once every 24 hours
+while open. Checks never download or install anything automatically.
+
+[Back up your projects](#your-data-and-backups) before upgrading. Choose
+**Download update** and wait for Daena to verify the package. Confirm
+**Install and restart** to save your work, close the open project and
+restart Daena. **Later** keeps the download for this session. Quitting
+discards it. If in-app installation is unavailable, choose **View release**
+for the manual download. See [update controls and recovery](docs/ui/UI_UX.md#application-updates).
 
 ## Features
 

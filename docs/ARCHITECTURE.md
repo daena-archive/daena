@@ -350,7 +350,9 @@ permissions are exposed to plugin webviews.
 In-app downloads require a configured release build running from a macOS
 Apple silicon app bundle, Windows NSIS installation or Linux AppImage.
 Windows and Linux support x86-64 and ARM64. Other builds and releases
-without a matching package retain manual downloads.
+without a matching package retain manual downloads. Versions that predate
+the updater need a [manual upgrade](../README.md#updating-daena) to a
+build containing the release public key before they can verify later updates.
 
 On macOS and Linux, replacing the package requires write access to both
 the package and its parent directory. The host uses Tauri’s launch path

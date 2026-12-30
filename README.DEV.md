@@ -31,9 +31,10 @@ dialogs, Git, map exports, and plugin webviews.
 
 ## Desktop release signing
 
-The [release workflow](.github/workflows/release.yml) publishes five manual
-archives. A tag with no `plugins.updater` configuration uses only those
-archives. Local builds need no signing credentials.
+The [release workflow](.github/workflows/release.yml) runs on a `v*` tag
+push or a manual dispatch. It publishes five `daena-` archives for
+[manual installation](README.md#download). A tag with no `plugins.updater`
+configuration uses only those archives. Local builds need no signing credentials.
 
 To enable signed updater files, use a dedicated password-protected
 [Tauri signing key](https://v2.tauri.app/plugin/updater/#signing-updates).

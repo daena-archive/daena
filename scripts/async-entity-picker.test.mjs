@@ -167,7 +167,10 @@ assert.match(picker, /\$schemaLabels\.type/);
 assert.match(picker, /showTypeLabel/);
 assert.match(picker, /aria-activedescendant/);
 assert.match(picker, /aria-selected=\{isSelected\(item.entity.id\)\}/);
-assert.doesNotMatch(picker, /page\.total/);
+// The empty-library hint can use the total. Paging must follow the server's hasMore flag.
+const pager = picker.slice(picker.indexOf("{#if page.hasMore"), picker.indexOf("<style>"));
+assert.match(pager, /disabled=\{disabled \|\| busy \|\| !page\.hasMore\}/);
+assert.doesNotMatch(pager, /page\.total/);
 assert.match(picker, /\{\/each\}\s*\{\/if\}\s*\{#if page.hasMore \|\| page.offset > 0\}/);
 assert.match(await read("src/lib/houses/FamilyMembershipDialog.svelte"), /mode === "link" && !selectedPersonId/);
 assert.match(picker, /aria-controls=\{listboxId\}/);

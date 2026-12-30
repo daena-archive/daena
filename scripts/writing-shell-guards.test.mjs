@@ -432,7 +432,7 @@ const shellEditorGuard = "(loc.mapSurfaceOpen || loc.workbenchPaneVisibility.con
   // Lore, Maps and the Writing types the webview does not handle keep the shell editor.
   assert.match(
     locationView,
-    /placeholder=\{loc\.section === "writing" && loc\.selected\?\.entity_type\?\.startsWith\("daena\.writing:"\)\s*\? \$ui\("Write this \{0\}…", workspace\.entityTypeLabel\(loc\.selected\.entity_type\)\)\s*: loc\.section === "maps"/,
+    /placeholder=\{loc\.section === "writing" &&\s+loc\.selected\?\.entity_type\?\.startsWith\("daena\.writing:"\)\s*\? \$ui\("Write this \{0\}…", workspace\.entityTypeLabel\(loc\.selected\.entity_type\)\)\s*: loc\.section === "maps"/,
   );
   assert.match(locationView, /\$messages\.workspace\.writeEntry/);
 }
@@ -465,7 +465,7 @@ const shellEditorGuard = "(loc.mapSurfaceOpen || loc.workbenchPaneVisibility.con
   assert.ok(saveAt >= 0 && saveAt < refreshAt, "the opening note is saved before refresh");
   assert.ok(refreshAt < selectAt, "refresh happens before the selection moves");
   assert.ok(selectAt < errorAt, "the note failure is reported after selectEntity clears error");
-  assert.match(create, /was created, but its opening note was not saved: \{1\}", created\.name, friendlyError\(cause\)/);
+  assert.match(create, /was created, but its opening note was not saved: \{1\}",\s+created\.name,\s+friendlyError\(cause\)/);
   assert.match(
     storeMethodBody("flushAutoSave"),
     /flushWritingWebview\(\)/,

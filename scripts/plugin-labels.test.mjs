@@ -58,7 +58,7 @@ assert.deepEqual(
 console.log("plugin capability labels and permission grouping checks passed");
 
 const {
-  installationGuidance,
+  installedReleaseState,
   matchesExtension,
   matchesRelease,
   missingVersionNotice,
@@ -93,6 +93,9 @@ const plugin = {
   id: "com.example.continuity",
   publisher: "Example Studio",
   distribution: { origin: "installed" },
+  lifecycle: { state: "active" },
+  dependencyState: { resolved: true },
+  version: "1.0.0",
   enabled: true,
   selectedVersion: "1.0.0",
   installedVersions: [
@@ -109,8 +112,6 @@ assert.equal(updateCandidate({ ...plugin, enabled: false }), undefined);
 assert.equal(updateCandidate({ ...plugin, selectedVersion: null }), undefined);
 console.log("extension filtering, discovery and update checks passed");
 
-const review = { hasCode: true, themes: [], content: [] };
-const theme = { hasCode: false, themes: ["Night"], content: [] };
 const [required, newer] = plugin.installedVersions;
 const release = { id: plugin.id, publisher: plugin.publisher, version: newer.version, digest: "a".repeat(64) };
 assert.ok(matchesRelease(release, plugin.id, { ...release, digest: release.digest.toUpperCase() }));
@@ -128,18 +129,28 @@ const warning = missingVersionNotice(missing);
 assert.match(warning, /requires v1\.0\.0/);
 assert.match(warning, /Install that version/);
 assert.doesNotMatch(warning, /enable|Updates/i);
-assert.equal(installationGuidance(missing, review), warning);
-assert.equal(installationGuidance(missing, theme), warning);
+assert.equal(installedReleaseState(missing, newer.version), "missing");
+assert.equal(installedReleaseState({ ...missing, enabled: true }, newer.version), "missing");
 assert.equal(updateCandidate({ ...missing, enabled: true }), undefined);
 for (const installedVersions of [[required], [required, newer], [newer, required]]) {
   const available = { ...disabled, installedVersions };
   assert.equal(missingVersionNotice(available), null);
-  assert.match(installationGuidance(available, review), /Enable v1\.0\.0/);
+  assert.equal(installedReleaseState(available, required.version), "enable");
 }
-assert.match(installationGuidance(plugin, review), /uses v1\.0\.0.*Review v1\.1\.0 in Updates/);
-assert.doesNotMatch(installationGuidance({ ...plugin, installedVersions: [required] }, review), /Updates/);
+assert.equal(installedReleaseState(disabled, newer.version), "other-version");
+assert.equal(installedReleaseState(plugin, required.version), "enabled");
+assert.equal(installedReleaseState(plugin, newer.version), "update");
+assert.equal(installedReleaseState({ ...plugin, installedVersions: [required] }, newer.version), "unavailable");
 const fresh = { ...missing, selectedVersion: null };
-assert.match(installationGuidance(fresh, review), /Enable v1\.1\.0/);
-assert.match(installationGuidance(fresh, theme), /Appearance/);
+assert.equal(installedReleaseState(fresh, newer.version), "enable");
+assert.equal(installedReleaseState({ ...fresh, dependencyState: { resolved: false } }, newer.version), "dependencies");
+assert.equal(installedReleaseState({ ...fresh, lifecycle: { state: "quarantined" } }, newer.version), "quarantined");
+assert.equal(installedReleaseState({ ...fresh, distribution: { origin: "bundled" } }, newer.version), "unavailable");
+const theme = { ...fresh, themes: ["Night"], entrypoints: {}, schemas: [], templates: [], views: [], commands: [] };
+assert.equal(installedReleaseState(theme, newer.version), "theme");
+assert.equal(installedReleaseState({ ...theme, entrypoints: { ui: "ui.js" } }, newer.version), "enable");
+for (const field of ["schemas", "templates", "records", "views", "commands", "importers"]) {
+  assert.equal(installedReleaseState({ ...theme, [field]: [{}] }, newer.version), "enable");
+}
 assert.equal(missingVersionNotice({ ...missing, distribution: { origin: "bundled" } }), null);
 console.log("extension installation feedback checks passed");

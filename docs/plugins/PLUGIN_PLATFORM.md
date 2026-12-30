@@ -610,10 +610,20 @@ a file offline or review a matching compatible release from the saved
 catalog. If another version is installed, the extension row explains
 which version is needed. Neither case changes the project's saved data.
 
-Each extension’s switch controls the current project. Turning it on opens
-a permission review. Shared edits, reading project content and access to
+Each extension’s switch controls the current project. **Enable in this
+project** in the [installation notice or Discover](../ui/UI_UX.md#extensions)
+opens the same permission review as turning on the switch in **Installed**.
+Installation alone grants no permissions.
+Shared edits, reading project content and access to
 the extension’s own data appear in separate groups. Each permission can
 be selected individually and the counts update before you save.
+
+The shortcut applies only to the version the project can enable. If the
+project already uses an older release, **Review update** opens the upgrade
+review for the installed update. If the project has selected an older
+version and disabled it, use **Installed** to enable that version.
+Resolve missing dependencies or quarantine before using the shortcut.
+Theme-only packages point to **Appearance**.
 
 **Discover** matches the installed package to a listing by extension ID,
 version, publisher and package digest. A local build can share a version

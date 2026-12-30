@@ -579,6 +579,13 @@ explains the GitHub connection before fetching the catalog. **Install from
 file** remains available offline. **Automatically refresh the catalog**
 is optional and follows the [catalog refresh rules](../plugins/PLUGIN_REGISTRY.md#host-behavior).
 
+After installation, **Enable in this project** opens the
+[permission review](../plugins/PLUGIN_PLATFORM.md#12-user-experience-and-administration)
+from the confirmation notice or the extension’s **Discover** card. Each
+eligible card keeps its action while you install other extensions. Cancel
+leaves the extension installed and disabled. After approval the card shows
+**Enabled in this project**. Use **Installed** to turn it off or manage access.
+
 ### Workspace layout
 
 In populated Lore, Writing, Timeline and Houses collections, the list fills

@@ -1,8 +1,14 @@
 import { localizeUi } from "../i18n/ui.ts";
-import type { InstalledPluginVersion, PluginAdminEntry, PluginCatalogEntry, PluginPackageReview } from "../project/types";
+import type { InstalledPluginVersion, PluginAdminEntry, PluginCatalogEntry } from "../project/types";
 import type { CatalogRefresh } from "./catalog-refresh.svelte";
 
 type ExtensionRelease = Pick<InstalledPluginVersion, "id" | "version" | "publisher" | "digest">;
+export type InstallProgress = "checking" | ExtensionRelease | null;
+export interface ExtensionNotice {
+  message: string;
+  error?: boolean;
+  installed?: ExtensionRelease;
+}
 
 export interface ExtensionActions {
   catalogRefresh: CatalogRefresh;
@@ -62,19 +68,33 @@ export function missingVersionNotice(plugin: PluginAdminEntry) {
   );
 }
 
-export function installationGuidance(plugin: PluginAdminEntry, review: PluginPackageReview) {
-  const missing = missingVersionNotice(plugin);
-  if (missing) return missing;
-  if (plugin.enabled) {
-    const update = updateCandidate(plugin);
-    return update
-      ? localizeUi("This project still uses v{0}. Review v{1} in Updates.", plugin.selectedVersion, update.version)
-      : localizeUi("This project uses v{0}.", plugin.selectedVersion ?? plugin.version);
+// Match the package review's code and content checks, including mixed theme packages.
+function themeOnly(plugin: PluginAdminEntry) {
+  return (
+    plugin.themes?.length &&
+    !plugin.entrypoints.ui &&
+    !plugin.entrypoints.wasm &&
+    !plugin.schemas.length &&
+    !plugin.templates.length &&
+    !plugin.records?.length &&
+    !plugin.views.length &&
+    !plugin.commands.length &&
+    !plugin.importers?.length
+  );
+}
+
+export function installedReleaseState(plugin: PluginAdminEntry, version: string) {
+  if (plugin.distribution.origin !== "installed" || !plugin.installedVersions.some((v) => v.version === version)) {
+    return "unavailable";
   }
-  if (review.themes.length && !review.hasCode && !review.content.length) {
-    return localizeUi("Choose the theme in Appearance.");
-  }
-  return localizeUi("Enable v{0} from Installed to use it in this project.", plugin.selectedVersion ?? plugin.version);
+  if (missingSelection(plugin)) return "missing";
+  if (updateCandidate(plugin)?.version === version) return "update";
+  // enableModule takes an ID, so it can only enable the project's effective manifest.
+  if ((plugin.selectedVersion ?? plugin.version) !== version) return "other-version";
+  if (themeOnly(plugin)) return "theme";
+  if (plugin.lifecycle.state === "quarantined") return "quarantined";
+  if (!plugin.dependencyState.resolved) return "dependencies";
+  return plugin.enabled ? "enabled" : "enable";
 }
 
 export function updateCandidate(plugin: PluginAdminEntry) {

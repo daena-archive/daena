@@ -50,6 +50,7 @@ function handleKey(event: KeyboardEvent) {
 onMount(() => {
   const opener = trigger?.isConnected ? trigger : (document.activeElement as HTMLElement | null);
   const panel = opener?.closest(".extensions");
+  const action = opener?.closest<HTMLElement>("[data-extension-action]");
   const element = dialog;
   element.showModal();
   cancelButton.focus();
@@ -58,7 +59,10 @@ onMount(() => {
     void tick().then(() => {
       if (document.querySelector("dialog[open]")) return;
       if (opener?.isConnected && opener !== document.body && !opener.matches(":disabled")) opener.focus();
-      else {
+      else if (action?.isConnected) {
+        // The same release can change from Review to Enable to a read-only status.
+        (action.querySelector<HTMLButtonElement>("button:enabled") ?? action).focus();
+      } else {
         const fallback = opener?.matches('[role="switch"]') ? ".filters select" : '[aria-pressed="true"]';
         panel?.querySelector<HTMLElement>(fallback)?.focus();
       }

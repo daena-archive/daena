@@ -1,4 +1,4 @@
-import { mount, unmount, flushSync, tick } from "svelte";
+import { createRawSnippet, mount, unmount, flushSync, tick } from "svelte";
 import { initializePluginTheme } from "../../packages/modules/plugin-theme.ts";
 import { applyPluginAppearance } from "../../packages/plugin-sdk/src/theme.ts";
 import { applyThemePreference, resolveAppliedTokens } from "$lib/theme.ts";
@@ -10,9 +10,10 @@ import Fixture from "./Fixture.svelte";
 import DialogHost from "$lib/DialogHost.svelte";
 import { confirmDialog, recentProjectDialog } from "$lib/dialogs.svelte.ts";
 import { messages, setDisplayLanguage } from "$lib/i18n";
-import { get as readStore } from "svelte/store";
+import { fromStore, get as readStore, writable } from "svelte/store";
 import CollectionFixture from "./CollectionFixture.svelte";
 import ExtensionsPanel from "$lib/plugins/ExtensionsPanel.svelte";
+import ExtensionDialog from "$lib/plugins/ExtensionDialog.svelte";
 import { CatalogRefresh } from "$lib/plugins/catalog-refresh.svelte.ts";
 import notebook from "../../static/illustrations/notebook-compass.svg?inline";
 import SandboxView from "$lib/plugins/SandboxView.svelte";
@@ -828,7 +829,7 @@ async function checkExtensionDiscovery() {
         adminPlugins: [],
         missingPlugins: [],
         adminBusy: false,
-        installing: false,
+        installing: null,
         pluginActionId: null,
         registryCatalog: [],
         registryBusy: false,
@@ -915,6 +916,149 @@ async function checkExtensionDiscovery() {
   check(!policy.beginIfDue(null, now + day - 1), "failed attempt ignored before 24 hours");
   check(policy.beginIfDue(null, now + day + 60000), "automatic retry blocked after 24 hours");
   policy.setEnabled(false);
+}
+
+async function checkExtensionActions() {
+  const entry = {
+    id: "notes",
+    name: "Notes",
+    version: "1.0",
+    publisher: "Atlas",
+    artifactUrl: "",
+    digest: "a".repeat(64),
+    releaseNotes: "Catalog changes",
+  };
+  const plugin = {
+    ...entry,
+    distribution: { origin: "installed" },
+    enabled: false,
+    dependencyState: { resolved: true, order: [] },
+    lifecycle: { state: "disabled" },
+    installedVersions: [{ version: entry.version, publisher: entry.publisher, digest: entry.digest }],
+  };
+  const second = { ...plugin, id: "maps", name: "Atlas".repeat(20) };
+  const local = { ...plugin, id: "file-only", name: "Local notes" };
+  const plugins = writable([second]);
+  const current = fromStore(plugins);
+  const notice = writable(null);
+  const feedback = fromStore(notice);
+  const progress = writable(null);
+  const installing = fromStore(progress);
+  let trigger, dialog, requested, upgrade;
+  const review = (item) => {
+    requested = item.id;
+    dialog = mount(ExtensionDialog, {
+      target: pane,
+      props: {
+        trigger,
+        title: item.name,
+        intro: item.version,
+        children: createRawSnippet(() => ({ render: () => "<p>Review</p>" })),
+        cancel: () => unmount(dialog),
+      },
+    });
+  };
+  const panel = mount(ExtensionsPanel, {
+    target: pane,
+    props: {
+      get adminPlugins() {
+        return current.current;
+      },
+      get extensionNotice() {
+        return feedback.current;
+      },
+      get installing() {
+        return installing.current;
+      },
+      missingPlugins: [],
+      registryCatalog: [entry, second],
+      catalogSource: "saved",
+      actions: {
+        catalogRefresh: new CatalogRefresh(),
+        rememberTrigger: (button) => (trigger = button),
+        installFromCatalog: review,
+        installFromPicker: () => review(local),
+        togglePluginEnabled: review,
+        previewUpgrade: (item, version) => (upgrade = [item.id, version]),
+      },
+    },
+  });
+  const click = (selector) => flushSync(() => get(selector).click());
+  const card = 'article[aria-label="Notes"] [data-extension-action]';
+  const button = card + " button";
+  const shortcut = '[role="status"] .note button';
+  flushSync();
+  click(".sections button:nth-child(2)");
+  check(get(button).textContent.includes("Review"), "missing package review");
+  click(button);
+  progress.set(entry);
+  await tick();
+  check(get(card).textContent.includes("Installing") && !pane.querySelector(button), "duplicate install available");
+  check(get('article[aria-label^="Atlas"] button').disabled, "other action enabled during installation");
+  plugins.set([second, plugin]);
+  progress.set(null);
+  notice.set({ message: "Installed Notes", installed: entry });
+  await unmount(dialog);
+  await tick();
+  check(document.activeElement === get(button), "installation lost focus on Discover");
+  check(get(button).textContent.includes("Enable in this project"), "missing project action");
+  check(get(shortcut).textContent === get(button).textContent, "install notice did not offer the same action");
+  check(pane.querySelectorAll("article [data-extension-action] button").length === 2, "lost previous install");
+  click(button);
+  check(requested === entry.id && document.activeElement === get("dialog footer button"), "wrong permission review");
+  click("dialog footer button");
+  await tick();
+  check(document.activeElement === get(button), "cancelling permission review lost the action");
+  pane.style.width = "290px";
+  applyThemePreference("dark", document.documentElement, false);
+  setDisplayLanguage("ja");
+  await tick();
+  check(get(button).textContent.includes("このプロジェクトで有効にする"), "untranslated project action");
+  [".extensions", ".note", card, button, 'article[aria-label^="Atlas"]'].forEach(fits);
+  setDisplayLanguage("en");
+  applyThemePreference("light", document.documentElement, false);
+  pane.style.width = "820px";
+  click(button);
+  notice.set({ message: "Enabled Notes" });
+  plugins.set([second, { ...plugin, enabled: true }]);
+  await unmount(dialog);
+  await tick();
+  check(
+    document.activeElement === get(card) && get(card).textContent.includes("Enabled in this project"),
+    "lost enabled status",
+  );
+  check(!pane.querySelector(button) && !pane.querySelector(shortcut), "enable action could disable the extension");
+  const candidate = { ...plugin.installedVersions[0], isActiveCandidate: true };
+  const previous = { version: "0.9", isSelected: true };
+  const upgradeable = {
+    ...plugin,
+    enabled: true,
+    selectedVersion: previous.version,
+    installedVersions: [previous, candidate],
+  };
+  plugins.set([second, upgradeable]);
+  await tick();
+  click(button);
+  check(upgrade?.join("/") === "notes/1.0", "wrong Discover upgrade target");
+  const differentBuild = { ...candidate, digest: "b".repeat(64) };
+  plugins.set([{ ...upgradeable, installedVersions: [previous, differentBuild] }]);
+  await tick();
+  check(!pane.querySelector(button) && get(card).textContent.includes("Installed"), "offered a mismatched update");
+  click(".sections button:nth-child(3)");
+  check(!get(".notes").textContent.includes(entry.releaseNotes), "local update inherited catalog notes");
+  click(".sections button:nth-child(2)");
+  plugins.set([{ ...plugin, installedVersions: [differentBuild] }]);
+  notice.set({ message: "Installed Notes", installed: entry });
+  await tick();
+  check(!pane.querySelector(button) && !pane.querySelector(shortcut), "offered to enable a different package");
+
+  plugins.set([plugin, local]);
+  notice.set({ message: "Installed Local notes from file", installed: local });
+  await tick();
+  click(shortcut);
+  check(requested === local.id && trigger === get(shortcut), "file installation shortcut lost the reviewed extension");
+  await unmount(dialog);
+  await unmount(panel);
 }
 
 async function checkTreeLink() {
@@ -1015,6 +1159,7 @@ async function run() {
   checkAppearance();
   await checkRecentProjectDialog();
   await checkExtensionDiscovery();
+  await checkExtensionActions();
   await compareCollections();
   await readArticle();
   await quickOpen();

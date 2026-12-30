@@ -165,7 +165,7 @@ import {
 import ExtensionDialog from "$lib/plugins/ExtensionDialog.svelte";
 import ExtensionPermissions from "$lib/plugins/ExtensionPermissions.svelte";
 import { CatalogRefresh } from "$lib/plugins/catalog-refresh.svelte";
-import { installationGuidance, matchesRelease } from "$lib/plugins/extensions";
+import { matchesRelease, type ExtensionNotice, type InstallProgress } from "$lib/plugins/extensions";
 import { LocationGroups, type NewTabOptions } from "$lib/location/location-groups";
 import { isHistoryShortcut } from "../../packages/modules/history-shortcuts";
 import {
@@ -762,9 +762,9 @@ let adminPlugins = $state<PluginAdminEntry[] | null>(null);
 let missingPlugins = $state<MissingProjectPlugin[]>([]);
 let adminBusy = $state(false);
 let pluginActionId = $state<string | null>(null);
-let installing = $state(false);
+let installing = $state<InstallProgress>(null);
 let installReview = $state<{ path: string; review: PluginPackageReview; downloaded: boolean } | null>(null);
-let extensionNotice = $state<{ message: string; error?: boolean } | null>(null);
+let extensionNotice = $state<ExtensionNotice | null>(null);
 let extensionTrigger = $state.raw<HTMLButtonElement | null>(null);
 let extensionDialogError = $state("");
 const catalogRefresh = new CatalogRefresh();
@@ -5493,14 +5493,13 @@ async function installFromPicker() {
   try {
     const source = await project.pickPluginPackage();
     if (typeof source !== "string" || !source) return;
-    installing = true;
-    extensionNotice = null;
+    installing = "checking";
     const review = await project.reviewPlugin(source);
     installReview = { path: source, review, downloaded: false };
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
-    installing = false;
+    installing = null;
   }
 }
 async function refreshPluginRegistry() {
@@ -5520,15 +5519,14 @@ async function refreshPluginRegistry() {
   }
 }
 async function installFromCatalog(entry: PluginCatalogEntry) {
-  installing = true;
-  extensionNotice = null;
+  installing = "checking";
   try {
     const prepared = await project.prepareCatalogPlugin(entry.artifactUrl);
     installReview = { path: prepared.archive, review: prepared.review, downloaded: true };
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
-    installing = false;
+    installing = null;
   }
 }
 async function closeInstallReview() {
@@ -5545,19 +5543,20 @@ async function closeInstallReview() {
 async function confirmReviewedInstall() {
   if (!installReview || installing) return;
   const { path, review } = installReview;
-  installing = true;
+  installing = { id: review.pluginId, version: review.version, publisher: review.publisher, digest: review.digest };
   try {
     const installed = await project.installPlugin(path, review);
     const plugins = await refreshAdmin();
     modules = await project.listModuleManifests();
     if (!plugins) return; // Keep the refresh error instead of suggesting an action from stale project state.
-    const plugin = plugins.find((p) => p.id === installed.id);
-    const message = $ui("Installed {0} v{1} in your profile.", review.name, installed.version);
-    extensionNotice = { message: plugin ? `${message} ${installationGuidance(plugin, review)}` : message };
+    extensionNotice = {
+      message: $ui("Installed {0} v{1} in your profile.", review.name, installed.version),
+      installed,
+    };
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
-    installing = false;
+    installing = null;
     await closeInstallReview();
   }
 }
@@ -5807,6 +5806,8 @@ function resetProjectSessionState() {
   projectStatusEpoch += 1;
   modules = [];
   adminPlugins = null;
+  extensionNotice = null;
+  extensionTrigger = null;
   missingPlugins = [];
   loc.hostView = null;
   loc.sandboxView = null;
@@ -7164,7 +7165,7 @@ function panelId(group: ShellTabGroup) {
           $manifestText(review.pluginId, "module", review.pluginId, review.name),
         )}
         intro={$ui("{0} · Version {1}", review.publisher, review.version)}
-        busy={installing}
+        busy={!!installing}
         cancel={closeInstallReview}
         confirm={confirmReviewedInstall}
         confirmLabel={review.signed ? $ui("Install extension") : $ui("Install unsigned extension")}>

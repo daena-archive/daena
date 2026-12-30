@@ -8,6 +8,7 @@ import {
   BookOpen,
   CalendarDays,
   Castle,
+  Check,
   ChevronDown,
   Compass,
   ExternalLink,
@@ -31,6 +32,7 @@ import type { MissingProjectPlugin, PluginAdminEntry, PluginCatalogEntry } from 
 import ExtensionPermissions from "./ExtensionPermissions.svelte";
 import { installedAtLabel } from "./labels";
 import {
+  installedReleaseState,
   matchesExtension,
   matchesRelease,
   missingVersionNotice,
@@ -38,6 +40,8 @@ import {
   sortedCatalog,
   updateCandidate,
   type ExtensionActions,
+  type ExtensionNotice,
+  type InstallProgress,
 } from "./extensions";
 
 let {
@@ -58,8 +62,8 @@ let {
   missingPlugins: MissingProjectPlugin[];
   adminBusy: boolean;
   pluginActionId: string | null;
-  installing: boolean;
-  extensionNotice: { message: string; error?: boolean } | null;
+  installing: InstallProgress;
+  extensionNotice: ExtensionNotice | null;
   registryCatalog: PluginCatalogEntry[];
   registryBusy: boolean;
   registryError: string;
@@ -97,7 +101,7 @@ let origin = $state("");
 let sort = $state<"downloads" | "name">("downloads");
 let managing = $state<string | null>(null);
 let linkError = $state("");
-let busy = $derived(installing || adminBusy || !!pluginActionId);
+let busy = $derived(!!installing || adminBusy || !!pluginActionId);
 let plugins = $derived(adminPlugins ?? []);
 let filtered = $derived(plugins.filter((p) => matchesExtension(p, query, stateFilter, origin)));
 let updates = $derived(
@@ -142,6 +146,50 @@ async function openLink(url: string) {
 }
 </script>
 
+{#snippet releaseAction(plugin: PluginAdminEntry, version: string, inNotice = false)}
+  {@const state = installedReleaseState(plugin, version)}
+  {#if state === "enable"}
+    <button
+      class:primary={!inNotice}
+      disabled={busy}
+      aria-label={$ui("Enable in this project · {0}", plugin.name)}
+      onclick={() => !busy && !plugin.enabled && actions.togglePluginEnabled(plugin)}>
+      {$ui("Enable in this project")}
+    </button>
+  {:else if state === "update"}
+    <button
+      class="update"
+      disabled={busy}
+      aria-label={$ui("Review update for {0} to {1}", plugin.name, version)}
+      onclick={() => actions.previewUpgrade(plugin, version)}>
+      <ArrowUpCircle size={15} aria-hidden="true" />
+      {$ui("Review update to {0}", version)}
+    </button>
+  {:else if state === "enabled"}
+    <strong class="line"><Check size={16} aria-hidden="true" /> {$ui("Enabled in this project")}</strong>
+  {:else if state === "theme"}
+    <span>{$ui("Choose the theme in Appearance.")}</span>
+  {:else if state === "missing"}
+    <span class="warning">{missingVersionNotice(plugin)}</span>
+  {:else if state === "quarantined"}
+    <span class="warning">{$ui("Quarantined. Retry from Installed.")}</span>
+  {:else if state === "dependencies"}
+    <span class="warning">
+      {plugin.dependencyState.error
+        ? $ui("Dependency problem. {0}", $nativeErrorText(plugin.dependencyState.error))
+        : $ui("Dependency problem.")}
+    </span>
+  {:else if state === "other-version"}
+    <span>
+      {plugin.enabled
+        ? $ui("This project uses v{0}.", plugin.selectedVersion ?? plugin.version)
+        : $ui("Enable v{0} from Installed to use it in this project.", plugin.selectedVersion ?? plugin.version)}
+    </span>
+  {:else if !inNotice}
+    <strong>{$ui("Installed · {0}", version)}</strong>
+  {/if}
+{/snippet}
+
 <div class="extensions" bind:this={panel}>
   <header>
     <ProjectSectionHeading title={$ui("Extensions")} />
@@ -160,17 +208,29 @@ async function openLink(url: string) {
       </button>
     {/each}
   </div>
-  <div role="status" aria-atomic="true">
+  <div role="status" aria-atomic="true" data-extension-action tabindex="-1">
     {#if installing || adminBusy || pluginActionId}
       <p class="note">
-        {installing
+        {installing === "checking"
           ? $ui("Checking package…")
-          : pluginActionId
-            ? $ui("Updating extension…")
-            : $ui("Loading extensions…")}
+          : installing
+            ? $ui("Installing…")
+            : pluginActionId
+              ? $ui("Updating extension…")
+              : $ui("Loading extensions…")}
       </p>
-    {:else if extensionNotice}
-      <p class="note" class:warning={extensionNotice.error}>{extensionNotice.message}</p>
+    {:else}
+      {#if extensionNotice}
+        {@const release = extensionNotice.installed}
+        {@const plugin = release && plugins.find((p) => p.id === release.id)}
+        {@const target = plugin?.installedVersions.find((v) => v.version === release?.version)}
+        <div class="note row" class:warning={extensionNotice.error}>
+          <span>{extensionNotice.message}</span>
+          {#if release && plugin && matchesRelease(release, plugin.id, target)}
+            {@render releaseAction(plugin, release.version, true)}
+          {/if}
+        </div>
+      {/if}
     {/if}
   </div>
   {#if section === "Installed"}
@@ -549,7 +609,7 @@ async function openLink(url: string) {
       </div>
     {/if}
     {#if linkError}<p role="alert" class="warning">{linkError}</p>{/if}
-    {#each entries as entry}
+    {#each entries as entry (entry.id + "@" + entry.version)}
       {@const installed = plugins.find((p) => p.id === entry.id)}
       {@const present = installed?.installedVersions.find((v) => v.version === entry.version)}
       {@const links = releaseLinks(entry.artifactUrl)}
@@ -577,22 +637,26 @@ async function openLink(url: string) {
               <p>{$ui("Release last seen {0}", installedAtLabel(entry.observedAt))}</p>
             {/if}
           </div>
-          {#if installed && present}
-            {#if matchesRelease(entry, installed.id, present)}
-              <strong>{$ui("Installed · {0}", entry.version)}</strong>
-            {:else}
-              <span class="warning">
-                {$ui("The installed package could not be matched to this release. Check its details in Installed.")}
-              </span>
+          <div data-extension-action tabindex="-1">
+            {#if installing && installing !== "checking" && matchesRelease(entry, installing.id, installing)}
+              <strong>{$ui("Installing…")}</strong>
+            {:else if installed && present}
+              {#if matchesRelease(entry, installed.id, present)}
+                {@render releaseAction(installed, entry.version)}
+              {:else}
+                <span class="warning">
+                  {$ui("The installed package could not be matched to this release. Check its details in Installed.")}
+                </span>
+              {/if}
+            {:else if adminPlugins && entry.compatible !== false}
+              <button
+                class="primary"
+                aria-label={$ui("Review {0} {1}", entry.name, entry.version)}
+                disabled={busy || registryBusy}
+                onclick={() => actions.installFromCatalog(entry)}
+                ><ShieldCheck size={15} aria-hidden="true" /> {$ui("Review {0}", entry.version)}</button>
             {/if}
-          {:else if entry.compatible !== false}
-            <button
-              class="primary"
-              aria-label={$ui("Review {0} {1}", entry.name, entry.version)}
-              disabled={busy || registryBusy}
-              onclick={() => actions.installFromCatalog(entry)}
-              ><ShieldCheck size={15} aria-hidden="true" /> {$ui("Review {0}", entry.version)}</button>
-          {/if}
+          </div>
         </div>
         {#if installed && !present}<p>
             {$ui("Installed versions · {0}", installed.installedVersions.map((v) => v.version).join(", "))}

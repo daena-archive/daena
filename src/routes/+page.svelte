@@ -165,7 +165,7 @@ import {
 import ExtensionDialog from "$lib/plugins/ExtensionDialog.svelte";
 import ExtensionPermissions from "$lib/plugins/ExtensionPermissions.svelte";
 import { CatalogRefresh } from "$lib/plugins/catalog-refresh.svelte";
-import { installationGuidance } from "$lib/plugins/extensions";
+import { installationGuidance, matchesRelease } from "$lib/plugins/extensions";
 import { LocationGroups, type NewTabOptions } from "$lib/location/location-groups";
 import { isHistoryShortcut } from "../../packages/modules/history-shortcuts";
 import {
@@ -7224,7 +7224,8 @@ function panelId(group: ShellTabGroup) {
     {#if upgradePreview}
       {@const preview = upgradePreview}
       {@const plan = preview.plan}
-      {@const listing = registryCatalog.find((e) => e.id === preview.entry.id && e.version === preview.version)}
+      {@const target = preview.entry.installedVersions.find((v) => v.version === preview.version)}
+      {@const listing = registryCatalog.find((e) => matchesRelease(e, preview.entry.id, target))}
       <ExtensionDialog
         trigger={extensionTrigger}
         title={$ui("Update {0}?", $manifestText(preview.entry.id, "module", preview.entry.id, preview.entry.name))}

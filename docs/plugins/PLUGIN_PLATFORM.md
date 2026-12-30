@@ -615,6 +615,12 @@ a permission review. Shared edits, reading project content and access to
 the extension’s own data appear in separate groups. Each permission can
 be selected individually and the counts update before you save.
 
+**Discover** matches the installed package to a listing by extension ID,
+version, publisher and package digest. A local build can share a version
+number with a published release. If the digests differ or the catalog has
+no digest, the card directs you to **Installed**. Daena also omits the
+catalog’s release notes from the local build’s update review.
+
 **Manage** shows requested and granted permissions, retained versions,
 signatures, package digests, dependencies, host API range, namespaces,
 services, events and migrations. Failures appear on the extension row.

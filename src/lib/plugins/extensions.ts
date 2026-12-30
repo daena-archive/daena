@@ -1,6 +1,8 @@
 import { localizeUi } from "../i18n/ui.ts";
-import type { PluginAdminEntry, PluginCatalogEntry, PluginPackageReview } from "../project/types";
+import type { InstalledPluginVersion, PluginAdminEntry, PluginCatalogEntry, PluginPackageReview } from "../project/types";
 import type { CatalogRefresh } from "./catalog-refresh.svelte";
+
+type ExtensionRelease = Pick<InstalledPluginVersion, "id" | "version" | "publisher" | "digest">;
 
 export interface ExtensionActions {
   catalogRefresh: CatalogRefresh;
@@ -15,6 +17,23 @@ export interface ExtensionActions {
   openDeleteData: (plugin: PluginAdminEntry) => Promise<void>;
   togglePluginEnabled: (plugin: PluginAdminEntry) => Promise<void>;
   reviewPluginCapabilities: (plugin: PluginAdminEntry) => Promise<void>;
+}
+
+// Local builds can share the catalog's ID and version. Only attach actions and
+// release notes to the actual package, including when using a saved catalog.
+export function matchesRelease(
+  release: Pick<PluginCatalogEntry, keyof ExtensionRelease>,
+  id: string,
+  target: Omit<ExtensionRelease, "id"> | undefined,
+) {
+  return (
+    release.id === id &&
+    target !== undefined &&
+    release.version === target.version &&
+    release.publisher === target.publisher &&
+    !!release.digest &&
+    release.digest.toLowerCase() === target.digest?.toLowerCase()
+  );
 }
 
 export function matchesExtension(plugin: PluginAdminEntry, query: string, state: string, origin: string) {

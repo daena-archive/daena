@@ -57,8 +57,15 @@ assert.deepEqual(
 );
 console.log("plugin capability labels and permission grouping checks passed");
 
-const { installationGuidance, matchesExtension, missingVersionNotice, releaseLinks, sortedCatalog, updateCandidate } =
-  await import("../src/lib/plugins/extensions.ts");
+const {
+  installationGuidance,
+  matchesExtension,
+  matchesRelease,
+  missingVersionNotice,
+  releaseLinks,
+  sortedCatalog,
+  updateCandidate,
+} = await import("../src/lib/plugins/extensions.ts");
 const packageUrl = "https://github.com/example/notes/releases/download/v1.0/notes.daenaplugin";
 assert.deepEqual(releaseLinks(packageUrl), {
   source: "https://github.com/example/notes",
@@ -105,6 +112,16 @@ console.log("extension filtering, discovery and update checks passed");
 const review = { hasCode: true, themes: [], content: [] };
 const theme = { hasCode: false, themes: ["Night"], content: [] };
 const [required, newer] = plugin.installedVersions;
+const release = { id: plugin.id, publisher: plugin.publisher, version: newer.version, digest: "a".repeat(64) };
+assert.ok(matchesRelease(release, plugin.id, { ...release, digest: release.digest.toUpperCase() }));
+assert.ok(!matchesRelease(release, "another.plugin", release));
+assert.ok(!matchesRelease(release, plugin.id, undefined));
+assert.ok(!matchesRelease(release, plugin.id, { ...release, version: required.version }));
+assert.ok(!matchesRelease(release, plugin.id, { ...release, publisher: "Another studio" }));
+for (const digest of ["b".repeat(64), "", null, undefined]) {
+  assert.ok(!matchesRelease({ ...release, digest }, plugin.id, release));
+  assert.ok(!matchesRelease(release, plugin.id, { ...release, digest }));
+}
 const disabled = { ...plugin, enabled: false };
 const missing = { ...disabled, version: newer.version, installedVersions: [newer] };
 const warning = missingVersionNotice(missing);

@@ -32,6 +32,7 @@ import ExtensionPermissions from "./ExtensionPermissions.svelte";
 import { installedAtLabel } from "./labels";
 import {
   matchesExtension,
+  matchesRelease,
   missingVersionNotice,
   releaseLinks,
   sortedCatalog,
@@ -550,7 +551,7 @@ async function openLink(url: string) {
     {#if linkError}<p role="alert" class="warning">{linkError}</p>{/if}
     {#each entries as entry}
       {@const installed = plugins.find((p) => p.id === entry.id)}
-      {@const present = installed?.installedVersions.some((v) => v.version === entry.version)}
+      {@const present = installed?.installedVersions.find((v) => v.version === entry.version)}
       {@const links = releaseLinks(entry.artifactUrl)}
       <article aria-label={entry.name}>
         <div class="row">
@@ -576,7 +577,14 @@ async function openLink(url: string) {
               <p>{$ui("Release last seen {0}", installedAtLabel(entry.observedAt))}</p>
             {/if}
           </div>
-          {#if present}<strong>{$ui("Installed · {0}", entry.version)}</strong>
+          {#if installed && present}
+            {#if matchesRelease(entry, installed.id, present)}
+              <strong>{$ui("Installed · {0}", entry.version)}</strong>
+            {:else}
+              <span class="warning">
+                {$ui("The installed package could not be matched to this release. Check its details in Installed.")}
+              </span>
+            {/if}
           {:else if entry.compatible !== false}
             <button
               class="primary"
@@ -618,7 +626,7 @@ async function openLink(url: string) {
   {:else}
     <p>{$ui("Install a newer version from a file or Discover. Review it here before changing this project.")}</p>
     {#each updates as { plugin, target } (plugin.id)}
-      {@const listing = registryCatalog.find((e) => e.id === plugin.id && e.version === target.version)}
+      {@const listing = registryCatalog.find((e) => matchesRelease(e, plugin.id, target))}
       <article aria-label={plugin.name}>
         <div class="row">
           <div class="identity">

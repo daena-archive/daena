@@ -758,7 +758,11 @@ impl RiverGeometry {
         let north = cross(p, east);
         let (e, n) = (dot(flow, east), dot(flow, north));
         let length = e.hypot(n);
-        (length > 0.).then(|| [e / length, n / length])
+        if length > 0. {
+            Some([e / length, n / length])
+        } else {
+            None
+        }
     }
 
     /// Intersect the terminal curve with the same epoch and zoom dependent

@@ -328,7 +328,11 @@ impl ToolSurface {
             area += wet;
             total += wet * value;
         }
-        (area > 1e-12).then(|| total / area)
+        if area > 1e-12 {
+            Some(total / area)
+        } else {
+            None
+        }
     }
 
     /// Ocean-area weighted upper-ocean flow towards east and north in m/s.

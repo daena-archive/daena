@@ -83,10 +83,14 @@ pub(crate) fn trace<Check: FnMut(Point, Point, f64) -> bool>(
         }
         let dy = -north * projection.north_scale(lat);
         let length = east.hypot(dy);
-        (length > 1e-12).then(|| Tangent {
-            unit: [east / length, dy / length],
-            speed,
-        })
+        if length > 1e-12 {
+            Some(Tangent {
+                unit: [east / length, dy / length],
+                speed,
+            })
+        } else {
+            None
+        }
     };
     // Half a climate cell at overview, at most two screen pixels at
     // closer zooms. Stop on sharp turns instead of bridging a stagnation.

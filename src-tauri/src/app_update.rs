@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::UpdateChannelPreference;
 
+pub(crate) mod download;
+
 pub const DOWNLOAD_PAGE: &str = "https://github.com/daena-archive/daena/releases";
 const RELEASES_URL: &str = "https://api.github.com/repos/daena-archive/daena/releases?per_page=100";
 
@@ -35,6 +37,17 @@ pub struct AppUpdateCheck {
     pub release_channel: String,
     pub latest_prerelease: bool,
     pub update_channel_preference: UpdateChannelPreference,
+    #[serde(skip)]
+    assets: Vec<ReleaseAsset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download: Option<download::Availability>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ReleaseAsset {
+    name: String,
+    size: u64,
+    state: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,6 +56,8 @@ pub struct GithubRelease {
     pub draft: bool,
     pub prerelease: bool,
     pub html_url: String,
+    #[serde(default)]
+    assets: Vec<ReleaseAsset>,
 }
 
 pub fn allowed_external_url(url: &str) -> bool {
@@ -138,6 +153,8 @@ fn evaluate_update(
         release_channel: channel.as_str().to_string(),
         latest_prerelease: release.prerelease || !latest.pre.is_empty(),
         update_channel_preference: preference,
+        assets: release.assets.clone(),
+        download: None,
     })
 }
 
@@ -239,14 +256,19 @@ fn check_update(preference: UpdateChannelPreference) -> Result<AppUpdateCheck, C
 #[tauri::command]
 pub async fn app_check_update(
     webview: tauri::Webview,
+    downloads: tauri::State<'_, download::Downloads>,
     channel_preference: Option<UpdateChannelPreference>,
 ) -> Result<AppUpdateCheck, CheckError> {
     crate::require_settings_shell(&webview)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        check_update(channel_preference.unwrap_or_default())
-    })
-    .await
-    .map_err(|_| "Could not check for updates.".to_string())?
+    let preference = channel_preference.unwrap_or_default();
+    let id = downloads.begin_check(preference);
+    let mut result = tauri::async_runtime::spawn_blocking(move || check_update(preference))
+        .await
+        .map_err(|_| "Could not check for updates.".to_string())??;
+    if result.newer {
+        result.download = downloads.offer(id, &result);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -272,6 +294,7 @@ mod tests {
             draft,
             prerelease: false,
             html_url: format!("{DOWNLOAD_PAGE}/tag/{tag}"),
+            assets: Vec::new(),
         }
     }
 

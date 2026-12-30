@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { en } from "./i18n/en.ts";
 import type { UpdateChannelPreference } from "./project/types";
 
@@ -15,7 +15,18 @@ export type AppUpdateCheck = {
   releaseChannel: "stable" | "beta" | "alpha";
   latestPrerelease: boolean;
   updateChannelPreference: UpdateChannelPreference;
+  download?: { kind: "available"; id: string } | { kind: "unsupported" | "missing" };
 };
+
+export type DownloadProgress = { received: number; total: number | null; verifying: boolean };
+
+export function downloadUpdate(id: string, onProgress: (event: DownloadProgress) => void) {
+  return invoke<string>("app_download_update", { id, progress: new Channel<DownloadProgress>(onProgress) });
+}
+
+export function cancelUpdate(id: string, retry = false) {
+  return invoke<string | null>("app_cancel_update", { id, retry });
+}
 
 export function normalizeUpdateChannelPreference(value: unknown): UpdateChannelPreference {
   return value === "stable" || value === "beta" || value === "alpha" || value === "auto" ? value : "auto";

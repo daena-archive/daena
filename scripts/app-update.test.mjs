@@ -96,9 +96,20 @@ Date.now = () => now;
 const updates = new AppUpdates();
 const checks = [];
 const opened = [];
+const downloads = [];
+const cancellations = [];
 let failOpen = true;
 window.__TAURI_INTERNALS__ = {
+  transformCallback: () => 1,
   invoke(command, args) {
+    if (command === "app_download_update") {
+      assert.deepEqual(Object.keys(args), ["id", "progress"]);
+      return new Promise((resolve, reject) => downloads.push({ ...args, resolve, reject }));
+    }
+    if (command === "app_cancel_update") {
+      cancellations.push(args);
+      return Promise.resolve(args.retry ? "retry-" + args.id : null);
+    }
     if (command === "open_external_url") {
       if (failOpen) throw new Error("Browser unavailable");
       return opened.push(args.url);
@@ -109,7 +120,7 @@ window.__TAURI_INTERNALS__ = {
   },
 };
 const target = document.body;
-const settings = mount(Settings, {
+let settings = mount(Settings, {
   target,
   props: Object.assign(props, {
     appUpdates: updates,
@@ -299,16 +310,92 @@ void updates.check(true);
 checks.at(-1).resolve({ ...available, releaseChannel: "beta", updateChannelPreference: "beta" });
 await settle();
 assert.equal(updates.notice, available.latest, "dismissal is specific to the resolved channel");
-checkbox.click();
+assert.equal(downloads.length, 0);
+const offer = { ...available, download: { kind: "available", id: "opaque" } };
+await click("Check for update");
+checks.at(-1).resolve(structuredClone(offer));
+await settle();
+assert.match(target.textContent, /Project Center → Data & recovery/);
+assert.equal(downloads.length, 0, "checking never fetches an installer");
+await click("Download update");
+void updates.download();
+assert.equal(downloads.length, 1);
+assert.equal(downloads[0].id, "opaque");
+const before = checks.length;
+now += day;
+await updates.check(true);
+assert.equal(checks.length, before, "scheduled checks cannot replace a transfer");
+downloads[0].progress.onmessage({ received: 1e6, total: null, verifying: false });
+await settle();
+assert.equal(target.querySelector("progress").hasAttribute("value"), false);
+assert.match(target.textContent, /1 MB/);
+await unmount(settings);
+downloads[0].progress.onmessage({ received: 2e6, total: 4e6, verifying: false });
+settings = mount(Settings, { target, props });
+await settle();
+assert.match(target.textContent, /50%/);
+assert.equal(button("Check for update").disabled, true);
+await click("View release");
+assert.equal(opened.at(-1), available.htmlUrl);
+await click("Cancel");
+assert.deepEqual(cancellations.at(-1), { id: "opaque", retry: true });
+await click("Retry");
+assert.equal(downloads[1].id, "retry-opaque");
+downloads[0].resolve(available.latest);
+downloads[1].reject("network");
+await settle();
+assert.match(target.textContent, /Download interrupted/);
+await click("Retry");
+downloads[2].progress.onmessage({ received: 4, total: 4, verifying: true });
+await settle();
+assert.match(target.textContent, /Verifying update/);
+downloads[2].resolve(available.latest);
+await settle();
+await unmount(settings);
+settings = mount(Settings, { target, props });
+await settle();
+assert.match(target.textContent, /v0.1.0-beta.2 downloaded and verified/);
+assert.equal(button("Check for update").disabled, true);
+await click("Discard download");
+await click("Download update");
+await click("Stable");
+await click("Beta");
+assert.equal(cancellations.at(-1).retry, false);
+downloads.at(-1).resolve(available.latest);
+await settle();
+assert.equal(updates.result, null);
+assert.equal(updates.transfer, "idle");
+for (const failure of ["verification", "version mismatch"]) {
+  await click("Check for update");
+  checks.at(-1).resolve(structuredClone(offer));
+  await settle();
+  await click("Download update");
+  if (failure === "verification") downloads.at(-1).reject(failure);
+  else downloads.at(-1).resolve("v9.9.9");
+  await settle();
+  assert.match(target.textContent, /couldn’t verify/);
+  assert.equal(button("Retry"), undefined);
+  assert.equal(button("Download update"), undefined);
+  assert.equal(button("View release").disabled, false);
+}
+for (const kind of ["unsupported", "missing"]) {
+  await click("Check for update");
+  checks.at(-1).resolve({ ...available, download: { kind } });
+  await settle();
+  assert.match(target.textContent, /View the release/);
+  assert.equal(button("Download update"), undefined);
+}
+const remountedCheckbox = target.querySelector(".automatic input");
+remountedCheckbox.click();
 await settle();
 Object.defineProperty(globalThis, "localStorage", {
   get() {
     throw new Error("unavailable");
   },
 });
-checkbox.click();
+remountedCheckbox.click();
 await settle();
-assert.equal(checkbox.checked, false);
+assert.equal(remountedCheckbox.checked, false);
 assert.match(target.textContent, /Automatic checks are off/);
 await click("Check for update");
 checks.at(-1).resolve(available);

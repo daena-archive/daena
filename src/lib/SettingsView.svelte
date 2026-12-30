@@ -66,6 +66,21 @@ const updateMessage = $derived.by(() => {
 });
 
 const settingsId = $props.id();
+const downloadStatus = $derived.by(() => {
+  const offer = appUpdates.result?.download;
+  const copy = $messages.settings;
+  if (!offer) return "";
+  if (offer.kind !== "available") return copy[offer.kind];
+  switch (appUpdates.transfer) {
+    case "idle": return "";
+    case "running": return appUpdates.progress?.verifying ? copy.verifying : copy.downloading;
+    case "verified": return copy.verified(appUpdates.result!.latest);
+    default: return copy[appUpdates.transfer];
+  }
+});
+const megabytes = $derived(new Intl.NumberFormat($displayLanguage, {
+  style: "unit", unit: "megabyte", maximumFractionDigits: 1,
+}));
 const packIndex = $derived(themePack
   ? themePacks.findIndex(pack => pack.pluginId === themePack?.pluginId && pack.themeId === themePack?.themeId)
   : -1);
@@ -176,12 +191,39 @@ async function handleClose() {
           <button type="button" class="download" onclick={() => appUpdates.openRelease()} disabled={Boolean(appUpdates.pending)}>
             {appUpdates.result?.newer ? $ui("View release") : $messages.settings.downloadPage}
           </button>
-          <button type="button" class="quiet-button" onclick={() => appUpdates.check()} disabled={Boolean(appUpdates.pending)}>
+          <button type="button" class="quiet-button" onclick={() => appUpdates.check()} disabled={Boolean(appUpdates.pending) || appUpdates.locked}>
             {appUpdates.pending && appUpdates.pending !== "open" ? $messages.settings.checking : $messages.settings.checkForUpdate}
           </button>
         </div>
       </div>
       <p class="update-status" class:error={appUpdates.error || appUpdates.limitedUntil} role="status">{updateMessage}</p>
+      {#if appUpdates.result?.newer}
+        {#if appUpdates.result.latestPrerelease}
+          <p class="update-status">{$messages.settings.previewBackup}</p>
+        {/if}
+        <p class="update-status" role="status" class:error={["network", "verification", "stale"].includes(appUpdates.transfer)}>{downloadStatus}</p>
+        {#if appUpdates.result.download?.kind === "available" && !["verification", "missing", "stale"].includes(appUpdates.transfer)}
+          {@const state = appUpdates.transfer}
+          {@const progress = appUpdates.progress}
+          <div class="update-actions transfer">
+            {#if state === "running" && !progress?.verifying}
+              <progress aria-label={$messages.settings.downloading} max={progress?.total ?? 1}
+                value={progress?.total ? progress.received : undefined}></progress>
+              {#if progress}
+                <span>{progress.total ? Math.floor(progress.received / progress.total * 100) + "%" : megabytes.format(progress.received / 1e6)}</span>
+              {/if}
+            {/if}
+            <button type="button" class={appUpdates.locked ? "quiet-button" : "primary-button"}
+              aria-disabled={state === "cancelling"} onclick={() => appUpdates.locked ? appUpdates.discard() : appUpdates.download()}>
+              {#if appUpdates.locked}
+                {state === "verified" ? $messages.settings.discardUpdate : $ui("Cancel")}
+              {:else}
+                {state === "idle" ? $messages.settings.downloadUpdate : $ui("Retry")}
+              {/if}
+            </button>
+          </div>
+        {/if}
+      {/if}
       <p class="last-check">{appUpdates.lastSuccess
         ? $messages.settings.lastCheck(dateFormat.format(appUpdates.lastSuccess))
         : $messages.settings.neverChecked}</p>
@@ -268,6 +310,9 @@ label.automatic { grid-template-columns: auto 1fr; gap: 8px; min-height: 36px; a
 .update-hint, .last-check, .update-status:not(:empty) { max-inline-size: 34rem; margin: 4px 0; }
 .update-hint { margin: 0 0 8px 24px; max-inline-size: 31rem; }
 .update-status { color: var(--ink); }
+.transfer { margin-block: 8px; max-inline-size: 34rem; font: var(--type-control); }
+.transfer progress { accent-color: var(--action-bg); flex: 1 1 8rem; min-width: 0; }
+.transfer span { font-variant-numeric: tabular-nums; }
 [data-app-updates] { scroll-margin-top: 16px; }
 .error { color: var(--danger); }
 ul { margin: 0; padding: 0; }

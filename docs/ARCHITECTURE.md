@@ -335,6 +335,23 @@ cannot offer that earlier beta. Build metadata alone never triggers an
 update. Changing channels clears the previous result and invalidates
 outstanding replies, even when switching back.
 
+Only the main shell can request or cancel a download. The desktop host
+binds one opaque handle to the check, channel, installed build and target.
+It derives the manifest and payload URLs from the reviewed tag, permits
+one HTTPS redirect to GitHub's release delivery hosts and checks the exact
+platform URL against the manifest. It requires uploaded assets with
+reported sizes of at most 128 KiB for the manifest and 512 MiB for the
+payload. Tauri verifies the payload against the
+[embedded release key](../README.DEV.md#desktop-release-signing).
+The signed filename and version must match the selected platform and tag.
+The host owns the bytes in memory. No installer path, payload or updater
+permissions are exposed to plugin webviews.
+
+In-app downloads require a configured release build running from a macOS
+Apple silicon app bundle, Windows NSIS installation or Linux AppImage.
+Windows and Linux support x86-64 and ARM64. Other builds and releases
+without a matching package retain manual downloads.
+
 **Project Center → Snapshots** provides optional Git history for portable
 files. Before committing, the Rust core flushes saved changes, validates
 the checkpoint, rejects unresolved conflicts and presents the exact staging

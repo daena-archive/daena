@@ -1072,6 +1072,35 @@ async function run() {
         const rows = new Set([...group.querySelectorAll("button")].map(option => option.getBoundingClientRect().top));
         check(rows.size === 1, "Settings choices split across rows");
       }
+      flushSync(() => {
+        appUpdates.error = "";
+        appUpdates.result = {
+          current: "0.1.0-beta.4", latest: "v0.1.0-beta.12", newer: true, latestPrerelease: true,
+          releaseChannel: "alpha", updateChannelPreference: "alpha", download: { kind: "available", id: "test" },
+        };
+      });
+      for (const state of ["idle", "running", "network", "verified", "verification"]) {
+        flushSync(() => {
+          appUpdates.transfer = state;
+          appUpdates.progress = { received: 3e6, total: 4e6, verifying: false };
+        });
+        [".update-status", ".last-check"].forEach(fits);
+        if (state !== "verification") {
+          fits(".transfer");
+          fits(".transfer button");
+          if (state === "idle") get(".transfer button").focus();
+          check(document.activeElement === get(".transfer button"), "download action lost focus");
+        }
+        if (state === "running") {
+          fits(".transfer progress");
+          check(get(".transfer progress").position === 0.75, "incorrect download progress");
+        }
+      }
+      flushSync(() => {
+        appUpdates.transfer = "idle";
+        appUpdates.result = null;
+        appUpdates.error = "Could not reach GitHub. Check your internet connection and try again.";
+      });
     });
     for (const collapsed of [false, true]) {
       await test(AppSidebar, {

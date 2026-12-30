@@ -671,7 +671,7 @@ fn app_version() -> String {
     crate::version::current().to_string()
 }
 
-fn require_settings_shell(webview: &tauri::Webview) -> Result<(), String> {
+fn require_settings_shell<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Result<(), String> {
     if webview.label() != "main" {
         return Err("Only the application shell can manage settings".into());
     }
@@ -694,6 +694,7 @@ fn settings_get(
 fn settings_update(
     webview: tauri::Webview,
     settings: tauri::State<'_, SharedSettings>,
+    downloads: tauri::State<'_, app_update::download::Downloads>,
     update: AppSettingsUpdate,
 ) -> Result<AppSettings, String> {
     require_settings_shell(&webview)?;
@@ -706,6 +707,14 @@ fn settings_update(
         {
             return Err("Select a saved AI provider before editing its preferences".into());
         }
+    }
+    if let Some(channel) = update
+        .general
+        .as_ref()
+        .and_then(|general| general.appearance.as_ref())
+        .and_then(|appearance| appearance.update_channel)
+    {
+        downloads.change_channel(channel);
     }
     settings
         .lock()
@@ -775,6 +784,7 @@ pub fn run() {
         .on_menu_event(app_menu::on_menu_event);
     builder
         .setup(move |app| {
+            app_update::download::setup(app)?;
             #[cfg(target_os = "macos")]
             app_menu::install_move_repeat_filter();
             let _ = APP_HANDLE.set(app.handle().clone());
@@ -878,6 +888,8 @@ pub fn run() {
             greet,
             app_version,
             app_update::app_check_update,
+            app_update::download::app_download_update,
+            app_update::download::app_cancel_update,
             settings_get,
             settings_update,
             plugin_appearance_sync,

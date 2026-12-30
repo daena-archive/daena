@@ -129,9 +129,24 @@ cannot save the preference, automatic checks stay off for this session.
 A newer release found automatically appears in the sidebar. Select it
 to review Updates or dismiss it to hide that version on the same channel.
 Manual checks still show dismissed versions. **View release** opens the
-matching GitHub page for manual download. A check never downloads an
-installer. Errors appear in Updates and leave the last successful time
-unchanged.
+matching GitHub page for manual download. Checks never download installers.
+Check errors leave the last successful time unchanged.
+
+**Download update** appears when the installation supports signed updates
+and the selected release has a package for this platform. Otherwise,
+Updates explains why a manual download is needed. Before trying a preview,
+back up your projects in **Project Center → Data & recovery**.
+
+You can leave Settings and return to see progress. Daena shows the amount
+received when the total is unknown. **Cancel** stops the transfer. After
+cancellation or a connection failure, **Retry** starts from the beginning.
+A failed verification discards the download. Check again for a corrected
+release. **View release** remains available.
+
+After verification, Updates shows the verified version. The package stays
+in memory until you choose **Discard download**, switch channels or quit.
+It does not install or restart Daena. Scheduled checks pause while a
+download is in progress or held in memory.
 
 ## Shared lifecycle
 

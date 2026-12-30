@@ -1,8 +1,11 @@
 import {
+  cancelUpdate,
   checkAppUpdate,
+  downloadUpdate,
   openDownloadPage,
   readUpdateChannelPreference,
   type AppUpdateCheck,
+  type DownloadProgress,
   type UpdateChannelPreference,
 } from "./appUpdate";
 
@@ -33,6 +36,10 @@ export class AppUpdates {
   lastSuccess = $state(timestamp("last-success"));
   limitedUntil = $state(0);
   notice = $state("");
+  transfer = $state<"idle" | "running" | "cancelling" | "cancelled" | "network" | "verification" | "missing" | "stale" | "verified">("idle");
+  progress = $state<DownloadProgress | null>(null);
+  locked = $derived(this.transfer === "running" || this.transfer === "cancelling" || this.transfer === "verified");
+  private attempt = 0;
   private request = 0;
   private retryAt = 0;
 
@@ -74,6 +81,50 @@ export class AppUpdates {
   cancel() {
     this.request++;
     this.pending = null;
+    this.attempt++;
+    const offer = this.result?.download;
+    if (offer?.kind === "available") void cancelUpdate(offer.id).catch(() => {});
+    this.transfer = "idle";
+    this.progress = null;
+  }
+
+  async download() {
+    const offer = this.result?.download;
+    if (offer?.kind !== "available" || !["idle", "network", "cancelled"].includes(this.transfer)) return;
+    const attempt = ++this.attempt;
+    this.progress = null;
+    this.transfer = "running";
+    try {
+      const tag = await downloadUpdate(offer.id, (progress) => {
+        if (attempt === this.attempt && this.transfer === "running") this.progress = progress;
+      });
+      if (attempt !== this.attempt) return;
+      if (tag !== this.result?.latest) {
+        this.transfer = "verification";
+        void cancelUpdate(offer.id).catch(() => {});
+        return;
+      }
+      this.transfer = "verified";
+    } catch (error) {
+      if (attempt !== this.attempt) return;
+      this.transfer = error === "network" || error === "verification" || error === "missing" ? error : "stale";
+    }
+  }
+
+  async discard() {
+    const offer = this.result?.download;
+    if (offer?.kind !== "available" || (this.transfer !== "running" && this.transfer !== "verified")) return;
+    const completed = this.transfer === "verified";
+    const attempt = ++this.attempt;
+    this.transfer = "cancelling";
+    this.progress = null;
+    const id = await cancelUpdate(offer.id, true).catch(() => null);
+    if (attempt !== this.attempt) {
+      if (id) void cancelUpdate(id).catch(() => {});
+      return;
+    }
+    if (id) offer.id = id;
+    this.transfer = !id ? "stale" : completed ? "idle" : "cancelled";
   }
 
   dismiss() {
@@ -98,7 +149,7 @@ export class AppUpdates {
   }
 
   async check(automatic = false) {
-    if (this.pending) return;
+    if (this.pending || this.locked) return;
     const now = Date.now();
     if (automatic) {
       if (!this.enabled) return;
@@ -118,6 +169,9 @@ export class AppUpdates {
     if (!this.save("last-attempt", String(now)) && automatic) return;
 
     const request = ++this.request;
+    this.attempt++;
+    this.transfer = "idle";
+    this.progress = null;
     this.pending = automatic ? "automatic" : "manual";
     this.error = "";
     this.limitedUntil = 0;
@@ -125,7 +179,10 @@ export class AppUpdates {
     this.notice = "";
     try {
       const result = await checkAppUpdate(this.channel);
-      if (request !== this.request) return;
+      if (request !== this.request) {
+        if (result.download?.kind === "available") void cancelUpdate(result.download.id).catch(() => {});
+        return;
+      }
       this.result = result;
       this.lastSuccess = Date.now();
       this.save("last-success", String(this.lastSuccess));

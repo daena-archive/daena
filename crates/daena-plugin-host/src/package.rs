@@ -65,7 +65,9 @@ fn package_catalogs(files: &PackageFiles) -> Result<PluginCatalogs, PackageError
         }
         let normalized = tag.to_ascii_lowercase();
         if catalogs.contains_key(&normalized) {
-            return Err(PackageError(format!("duplicate translation locale: {path}")));
+            return Err(PackageError(format!(
+                "duplicate translation locale: {path}"
+            )));
         }
         total += bytes.len();
         if total > MAX_CATALOG_TEXT_BYTES {

@@ -135,8 +135,8 @@ fn manifest_for_display(
     host: &PluginHost,
     project_id: Option<&str>,
 ) -> Result<serde_json::Value, CoreError> {
-    let mut value = serde_json::to_value(manifest)
-        .map_err(|error| CoreError::Validation(error.to_string()))?;
+    let mut value =
+        serde_json::to_value(manifest).map_err(|error| CoreError::Validation(error.to_string()))?;
     if let Some(catalogs) = host.translations_for(manifest) {
         if let Some(entry) = project_id
             .and_then(|id| host.runtime_entry(id, &manifest.id))
@@ -181,7 +181,8 @@ pub(super) async fn module_list_manifests(
         effective_module_manifests(project, &host)?
             .into_iter()
             .map(|(manifest_struct, enabled)| {
-                let mut manifest = manifest_for_display(&manifest_struct, &host, project_id.as_deref())?;
+                let mut manifest =
+                    manifest_for_display(&manifest_struct, &host, project_id.as_deref())?;
                 manifest["enabled"] = serde_json::Value::Bool(enabled);
                 Ok(manifest)
             })

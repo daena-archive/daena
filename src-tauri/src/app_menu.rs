@@ -168,12 +168,8 @@ pub(crate) fn sync_language(
     app: &AppHandle,
     catalog: Option<&std::collections::HashMap<String, String>>,
 ) -> tauri::Result<()> {
-    let snapshot: Option<std::collections::BTreeMap<String, String>> = catalog.map(|items| {
-        items
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
-    });
+    let snapshot: Option<std::collections::BTreeMap<String, String>> =
+        catalog.map(|items| items.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
     if LAST_MENU_CATALOG
         .lock()
         .ok()
@@ -188,9 +184,21 @@ pub(crate) fn sync_language(
     Ok(())
 }
 
-fn localized_menu(app: &AppHandle, catalog: Option<&std::collections::HashMap<String, String>>) -> tauri::Result<Menu<Wry>> {
-    let label = |key: &'static str| catalog.and_then(|items| items.get(key)).map(String::as_str).unwrap_or(key);
-    let translated = |key: &str| catalog.and_then(|items| items.get(key)).map(|text| text.replace("{0}", &app.package_info().name));
+fn localized_menu(
+    app: &AppHandle,
+    catalog: Option<&std::collections::HashMap<String, String>>,
+) -> tauri::Result<Menu<Wry>> {
+    let label = |key: &'static str| {
+        catalog
+            .and_then(|items| items.get(key))
+            .map(String::as_str)
+            .unwrap_or(key)
+    };
+    let translated = |key: &str| {
+        catalog
+            .and_then(|items| items.get(key))
+            .map(|text| text.replace("{0}", &app.package_info().name))
+    };
     let pkg_info = app.package_info();
     let config = app.config();
     let about_metadata = AboutMetadata {
@@ -278,7 +286,11 @@ fn localized_menu(app: &AppHandle, catalog: Option<&std::collections::HashMap<St
                 pkg_info.name.clone(),
                 true,
                 &[
-                    &PredefinedMenuItem::about(app, translated("About {0}").as_deref(), Some(about_metadata))?,
+                    &PredefinedMenuItem::about(
+                        app,
+                        translated("About {0}").as_deref(),
+                        Some(about_metadata),
+                    )?,
                     &PredefinedMenuItem::separator(app)?,
                     &PredefinedMenuItem::services(app, translated("Services").as_deref())?,
                     &PredefinedMenuItem::separator(app)?,
@@ -293,7 +305,13 @@ fn localized_menu(app: &AppHandle, catalog: Option<&std::collections::HashMap<St
                 label("File"),
                 true,
                 &[
-                    &MenuItem::with_id(app, "tab-new", label("New Tab"), true, Some(TAB_NEW_ACCELERATOR))?,
+                    &MenuItem::with_id(
+                        app,
+                        "tab-new",
+                        label("New Tab"),
+                        true,
+                        Some(TAB_NEW_ACCELERATOR),
+                    )?,
                     &MenuItem::with_id(
                         app,
                         "tab-reopen",
@@ -324,7 +342,13 @@ fn localized_menu(app: &AppHandle, catalog: Option<&std::collections::HashMap<St
                 true,
                 &[
                     &MenuItem::with_id(app, "edit-undo", label("Undo"), true, Some("CmdOrCtrl+Z"))?,
-                    &MenuItem::with_id(app, "edit-redo", label("Redo"), true, Some("CmdOrCtrl+Shift+Z"))?,
+                    &MenuItem::with_id(
+                        app,
+                        "edit-redo",
+                        label("Redo"),
+                        true,
+                        Some("CmdOrCtrl+Shift+Z"),
+                    )?,
                     &PredefinedMenuItem::separator(app)?,
                     &PredefinedMenuItem::cut(app, translated("Cut").as_deref())?,
                     &PredefinedMenuItem::copy(app, translated("Copy").as_deref())?,
@@ -336,7 +360,10 @@ fn localized_menu(app: &AppHandle, catalog: Option<&std::collections::HashMap<St
                 app,
                 label("View"),
                 true,
-                &[&PredefinedMenuItem::fullscreen(app, translated("Toggle Full Screen").as_deref())?],
+                &[&PredefinedMenuItem::fullscreen(
+                    app,
+                    translated("Toggle Full Screen").as_deref(),
+                )?],
             )?,
             &window_menu,
             &help_menu,

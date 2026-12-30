@@ -127,8 +127,10 @@ impl PluginCatalog {
         if self.entries.contains_key(&id) {
             return Err(HostError("plugin ID is already installed".into()));
         }
-        let translations = package::development_catalogs(&root).map_err(|error| HostError(error.to_string()))?;
-        self.development_translations.insert(id.clone(), translations);
+        let translations =
+            package::development_catalogs(&root).map_err(|error| HostError(error.to_string()))?;
+        self.development_translations
+            .insert(id.clone(), translations);
         self.entries.insert(
             id.clone(),
             CatalogEntry {

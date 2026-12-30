@@ -33,8 +33,15 @@ pub(super) fn open_plugin_webview(
         url.push_str("&view=");
         url.push_str(&percent_encode(view_id));
     }
-    let title = PLUGIN_TITLES.lock().ok()
-        .and_then(|titles| titles.get(plugin_id).filter(|text| text.source == entry.manifest.name).map(|text| text.title.clone()))
+    let title = PLUGIN_TITLES
+        .lock()
+        .ok()
+        .and_then(|titles| {
+            titles
+                .get(plugin_id)
+                .filter(|text| text.source == entry.manifest.name)
+                .map(|text| text.title.clone())
+        })
         .unwrap_or_else(|| entry.manifest.name.clone());
     let document_origin = plugin_document_origin(&policy.origin, cfg!(windows));
     tauri::WebviewWindowBuilder::new(
@@ -46,7 +53,9 @@ pub(super) fn open_plugin_webview(
         ),
     )
     .use_https_scheme(true)
-    .initialization_script(plugin_webview_init_script(host.translations_for(&entry.manifest)))
+    .initialization_script(plugin_webview_init_script(
+        host.translations_for(&entry.manifest),
+    ))
     .on_navigation(move |url| plugin_navigation_allowed(url, &document_origin))
     .on_page_load(|window, payload| {
         if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
@@ -425,7 +434,11 @@ pub(super) async fn plugin_mount_webview(
             module_state.as_deref(),
             bounds,
         )?;
-        (policy, url, plugin_webview_init_script(host.translations_for(&entry.manifest)))
+        (
+            policy,
+            url,
+            plugin_webview_init_script(host.translations_for(&entry.manifest)),
+        )
     };
     let mount_key = embedded_mount_key(
         &plugin_id,
@@ -1193,11 +1206,17 @@ pub(super) fn plugin_close_webview(app: tauri::AppHandle, plugin_id: String) -> 
 }
 
 #[tauri::command]
-pub(super) fn plugin_close_all_webviews(app: tauri::AppHandle, include_detached: Option<bool>) -> Result<(), String> {
+pub(super) fn plugin_close_all_webviews(
+    app: tauri::AppHandle,
+    include_detached: Option<bool>,
+) -> Result<(), String> {
     let labels: Vec<String> = app
         .webviews()
         .into_keys()
-        .filter(|label| label.starts_with("plugin:") && (include_detached.unwrap_or(true) || app.get_window(label).is_none()))
+        .filter(|label| {
+            label.starts_with("plugin:")
+                && (include_detached.unwrap_or(true) || app.get_window(label).is_none())
+        })
         .collect();
     for label in &labels {
         cancel_plugin_webview_ai(&app, label);

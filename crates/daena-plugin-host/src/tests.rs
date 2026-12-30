@@ -370,7 +370,8 @@ fn first_party_bundled_grants_keep_explicit_map_opt_out_after_reopen() {
         let mut host = PluginHost::new();
         host.register_bundled_json(include_str!("../../../packages/modules/lore/manifest.json"))
             .unwrap();
-        host.bind_project_grants(directory.path(), "project").unwrap();
+        host.bind_project_grants(directory.path(), "project")
+            .unwrap();
         host
     };
     let bootstrap = |host: &mut PluginHost| {

@@ -57,20 +57,38 @@ const filtered = $derived.by(() => {
     <div>
       <h3>{report.source.display_name}</h3>
       <p>
-        {$ui("{0} · {1} created · {2} mapped to existing · {3} skipped", report.importer.name, report.created.length, report.mapped.length, report.skippedSourcePaths.length)}
+        {$ui(
+          "{0} · {1} created · {2} mapped to existing · {3} skipped",
+          report.importer.name,
+          report.created.length,
+          report.mapped.length,
+          report.skippedSourcePaths.length,
+        )}
       </p>
       <p>
         {attachmentSummary(report.assets.length, report.reusedAssetCount, $ui)} ·
         {$ui(report.fields.length === 1 ? "{0} field" : "{0} fields", report.fields.length.toLocaleString())} ·
-        {$ui(report.relationships.length === 1 ? "{0} relationship" : "{0} relationships", report.relationships.length.toLocaleString())}
+        {$ui(
+          report.relationships.length === 1 ? "{0} relationship" : "{0} relationships",
+          report.relationships.length.toLocaleString(),
+        )}
       </p>
     </div>
   </header>
   {#if report.unsupported.length || report.missingReferences.length || report.warnings.length}
     <p class="attention">
-      {$ui(report.unsupported.length === 1 ? "{0} unsupported item" : "{0} unsupported items", report.unsupported.length.toLocaleString())} ·
-      {$ui(report.missingReferences.length === 1 ? "{0} missing reference" : "{0} missing references", report.missingReferences.length.toLocaleString())} ·
-      {$ui(report.warnings.length === 1 ? "{0} acknowledged warning" : "{0} acknowledged warnings", report.warnings.length.toLocaleString())}
+      {$ui(
+        report.unsupported.length === 1 ? "{0} unsupported item" : "{0} unsupported items",
+        report.unsupported.length.toLocaleString(),
+      )} ·
+      {$ui(
+        report.missingReferences.length === 1 ? "{0} missing reference" : "{0} missing references",
+        report.missingReferences.length.toLocaleString(),
+      )} ·
+      {$ui(
+        report.warnings.length === 1 ? "{0} acknowledged warning" : "{0} acknowledged warnings",
+        report.warnings.length.toLocaleString(),
+      )}
     </p>
   {/if}
   <div class="tools">
@@ -91,7 +109,9 @@ const filtered = $derived.by(() => {
         start = 0;
       }}>
       <option value="">{$ui("All results ({0})", rows.length)}</option>
-      {#each Array.from(totals) as [category, count]}<option value={category}>{$ui("{0} ({1})", $ui(category), count)}</option>{/each}
+      {#each Array.from(totals) as [category, count]}<option value={category}
+          >{$ui("{0} ({1})", $ui(category), count)}</option
+        >{/each}
     </select>
   </div>
   {#key start + ":" + group + ":" + query}
@@ -103,7 +123,12 @@ const filtered = $derived.by(() => {
   {/key}
   <footer>
     <button type="button" disabled={!start} onclick={() => (start -= pageSize)}>{$ui("Previous")}</button>
-    {$ui("{0}–{1} of {2}", filtered.length ? start + 1 : 0, Math.min(start + pageSize, filtered.length), filtered.length)}
+    {$ui(
+      "{0}–{1} of {2}",
+      filtered.length ? start + 1 : 0,
+      Math.min(start + pageSize, filtered.length),
+      filtered.length,
+    )}
     <button type="button" disabled={start + pageSize >= filtered.length} onclick={() => (start += pageSize)}
       >{$ui("Next")}</button>
   </footer>

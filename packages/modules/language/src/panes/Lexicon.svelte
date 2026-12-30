@@ -529,7 +529,10 @@ async function importLexicon(file: File) {
             : "This import will add {count} identical copies. Matching rows include {rows}.",
           {
             count: duplicates.length,
-            rows: duplicates.slice(0, 5).map((row) => `${row} (${lexemes[row - 1].lemma.slice(0, 40)})`).join(", "),
+            rows: duplicates
+              .slice(0, 5)
+              .map((row) => `${row} (${lexemes[row - 1].lemma.slice(0, 40)})`)
+              .join(", "),
           },
         )
       : "";
@@ -675,9 +678,11 @@ async function handleSubmit(event: SubmitEvent) {
             aria-invalid={error === missingLemma}
             aria-describedby={error === missingLemma ? lemmaErrorId : undefined}
             bind:this={lemmaInput}
-            {...languageInput} bind:value={draft.lemma} />
+            {...languageInput}
+            bind:value={draft.lemma} />
           {#if error === missingLemma}
-            <small id={lemmaErrorId} class="language-status error" role="alert">{$pluginText("Lemma is required.")}</small>
+            <small id={lemmaErrorId} class="language-status error" role="alert"
+              >{$pluginText("Lemma is required.")}</small>
           {/if}
         </label>
         <label class="language-field">
@@ -698,7 +703,8 @@ async function handleSubmit(event: SubmitEvent) {
       <span>{$pluginText("Paradigm (optional)")}</span>
       <select name="paradigmId" aria-label={$pluginText("Paradigm")} bind:value={draft.paradigmId}>
         {#if draft.paradigmId && !attached}
-          <option value={draft.paradigmId}>{$pluginText("Unavailable paradigm · {id}", { id: draft.paradigmId })}</option>
+          <option value={draft.paradigmId}
+            >{$pluginText("Unavailable paradigm · {id}", { id: draft.paradigmId })}</option>
         {/if}
         <option value={""}>{$pluginText("None")}</option>
         {#each paradigms as record (record.id)}
@@ -708,7 +714,10 @@ async function handleSubmit(event: SubmitEvent) {
     </label>
     {#if homonymCount > 0}
       <p class="language-status">
-        {homonymCount} {$pluginText("other")} {homonymCount === 1 ? $pluginText("entry shares") : $pluginText("entries share")} {$pluginText("this lemma. Duplicate lemmas are kept as distinct homonyms.")}
+        {homonymCount}
+        {$pluginText("other")}
+        {homonymCount === 1 ? $pluginText("entry shares") : $pluginText("entries share")}
+        {$pluginText("this lemma. Duplicate lemmas are kept as distinct homonyms.")}
       </p>
     {/if}
     <section class="language-group language-form-section">
@@ -719,7 +728,10 @@ async function handleSubmit(event: SubmitEvent) {
       {#each draft.pronunciations as pronunciation, index (pronunciation.id)}
         <div class="language-inline">
           <div class="language-inline-fields">
-            <IpaInput label={$pluginText("Pronunciation")} name={`pronunciation-${index}`} bind:value={pronunciation.value} />
+            <IpaInput
+              label={$pluginText("Pronunciation")}
+              name={`pronunciation-${index}`}
+              bind:value={pronunciation.value} />
             <label class="language-field">
               <span>{$pluginText("Note (optional)")}</span>
               <input name={`pronunciation-note-${index}`} bind:value={pronunciation.note} />
@@ -787,8 +799,11 @@ async function handleSubmit(event: SubmitEvent) {
               <div class="language-inline-fields">
                 <label class="language-field">
                   <span>{$pluginText("Example")}</span>
-                  <textarea name={`sense-${index}-example-${exampleIndex}`} rows={2} {...languageInput} bind:value={example.text}
-                  ></textarea>
+                  <textarea
+                    name={`sense-${index}-example-${exampleIndex}`}
+                    rows={2}
+                    {...languageInput}
+                    bind:value={example.text}></textarea>
                 </label>
                 <label class="language-field">
                   <span>{$pluginText("Translation (optional)")}</span>
@@ -804,7 +819,8 @@ async function handleSubmit(event: SubmitEvent) {
                 onclick={() => removeExample(index, exampleIndex)}>{$pluginText("Remove")}</button>
             </div>
           {/each}
-          <button type="button" class="language-button secondary" onclick={() => addExample(index)}>{$pluginText("Add example")}</button>
+          <button type="button" class="language-button secondary" onclick={() => addExample(index)}
+            >{$pluginText("Add example")}</button>
         </div>
       {/each}
     </section>
@@ -824,7 +840,9 @@ async function handleSubmit(event: SubmitEvent) {
       <section class="language-group language-form-section">
         <h3>{$pluginText("Generated forms preview")}</h3>
         <p class="language-empty" role="status">
-          {$pluginText("Generated cells are a preview. Pinning stores an authored override on this word; changing a rule does not delete pinned or other authored forms.")}
+          {$pluginText(
+            "Generated cells are a preview. Pinning stores an authored override on this word; changing a rule does not delete pinned or other authored forms.",
+          )}
         </p>
         <div class="language-chart-wrap">
           <table class="paradigm-preview">
@@ -887,12 +905,15 @@ async function handleSubmit(event: SubmitEvent) {
     <div class="language-actions">
       <span>
         {#if editing}
-          <button type="button" class="language-button secondary" onclick={() => void addHomonym()}>{$pluginText("Add homonym")}</button>
-          <button type="button" class="language-button secondary language-danger" onclick={deleteLexeme}>{$pluginText("Delete")}</button>
+          <button type="button" class="language-button secondary" onclick={() => void addHomonym()}
+            >{$pluginText("Add homonym")}</button>
+          <button type="button" class="language-button secondary language-danger" onclick={deleteLexeme}
+            >{$pluginText("Delete")}</button>
         {/if}
       </span>
       <span>
-        <button type="button" class="language-button secondary" onclick={closeLexiconEditor}>{$pluginText("Cancel")}</button>
+        <button type="button" class="language-button secondary" onclick={closeLexiconEditor}
+          >{$pluginText("Cancel")}</button>
         <button type="submit" class="language-button" disabled={lexiconSaving}
           >{lexiconSaving ? $pluginText("Saving…") : $pluginText("Save word")}</button>
       </span>
@@ -920,14 +941,15 @@ async function handleSubmit(event: SubmitEvent) {
         type="button"
         class="language-button secondary"
         disabled={!selectedLanguage || lexiconImporting}
-        onclick={() => fileInput?.click()}>{lexiconImporting ? $pluginText("Importing…") : $pluginText("Import JSON")}</button>
+        onclick={() => fileInput?.click()}
+        >{lexiconImporting ? $pluginText("Importing…") : $pluginText("Import JSON")}</button>
       {#if records.length || filtered}
-      <button
-        type="button"
-        class="language-button"
-        data-guide="language-add-word"
-        disabled={!selectedLanguage}
-        onclick={addWord}>{$pluginText("Add word")}</button>
+        <button
+          type="button"
+          class="language-button"
+          data-guide="language-add-word"
+          disabled={!selectedLanguage}
+          onclick={addWord}>{$pluginText("Add word")}</button>
       {/if}
     </div>
   </div>
@@ -944,7 +966,9 @@ async function handleSubmit(event: SubmitEvent) {
       </label>
       {#if filtered}
         <div class="language-filter-badge">
-          {$pluginText(activeFilterCount === 1 ? "{count} filter active" : "{count} filters active", { count: activeFilterCount })}
+          {$pluginText(activeFilterCount === 1 ? "{count} filter active" : "{count} filters active", {
+            count: activeFilterCount,
+          })}
           <button
             type="button"
             class="language-filter-badge-clear"
@@ -991,7 +1015,8 @@ async function handleSubmit(event: SubmitEvent) {
         </datalist>
         {#if activeFilterCount > 0}
           <div class="language-filter-actions">
-            <button type="button" class="language-button secondary" onclick={clearFilters}>{$pluginText("Clear all filters")}</button>
+            <button type="button" class="language-button secondary" onclick={clearFilters}
+              >{$pluginText("Clear all filters")}</button>
           </div>
         {/if}
       </div>
@@ -1004,7 +1029,8 @@ async function handleSubmit(event: SubmitEvent) {
     <div class="language-empty-card language-error-card">
       <p class="language-status error" role="alert">{error}</p>
       {#if selectedLanguage}
-        <button type="button" class="language-button secondary" onclick={() => void loadRecords()}>{$pluginText("Try again")}</button>
+        <button type="button" class="language-button secondary" onclick={() => void loadRecords()}
+          >{$pluginText("Try again")}</button>
       {/if}
     </div>
   {:else if !selectedLanguage}
@@ -1013,10 +1039,13 @@ async function handleSubmit(event: SubmitEvent) {
     <p class="language-empty language-loading" role="status">{$pluginText("Loading lexicon…")}</p>
   {:else if records.length === 0}
     <div class="language-empty-card">
-      <p class="language-empty" role="status">{filtered ? $pluginText("No words match these filters.") : $pluginText("No words yet.")}</p>
+      <p class="language-empty" role="status">
+        {filtered ? $pluginText("No words match these filters.") : $pluginText("No words yet.")}
+      </p>
       <div class="language-inline">
         {#if filtered}
-          <button type="button" class="language-button secondary" onclick={clearFilters}>{$pluginText("Clear filters")}</button>
+          <button type="button" class="language-button secondary" onclick={clearFilters}
+            >{$pluginText("Clear filters")}</button>
         {:else}
           <button type="button" class="language-button" data-guide="language-add-word" onclick={addWord}
             >{$pluginText("Add word")}</button>
@@ -1024,7 +1053,11 @@ async function handleSubmit(event: SubmitEvent) {
       </div>
     </div>
   {:else}
-    <p class="language-results" role="status">{$pluginText("Showing")} {firstResult}–{lastResult}{hasNextPage ? "+" : ""} {$pluginText("words")}</p>
+    <p class="language-results" role="status">
+      {$pluginText("Showing")}
+      {firstResult}–{lastResult}{hasNextPage ? "+" : ""}
+      {$pluginText("words")}
+    </p>
     <ul class="lexeme-list">
       {#each records as record (record.id)}
         <li>
@@ -1046,7 +1079,8 @@ async function handleSubmit(event: SubmitEvent) {
       <div class="language-actions">
         <button type="button" class="language-button secondary" disabled={page === 0} onclick={previousPage}
           >{$pluginText("Previous")}</button>
-        <button type="button" class="language-button secondary" disabled={!hasNextPage} onclick={nextPage}>{$pluginText("Next")}</button>
+        <button type="button" class="language-button secondary" disabled={!hasNextPage} onclick={nextPage}
+          >{$pluginText("Next")}</button>
       </div>
     {/if}
   {/if}

@@ -52,7 +52,8 @@ function apply(next: GrammarAgreementRecord) {
   <p class="language-empty" role="status">
     {$pluginText("Which element determines the grammatical features? Which element changes to match it?")}
   </p>
-  <Field label={$pluginText("Title")}><input name="title" type="text" bind:value={draft.title} disabled={locked} /></Field>
+  <Field label={$pluginText("Title")}
+    ><input name="title" type="text" bind:value={draft.title} disabled={locked} /></Field>
   <ChoiceCards
     name="controller"
     legend={$pluginText("Controller")}
@@ -125,7 +126,10 @@ function apply(next: GrammarAgreementRecord) {
   {/if}
   {#if broken.length}
     <p class="language-empty" role="status">
-      {$pluginText("Broken references:")} {broken.map((item) => item.label).join(", ")}{$pluginText(". Edit the owning system to restore them, or remove the feature.")}
+      {$pluginText("Broken references:")}
+      {broken.map((item) => item.label).join(", ")}{$pluginText(
+        ". Edit the owning system to restore them, or remove the feature.",
+      )}
     </p>
   {/if}
   <ChoiceCards

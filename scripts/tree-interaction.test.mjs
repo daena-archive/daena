@@ -80,7 +80,11 @@ assert.match(surface, /dockDismissed/);
 assert.doesNotMatch(surface, /selectedPersonId = \[\.\.\.people\.keys\(\)\]/);
 assert.match(surface, /onSurfaceKeydown/);
 assert.doesNotMatch(surface, /aria-label=\{\$ui\("View settings"\)\}/);
-assert.equal((surface.match(/aria-label=\{\$ui\("Secondary field"\)\}/g) ?? []).length, 1, "secondary field appears once");
+assert.equal(
+  (surface.match(/aria-label=\{\$ui\("Secondary field"\)\}/g) ?? []).length,
+  1,
+  "secondary field appears once",
+);
 
 assert.match(surface, /scope-cap-banner/);
 assert.match(surface, /queueFocusPerson/);

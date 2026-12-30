@@ -30,10 +30,7 @@ const message = $derived.by(() => {
 });
 </script>
 
-<EntityEmptyState
-  workspace
-  title={reference ? $ui("Start a reference page") : $ui("Start a manuscript")}
-  {message}>
+<EntityEmptyState workspace title={reference ? $ui("Start a reference page") : $ui("Start a manuscript")} {message}>
   {#snippet actions()}
     {#if template}
       <button type="button" class="primary-button" onclick={onCreate}>
@@ -41,7 +38,9 @@ const message = $derived.by(() => {
         {$messages.workspace.newNamed(template)}
       </button>
       {#if !reference && canLinkPerson}
-        {@const [before, after] = $ui("After you add a person to Lore, type @ and their name to link them here.").split("@")}
+        {@const [before, after] = $ui("After you add a person to Lore, type @ and their name to link them here.").split(
+          "@",
+        )}
         <aside>
           <strong>{$ui("Link a character as you write")}</strong>
           <p>{before}<kbd>@</kbd>{after}</p>

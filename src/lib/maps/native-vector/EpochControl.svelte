@@ -23,8 +23,14 @@ const label = $derived(
   year === 0
     ? $ui("Reference epoch")
     : year < 0
-      ? $ui(Math.abs(year) === 1 ? "{0} year before epoch" : "{0} years before epoch", Math.abs(year).toLocaleString($displayLanguage))
-      : $ui(Math.abs(year) === 1 ? "{0} year after epoch" : "{0} years after epoch", Math.abs(year).toLocaleString($displayLanguage)),
+      ? $ui(
+          Math.abs(year) === 1 ? "{0} year before epoch" : "{0} years before epoch",
+          Math.abs(year).toLocaleString($displayLanguage),
+        )
+      : $ui(
+          Math.abs(year) === 1 ? "{0} year after epoch" : "{0} years after epoch",
+          Math.abs(year).toLocaleString($displayLanguage),
+        ),
 );
 
 function commit(next: number) {

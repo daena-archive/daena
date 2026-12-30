@@ -132,7 +132,11 @@ onMount(() => {
     <div role="alert" class="notice">
       <h3>{$ui("This snapshot could not open as a project")}</h3>
       <p>{$nativeErrorText(error)}</p>
-      <p>{$ui("Your live project is unchanged. Return to history and use Review changes to inspect the individual files.")}</p>
+      <p>
+        {$ui(
+          "Your live project is unchanged. Return to history and use Review changes to inspect the individual files.",
+        )}
+      </p>
     </div>
   {:else if result && data}
     <div class="layout">
@@ -233,18 +237,24 @@ onMount(() => {
             <div><strong>{data.assets.length}</strong> {$ui("Attachments")}</div>
           </div>
           <p>
-            {$ui("Choose an entry or search its name and writing. This view includes unchanged entries as they were saved in this snapshot.")}
+            {$ui(
+              "Choose an entry or search its name and writing. This view includes unchanged entries as they were saved in this snapshot.",
+            )}
           </p>
         {/if}
         {#if files.length}
           <h3>{$ui("Attachments")}</h3>
           {#each files as file}
             <figure>
-              <figcaption>{$ui(file.size === 1 ? "{0} · {1} byte" : "{0} · {1} bytes", file.filename, file.size.toLocaleString())}</figcaption>
+              <figcaption>
+                {$ui(file.size === 1 ? "{0} · {1} byte" : "{0} · {1} bytes", file.filename, file.size.toLocaleString())}
+              </figcaption>
               {#if result.images[file.path]}
                 <img src={result.images[file.path]} alt={file.filename} loading="lazy" />
               {/if}
-              <details><summary>{$ui("Stored file details")}</summary><code>{file.path}<br />{file.content_hash}</code></details>
+              <details>
+                <summary>{$ui("Stored file details")}</summary><code>{file.path}<br />{file.content_hash}</code>
+              </details>
             </figure>
           {/each}
         {/if}

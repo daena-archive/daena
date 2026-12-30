@@ -50,7 +50,8 @@ function settle(value: boolean) {
       <h3 id="confirm-title">{$pluginText(confirmState.title)}</h3>
       <p>{$pluginText(confirmState.message)}</p>
       <div class="language-modal-actions">
-        <button type="button" class="language-button secondary" onclick={() => settle(false)}>{$pluginText("Cancel")}</button>
+        <button type="button" class="language-button secondary" onclick={() => settle(false)}
+          >{$pluginText("Cancel")}</button>
         <button
           type="button"
           class={confirmState.danger ? "language-button secondary language-danger" : "language-button"}

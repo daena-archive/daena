@@ -53,12 +53,14 @@ let guideMode: GuideMode = $state("tour");
 let guideIndex = $state(0);
 let tourPaused = $state(false);
 let guideBooted = $state(false);
-const guideSteps = $derived(languageGuideSteps({ hasLanguage: Boolean(selectedLanguage), pane, mode: guideMode }).map((step) => ({
-  ...step,
-  title: $pluginText(step.title),
-  body: $pluginText(step.body),
-  primaryLabel: step.primaryLabel && $pluginText(step.primaryLabel),
-})));
+const guideSteps = $derived(
+  languageGuideSteps({ hasLanguage: Boolean(selectedLanguage), pane, mode: guideMode }).map((step) => ({
+    ...step,
+    title: $pluginText(step.title),
+    body: $pluginText(step.body),
+    primaryLabel: step.primaryLabel && $pluginText(step.primaryLabel),
+  })),
+);
 
 let paneListEl: HTMLDivElement | undefined = $state();
 
@@ -297,11 +299,11 @@ $effect(() => {
                 >{selectedLanguage.name}</button>
             </li>
             {#if breadcrumbExtra.length > 0}
-            <li>
-              <span class="language-breadcrumb-sep" aria-hidden="true">›</span>
+              <li>
+                <span class="language-breadcrumb-sep" aria-hidden="true">›</span>
                 <button type="button" class="language-breadcrumb-link" onclick={() => switchPane(pane)}
                   >{$pluginText(PANES.find(([id]) => id === pane)?.[1] ?? "Overview")}</button>
-            </li>
+              </li>
             {/if}
             {#each breadcrumbExtra as item, i (item.label)}
               <li>
@@ -316,7 +318,11 @@ $effect(() => {
           {/if}
         </ol>
       </nav>
-      <button type="button" class="language-help-button" onclick={openGuide} aria-label={$pluginText("Show language guide")}>?</button>
+      <button
+        type="button"
+        class="language-help-button"
+        onclick={openGuide}
+        aria-label={$pluginText("Show language guide")}>?</button>
     </div>
     {#if languageLoading && !selectedLanguage}
       <p class="language-empty language-loading" role="status" aria-live="polite">{$pluginText("Loading language…")}</p>
@@ -329,7 +335,9 @@ $effect(() => {
         {:else}
           <h3>{$pluginText("Your language workshop is waiting.")}</h3>
           <p>
-            {$pluginText("Select a language from the list, or create your first language to begin building words, sounds, writing and grammar.")}
+            {$pluginText(
+              "Select a language from the list, or create your first language to begin building words, sounds, writing and grammar.",
+            )}
           </p>
         {/if}
       </div>
@@ -946,6 +954,5 @@ $effect(() => {
   :global(.language-section-grid) {
     grid-template-columns: 1fr;
   }
-
 }
 </style>

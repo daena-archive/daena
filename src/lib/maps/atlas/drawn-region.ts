@@ -29,7 +29,15 @@ export function drawnRegion(geometry: Region): Region | null {
       const shape = polygon(shifted);
       for (const left of [-180, 180]) {
         const right = left + 360;
-        const box = polygon([[[left, -90], [right, -90], [right, 90], [left, 90], [left, -90]]]);
+        const box = polygon([
+          [
+            [left, -90],
+            [right, -90],
+            [right, 90],
+            [left, 90],
+            [left, -90],
+          ],
+        ]);
         const clipped = intersect(featureCollection([shape, box]))?.geometry;
         if (!clipped) return null;
         const parts = clipped.type === "Polygon" ? [clipped.coordinates] : clipped.coordinates;
@@ -42,5 +50,7 @@ export function drawnRegion(geometry: Region): Region | null {
     }
   }
   if (!pieces.length) return null;
-  return pieces.length === 1 ? { type: "Polygon", coordinates: pieces[0] } : { type: "MultiPolygon", coordinates: pieces };
+  return pieces.length === 1
+    ? { type: "Polygon", coordinates: pieces[0] }
+    : { type: "MultiPolygon", coordinates: pieces };
 }

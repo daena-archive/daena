@@ -131,7 +131,9 @@ function handleCell(cellId: string, patch: Partial<Omit<ParadigmCell, "id" | "co
     {@const distanceSelected = new Set(
       config.distances ?? axes.find((axis) => axis.id === "distance")?.values.map((item) => item.id),
     )}
-    <p class="language-empty" role="status">{$pluginText("The grid is generated only from the dimensions you select.")}</p>
+    <p class="language-empty" role="status">
+      {$pluginText("The grid is generated only from the dimensions you select.")}
+    </p>
     <TemplateChecks
       legend={$pluginText("Distance distinctions")}
       options={toChecks(DISTANCE_VALUES)}
@@ -146,7 +148,9 @@ function handleCell(cellId: string, patch: Partial<Omit<ParadigmCell, "id" | "co
   {:else if draft.systemId === "verbs.argument-indexing"}
     {@const config = draft.config as ArgumentIndexingConfig}
     <p class="language-empty" role="status">
-      {$pluginText("Describe whether the verb changes based on who takes part. This is not always the same as Agreement.")}
+      {$pluginText(
+        "Describe whether the verb changes based on who takes part. This is not always the same as Agreement.",
+      )}
     </p>
     <ChoiceCards
       name="participants"
@@ -194,7 +198,9 @@ function handleCell(cellId: string, patch: Partial<Omit<ParadigmCell, "id" | "co
         <ParadigmGrid {axes} {cells} {locked} oncell={handleCell} />
       {:else}
         <p class="language-empty" role="status">
-          {$pluginText("This display is linked to an Agreement system. Edit the relationship there instead of copying person/number rules.")}
+          {$pluginText(
+            "This display is linked to an Agreement system. Edit the relationship there instead of copying person/number rules.",
+          )}
         </p>
       {/if}
     {/if}

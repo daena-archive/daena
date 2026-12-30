@@ -173,7 +173,9 @@ const blocked = $derived(presenting || choosing || switching || !!opening || !!i
 const noImages = new Map<string, string>();
 const added = $derived(frames.filter((f) => maps.get(f.mapId)?.draft));
 const dirty = $derived(!loading && (JSON.stringify(frames) !== baseline || (!revision && name !== "Untitled canvas")));
-const saveLabel = $derived(added.length ? $ui("Save canvas and new maps") : revision ? $ui("Save layout") : $ui("Save canvas"));
+const saveLabel = $derived(
+  added.length ? $ui("Save canvas and new maps") : revision ? $ui("Save layout") : $ui("Save canvas"),
+);
 
 const current = $derived(items.find((f) => f.id === selected));
 
@@ -734,7 +736,9 @@ onMount(() => {
     saving: () => saving || !!maps.get(editing)?.session.current?.saving?.(),
     isDirty: () => dirty || saving || !!changedMaps().length,
     closeState: () => [
-      name, frames, importing,
+      name,
+      frames,
+      importing,
       ...items.flatMap(({ map }) => {
         const editor = map.session.current;
         return [map.draft?.document, editor, editor?.pendingTask?.(), ...(editor?.closeState?.() ?? [])];
@@ -900,9 +904,19 @@ function onKey(event: KeyboardEvent) {
       close={() => (presenting = false)} />
   {/if}
   {#if choosing}
-    <ExistingMapPicker {frames} {place} cancel={() => (choosing = false)}
-    draw={() => { choosing = false; add(); }}
-    importFile={async () => { choosing = false; await tick(); await beginImport(); }} />
+    <ExistingMapPicker
+      {frames}
+      {place}
+      cancel={() => (choosing = false)}
+      draw={() => {
+        choosing = false;
+        add();
+      }}
+      importFile={async () => {
+        choosing = false;
+        await tick();
+        await beginImport();
+      }} />
   {/if}
   {#if hover}<div class="drop-hint">{hover}</div>{/if}
   {#if opening === "reading"}<div role="status">{$ui("Reading map file…")}</div>{/if}
@@ -935,22 +949,38 @@ function onKey(event: KeyboardEvent) {
       {/key}
     {/if}
   {/if}
-  {#if failure}<div role="alert">{$nativeErrorText(failure)} <button onclick={() => (failure = "")}>{$ui("Dismiss")}</button></div>{/if}
+  {#if failure}<div role="alert">
+      {$nativeErrorText(failure)} <button onclick={() => (failure = "")}>{$ui("Dismiss")}</button>
+    </div>{/if}
   <div class="layout" hidden={!!editing} inert={blocked || saving || !!editing}>
     <WorkspaceTopbar
       title={revision ? name : $ui("Map canvas")}
-      subtitle={loading ? $ui("Opening…") : dirty ? $ui("Unsaved layout") : revision ? $ui("Saved layout") : $ui("New canvas")}
+      subtitle={loading
+        ? $ui("Opening…")
+        : dirty
+          ? $ui("Unsaved layout")
+          : revision
+            ? $ui("Saved layout")
+            : $ui("New canvas")}
       icon={PanelsTopLeft}
       onBack={onback}
       actionsLabel={$ui("Canvas actions")}>
-      <button title={$ui("Undo layout")} aria-label={$ui("Undo layout")} disabled={!before.length} onclick={() => history(false)}
-        ><Undo2 size={16} /></button>
-      <button title={$ui("Redo layout")} aria-label={$ui("Redo layout")} disabled={!after.length} onclick={() => history(true)}
-        ><Redo2 size={16} /></button>
+      <button
+        title={$ui("Undo layout")}
+        aria-label={$ui("Undo layout")}
+        disabled={!before.length}
+        onclick={() => history(false)}><Undo2 size={16} /></button>
+      <button
+        title={$ui("Redo layout")}
+        aria-label={$ui("Redo layout")}
+        disabled={!after.length}
+        onclick={() => history(true)}><Redo2 size={16} /></button>
       <button aria-pressed={drawing} disabled={loading || frames.length >= 100} onclick={() => (drawing = !drawing)}
         ><FrameIcon size={15} />{$ui("Draw frame")}</button>
-      <button disabled={loading || frames.length >= 100} onclick={() => add()}><Plus size={16} />{$ui("Draw a map")}</button>
-      <button disabled={loading || frames.length >= 100} onclick={() => void beginImport()}>{$ui("Import file")}</button>
+      <button disabled={loading || frames.length >= 100} onclick={() => add()}
+        ><Plus size={16} />{$ui("Draw a map")}</button>
+      <button disabled={loading || frames.length >= 100} onclick={() => void beginImport()}
+        >{$ui("Import file")}</button>
       <button disabled={loading || frames.length >= 100} onclick={() => (choosing = true)}
         ><Link2 size={15} />{$ui("Add existing map")}</button>
       <button disabled={loading || !items.some((item) => !item.map.unavailable)} onclick={() => (presenting = true)}
@@ -971,7 +1001,8 @@ function onKey(event: KeyboardEvent) {
         {/if}
         {@render navigation(false)}
         <span>{$ui("{0} / 100 frames", frames.length)}</span>
-        {#if added.length}<span class="new">{$ui("New maps · {0}", added.map((f) => maps.get(f.mapId)!.name).join(", "))}</span
+        {#if added.length}<span class="new"
+            >{$ui("New maps · {0}", added.map((f) => maps.get(f.mapId)!.name).join(", "))}</span
           >{/if}
       </div>
       <div class="board-workspace">
@@ -992,7 +1023,9 @@ function onKey(event: KeyboardEvent) {
             {#if selection.length > 1}
               <h3>{$ui("{0} frames selected", selection.length)}</h3>
               <p>
-                {$ui("Drag or use arrow keys to move the group. Align edges or centers with the board controls. To distribute, leave room between the end frames.")}
+                {$ui(
+                  "Drag or use arrow keys to move the group. Align edges or centers with the board controls. To distribute, leave room between the end frames.",
+                )}
               </p>
               <p>{$ui("Shift-click to change the selection. Escape clears it.")}</p>
             {:else if current}

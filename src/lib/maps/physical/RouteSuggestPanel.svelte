@@ -79,7 +79,9 @@ const step = $derived(result ? 3 : arming && startPicked ? 2 : arming ? 1 : 0);
     <button type="button" class="primary" disabled={disabled || searching} onclick={onarm}>
       {arming ? (startPicked ? $ui("Waiting for end…") : $ui("Waiting for start…")) : $ui("Pick start and end")}
     </button>
-    <button type="button" disabled={disabled || (!arming && !searching && !result && !error)} onclick={oncancel}> {$ui("Cancel")} </button>
+    <button type="button" disabled={disabled || (!arming && !searching && !result && !error)} onclick={oncancel}>
+      {$ui("Cancel")}
+    </button>
   </div>
   {#if error}
     <p class="section-note route-error">{$nativeErrorText(error)}</p>
@@ -95,7 +97,12 @@ const step = $derived(result ? 3 : arming && startPicked ? 2 : arming ? 1 : 0);
         <li class:active={selectedId === suggestion.id}>
           <button type="button" class="route-candidate" onclick={() => onselect(suggestion)}>
             <strong>{suggestion.label}</strong>
-            <span>{$ui("{0} · {1} m climb", km(suggestion.lengthM), suggestion.climbM.toLocaleString($displayLanguage))}</span>
+            <span
+              >{$ui(
+                "{0} · {1} m climb",
+                km(suggestion.lengthM),
+                suggestion.climbM.toLocaleString($displayLanguage),
+              )}</span>
             <span>{suggestion.tradeoff}</span>
             {#each variant === "studio" ? [] : suggestion.reasons.slice(1) as reason}
               <span>{reason}</span>

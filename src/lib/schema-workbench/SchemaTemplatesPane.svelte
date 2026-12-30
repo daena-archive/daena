@@ -173,7 +173,9 @@ function selectBuiltinTemplate(template: EntityTemplate) {
                   </div>
                   <span class="meta"
                     >{$ui(fieldCount === 1 ? "{0} field" : "{0} fields", fieldCount)} <span class="dot">·</span>
-                    {template.description ? $manifestText(pluginId, "templateDescription", template.id, template.description) : $ui("Builtin template")}
+                    {template.description
+                      ? $manifestText(pluginId, "templateDescription", template.id, template.description)
+                      : $ui("Builtin template")}
                     {#if showAdvanced}<span class="dot">·</span> <code>{template.id}</code>{/if}
                   </span>
                 </div>
@@ -206,7 +208,10 @@ function selectBuiltinTemplate(template: EntityTemplate) {
           <LayoutTemplate size={16} strokeWidth={1.7} aria-hidden="true" />
           <div>
             <strong>{$ui("No custom templates yet")}</strong>
-            <span>{$ui("Templates bundle fields for quick creation — e.g., “Species profile” for a custom Species type.")}</span>
+            <span
+              >{$ui(
+                "Templates bundle fields for quick creation — e.g., “Species profile” for a custom Species type.",
+              )}</span>
           </div>
         </div>
       {:else}
@@ -273,7 +278,8 @@ function selectBuiltinTemplate(template: EntityTemplate) {
                   class="chip select"
                   class:selected={newTemplateFieldKeys.includes(field.key)}
                   aria-pressed={newTemplateFieldKeys.includes(field.key)}
-                  onclick={() => toggleNewField(field)}>{$manifestText(pluginId, "field", field.key, field.label) || humanizeId(field.key)}</button>
+                  onclick={() => toggleNewField(field)}
+                  >{$manifestText(pluginId, "field", field.key, field.label) || humanizeId(field.key)}</button>
               {/each}
             </div>
           </div>
@@ -305,7 +311,8 @@ function selectBuiltinTemplate(template: EntityTemplate) {
                 idPrefix="new-template-default"
                 onChange={(value) => (newTemplateFieldValues = { ...newTemplateFieldValues, [field.key]: value })} />
             {/each}
-            {#if newTemplateFieldKeys.length === 0}<span class="meta">{$ui("Select included fields to set defaults.")}</span
+            {#if newTemplateFieldKeys.length === 0}<span class="meta"
+                >{$ui("Select included fields to set defaults.")}</span
               >{/if}
           </div>
         {/if}
@@ -340,7 +347,10 @@ function selectBuiltinTemplate(template: EntityTemplate) {
         </div>
         {#if editingBuiltinTemplateId === template.id}
           <div class="edit-form wide">
-            <div class="type-select" role="group" aria-label={$ui("Fields for {0}", $manifestText(pluginId, "template", template.id, template.name))}>
+            <div
+              class="type-select"
+              role="group"
+              aria-label={$ui("Fields for {0}", $manifestText(pluginId, "template", template.id, template.name))}>
               <span class="type-select-label">{$ui("Included fields")}</span>
               <div class="chip-row compact">
                 {#each effectiveFieldsForType(template.entityType) as field}
@@ -349,15 +359,18 @@ function selectBuiltinTemplate(template: EntityTemplate) {
                     class="chip select"
                     class:selected={editingTemplateFieldKeys.includes(field.key)}
                     aria-pressed={editingTemplateFieldKeys.includes(field.key)}
-                    onclick={() => toggleEditField(field)}>{$manifestText(pluginId, "field", field.key, field.label) || humanizeId(field.key)}</button>
+                    onclick={() => toggleEditField(field)}
+                    >{$manifestText(pluginId, "field", field.key, field.label) || humanizeId(field.key)}</button>
                 {/each}
               </div>
             </div>
-            <div class="type-select" aria-label={$ui("Defaults for {0}", $manifestText(pluginId, "template", template.id, template.name))}>
+            <div
+              class="type-select"
+              aria-label={$ui("Defaults for {0}", $manifestText(pluginId, "template", template.id, template.name))}>
               <span class="type-select-label">{$ui("Defaults")}</span>
               {#each effectiveFieldsForType(template.entityType).filter( (field) => editingTemplateFieldKeys.includes(field.key) ) as field}
                 <SchemaFieldInput
-                {pluginId}
+                  {pluginId}
                   {field}
                   value={editingTemplateFieldValues[field.key]}
                   readOnly={false}
@@ -366,7 +379,13 @@ function selectBuiltinTemplate(template: EntityTemplate) {
                     (editingTemplateFieldValues = { ...editingTemplateFieldValues, [field.key]: value })} />
               {/each}
             </div>
-            <div class="type-select" role="group" aria-label={$ui("Required fields for {0}", $manifestText(pluginId, "template", template.id, template.name))}>
+            <div
+              class="type-select"
+              role="group"
+              aria-label={$ui(
+                "Required fields for {0}",
+                $manifestText(pluginId, "template", template.id, template.name),
+              )}>
               <span class="type-select-label">{$ui("Required fields")}</span>
               <div class="chip-row compact">
                 {#each effectiveFieldsForType(template.entityType).filter( (field) => editingTemplateFieldKeys.includes(field.key) ) as field}
@@ -396,9 +415,13 @@ function selectBuiltinTemplate(template: EntityTemplate) {
             </div>
           </div>
         {:else}
-          <p class="subtle-note">{template.description ? $manifestText(pluginId, "templateDescription", template.id, template.description) : $ui("Builtin template")}</p>
+          <p class="subtle-note">
+            {template.description
+              ? $manifestText(pluginId, "templateDescription", template.id, template.description)
+              : $ui("Builtin template")}
+          </p>
           <SchemaTemplatePreview
-              {pluginId}
+            {pluginId}
             {template}
             fields={effectiveFieldsForType(template.entityType)
               .filter((field) => Object.keys(fieldsForTemplate(template, true)).includes(field.key))
@@ -447,11 +470,18 @@ function selectBuiltinTemplate(template: EntityTemplate) {
                   class="chip select"
                   class:selected={editingTemplateFieldKeys.includes(field.key)}
                   aria-pressed={editingTemplateFieldKeys.includes(field.key)}
-                  onclick={() => toggleEditField(field)}>{$manifestText(pluginId, "field", field.key, field.label) || humanizeId(field.key)}</button>
+                  onclick={() => toggleEditField(field)}
+                  >{$manifestText(pluginId, "field", field.key, field.label) || humanizeId(field.key)}</button>
               {/each}
             </div>
           </div>
-          <div class="type-select" role="group" aria-label={$ui("Required fields for {0}", $manifestText(pluginId, "template", template.id, template.name))}>
+          <div
+            class="type-select"
+            role="group"
+            aria-label={$ui(
+              "Required fields for {0}",
+              $manifestText(pluginId, "template", template.id, template.name),
+            )}>
             <span class="type-select-label">{$ui("Required fields")}</span>
             <div class="chip-row compact">
               {#each effectiveFieldsForType(editTemplateEntityType).filter( (field) => editingTemplateFieldKeys.includes(field.key) ) as field}
@@ -466,7 +496,9 @@ function selectBuiltinTemplate(template: EntityTemplate) {
               {/each}
             </div>
           </div>
-          <div class="type-select" aria-label={$ui("Defaults for {0}", $manifestText(pluginId, "template", template.id, template.name))}>
+          <div
+            class="type-select"
+            aria-label={$ui("Defaults for {0}", $manifestText(pluginId, "template", template.id, template.name))}>
             <span class="type-select-label">{$ui("Defaults")}</span>
             {#each effectiveFieldsForType(editTemplateEntityType).filter( (field) => editingTemplateFieldKeys.includes(field.key) ) as field}
               <SchemaFieldInput
@@ -488,7 +520,7 @@ function selectBuiltinTemplate(template: EntityTemplate) {
             <span>{$ui("Include opening note")}</span>
           </label>
           <SchemaTemplatePreview
-              {pluginId}
+            {pluginId}
             template={{
               ...template,
               name: editTemplateName || template.name,
@@ -517,7 +549,7 @@ function selectBuiltinTemplate(template: EntityTemplate) {
           <span class="type-pill">{$ui("Preview")}</span>
         </div>
         <SchemaTemplatePreview
-              {pluginId}
+          {pluginId}
           template={{
             id: "new-template",
             name: newTemplateName || "New template",

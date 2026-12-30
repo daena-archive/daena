@@ -1149,7 +1149,12 @@ function parseDerivedCollection(text: string): VectorFeatureCollection {
     },
   });
   if (skipped > 0) {
-    notice = $ui(skipped === 1 ? "{0} derived feature skipped because of degenerate geometry." : "{0} derived features skipped because of degenerate geometry.", skipped);
+    notice = $ui(
+      skipped === 1
+        ? "{0} derived feature skipped because of degenerate geometry."
+        : "{0} derived features skipped because of degenerate geometry.",
+      skipped,
+    );
   }
   return collection;
 }
@@ -1348,8 +1353,9 @@ function clearSelectedOverrides() {
 function addCustomProperty() {
   const key = customKey.trim();
   if (!key || !/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key)) {
-    notice =
-      $ui("Custom property keys must start with a letter and contain only letters, numbers, dot, dash, or underscore.");
+    notice = $ui(
+      "Custom property keys must start with a letter and contain only letters, numbers, dot, dash, or underscore.",
+    );
     return;
   }
   const value = customValue.trim();
@@ -2684,7 +2690,9 @@ async function selectLandmassAt(longitude: number, latitude: number, mode: "repl
       return;
     }
     landmassSelection = next.selection;
-    landmassHint = next.selection ? $ui("Landmass selected. Shift-click adds, Alt-click subtracts.") : $ui("Selection cleared.");
+    landmassHint = next.selection
+      ? $ui("Landmass selected. Shift-click adds, Alt-click subtracts.")
+      : $ui("Selection cleared.");
     paintLandmassPreview();
   } catch (cause) {
     if (request !== landmassRequest) return;
@@ -3325,7 +3333,14 @@ onMount(() => {
     },
     isDirty,
     // CommandStack replaces the document on every edit, undo and redo.
-    closeState: () => [commandStack?.document, sketch, geometryPreview, landmassSelection, linkAnchor, linkDraftChanged],
+    closeState: () => [
+      commandStack?.document,
+      sketch,
+      geometryPreview,
+      landmassSelection,
+      linkAnchor,
+      linkDraftChanged,
+    ],
     saving: () => busy,
     refreshPins: async () => {
       repairLink = null;
@@ -3424,9 +3439,13 @@ onMount(() => {
             type="button"
             class="quiet-button small focus-frame"
             aria-pressed={frame.focusMode}
-            title={frame.focusMode ? $ui("Return to in-place editing") : $ui("Expand the active map to fill the editing area")}
+            title={frame.focusMode
+              ? $ui("Return to in-place editing")
+              : $ui("Expand the active map to fill the editing area")}
             onclick={frame.toggleFocus}>
-            {#if frame.focusMode}<PanelsTopLeft size={14} />{$ui("In place")}{:else}<Scan size={14} />{$ui("Focus")}{/if}
+            {#if frame.focusMode}<PanelsTopLeft size={14} />{$ui("In place")}{:else}<Scan size={14} />{$ui(
+                "Focus",
+              )}{/if}
           </button>
           <button
             type="button"
@@ -3442,7 +3461,10 @@ onMount(() => {
             aria-label={$ui("Layers and properties")}
             aria-expanded={panelOpen}
             title={$ui("Layers and properties")}
-            onclick={() => { closeLayerSettings(); showPanel = !panelOpen; }}><Layers {...iconProps} /><span class="tool-label">{$ui("Layers")}</span></button>
+            onclick={() => {
+              closeLayerSettings();
+              showPanel = !panelOpen;
+            }}><Layers {...iconProps} /><span class="tool-label">{$ui("Layers")}</span></button>
         {/if}
         {#if physicalMap && studioSupported}
           <div class="map-mode-switch" role="group" aria-label={$ui("Map view")}>
@@ -3475,22 +3497,49 @@ onMount(() => {
                 ? $ui("Click map to choose a location")
                 : $ui("Link location")}
             disabled={!!frame?.draft || !mapId || picking || !!sketch}
-            onclick={() => requestLinkFromToolbar()}><Link2 {...iconProps} /><span class="link-label">{$ui("Link location")}</span></button>
+            onclick={() => requestLinkFromToolbar()}
+            ><Link2 {...iconProps} /><span class="link-label">{$ui("Link location")}</span></button>
         {/if}
         {#if !studioOpen}
           {#if !panelOpen || layersCollapsed}
-            <button type="button" class="icon-button" aria-label={$ui("Add drawing layer")}
-              title={$ui("Add drawing layer")} disabled={!canAddLayer} onclick={addLayer}>
+            <button
+              type="button"
+              class="icon-button"
+              aria-label={$ui("Add drawing layer")}
+              title={$ui("Add drawing layer")}
+              disabled={!canAddLayer}
+              onclick={addLayer}>
               <SquarePlus {...iconProps} /><span class="tool-label">{$ui("Add drawing layer")}</span>
             </button>
           {/if}
           <button
             type="button"
             class="icon-button primary-button save"
-            aria-label={busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}
-            title={busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}
+            aria-label={busy
+              ? $ui("Saving…")
+              : frame?.draft
+                ? $ui("Save canvas and new maps")
+                : dirty
+                  ? $ui("Save")
+                  : $ui("Saved")}
+            title={busy
+              ? $ui("Saving…")
+              : frame?.draft
+                ? $ui("Save canvas and new maps")
+                : dirty
+                  ? $ui("Save")
+                  : $ui("Saved")}
             disabled={busy || !!sketch || (!frame?.draft && !dirty)}
-            onclick={() => void save()}><Save {...iconProps} /><span class="tool-label">{busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}</span></button>
+            onclick={() => void save()}
+            ><Save {...iconProps} /><span class="tool-label"
+              >{busy
+                ? $ui("Saving…")
+                : frame?.draft
+                  ? $ui("Save canvas and new maps")
+                  : dirty
+                    ? $ui("Save")
+                    : $ui("Saved")}</span
+            ></button>
         {/if}
         {#if studioOpen}
           <button
@@ -3617,7 +3666,11 @@ onMount(() => {
     {/if}
     {#if !studioOpen && studioView?.settings && studioView.settings.offsetYears !== appliedEpochOffsetYears}
       <p class="navigation-notice">
-        {$ui("Physical map shows {0}. Studio keeps {1}. Geography can differ between epochs.", formatEpoch(appliedEpochOffsetYears), formatEpoch(studioView.settings.offsetYears))}
+        {$ui(
+          "Physical map shows {0}. Studio keeps {1}. Geography can differ between epochs.",
+          formatEpoch(appliedEpochOffsetYears),
+          formatEpoch(studioView.settings.offsetYears),
+        )}
       </p>
     {/if}
     {#if notice}
@@ -3743,7 +3796,9 @@ onMount(() => {
               </summary>
               <div class="section-body">
                 {#if physicalMap}
-                  <p class="section-note"> {$ui("Hazard layers show relative generated rates; they are not real-world predictions.")} </p>
+                  <p class="section-note">
+                    {$ui("Hazard layers show relative generated rates; they are not real-world predictions.")}
+                  </p>
                 {/if}
                 <div class="quick-add-row">
                   {#if panelOpen && !layersCollapsed}
@@ -3770,10 +3825,14 @@ onMount(() => {
                 {#if snapConfigOpen}
                   <div bind:this={snapConfig} class="snap-config" aria-label={$ui("Snap settings")}>
                     <label
-                      ><input type="checkbox" bind:checked={snapVertex} onchange={syncSnapToEditor} /> {$ui("Vertex")}</label>
-                    <label><input type="checkbox" bind:checked={snapEdge} onchange={syncSnapToEditor} /> {$ui("Edge")}</label>
+                      ><input type="checkbox" bind:checked={snapVertex} onchange={syncSnapToEditor} />
+                      {$ui("Vertex")}</label>
                     <label
-                      ><input type="checkbox" bind:checked={snapIntersection} onchange={syncSnapToEditor} /> {$ui("Intersection")}</label>
+                      ><input type="checkbox" bind:checked={snapEdge} onchange={syncSnapToEditor} />
+                      {$ui("Edge")}</label>
+                    <label
+                      ><input type="checkbox" bind:checked={snapIntersection} onchange={syncSnapToEditor} />
+                      {$ui("Intersection")}</label>
                     {#if !physicalMap}
                       <small>{$ui("Use visible locked layers as snap targets without unlocking them.")}</small>
                       {#each listedLayers.filter((layer) => isVectorLayer(layer) && layer.id !== BASE_LAYER_ID && layer.locked && layer.defaultVisible) as reference (reference.id)}
@@ -4084,9 +4143,11 @@ onMount(() => {
                                     void updateStyle(layer, {
                                       icon: event.currentTarget.value === "circle" ? null : event.currentTarget.value,
                                     })}>
-                                  <option value="circle">{$ui("Circle")}</option><option value="square">{$ui("Square")}</option><option
-                                    value="diamond">{$ui("Diamond")}</option
-                                  ><option value="triangle">{$ui("Triangle")}</option><option value="star">{$ui("Star")}</option>
+                                  <option value="circle">{$ui("Circle")}</option><option value="square"
+                                    >{$ui("Square")}</option
+                                  ><option value="diamond">{$ui("Diamond")}</option><option value="triangle"
+                                    >{$ui("Triangle")}</option
+                                  ><option value="star">{$ui("Star")}</option>
                                 </select>
                               </label>
                               <label
@@ -4165,7 +4226,9 @@ onMount(() => {
                           ) && !(landmassSelection && !includeOccupied && !displayLandmass(landmassSelection))}
                           busy={busy || landmassBusy}
                           hint={landmassHint ||
-                            (tool === "landmass" ? $ui("Click land to select the connected landmass at this epoch.") : "")}
+                            (tool === "landmass"
+                              ? $ui("Click land to select the connected landmass at this epoch.")
+                              : "")}
                           bind:includeOccupied
                           showIncludeOccupied={activeOccupiedGeometries().length > 0}
                           covered={Boolean(
@@ -4199,7 +4262,9 @@ onMount(() => {
                       </div>
                     {/if}
                     {#if physicalBookLayers.length === 0}
-                      <p class="empty-note">{$ui("Add a drawing layer to sketch regions, lines and points over the map.")}</p>
+                      <p class="empty-note">
+                        {$ui("Add a drawing layer to sketch regions, lines and points over the map.")}
+                      </p>
                     {:else}
                       <div class="layer-list" role="list">
                         {#each physicalBookLayers as layer (layer.id)}
@@ -4243,7 +4308,8 @@ onMount(() => {
                       disabled={busy || !!sketch || listedRasters.length >= IMAGE_MAX_RASTER_LAYERS}
                       onclick={() => (frame ? frame.importFile() : void addRaster())}
                       >{frame ? $ui("Import file") : $ui("Add image")}</button>
-                    <button type="button" class="quiet-button small" onclick={() => editor?.fitExtent()}>{$ui("Fit")}</button>
+                    <button type="button" class="quiet-button small" onclick={() => editor?.fitExtent()}
+                      >{$ui("Fit")}</button>
                     <button type="button" class="quiet-button small" onclick={() => editor?.actualPixels()}
                       >{$ui("Actual pixels")}</button>
                   </div>
@@ -4255,18 +4321,26 @@ onMount(() => {
                         min="0"
                         step="any"
                         bind:value={calibrateMetres}
-                        placeholder={coordinateSpace.kind === "image" ? $ui("pixels until calibrated") : $ui("optional")}
+                        placeholder={coordinateSpace.kind === "image"
+                          ? $ui("pixels until calibrated")
+                          : $ui("optional")}
                         aria-label={$ui("Metres per unit")} />
                       <button type="button" class="quiet-button small" onclick={() => applyCalibration()}
                         >{$ui("Calibrate")}</button>
                     </div>
                   </label>
                   {#if listedRasters.length === 0}
-                    <p class="empty-note"> {$ui("No rasters yet. Add PNG, JPEG, or SVG overlays. Image maps open at exact pixel extent.")} </p>
+                    <p class="empty-note">
+                      {$ui("No rasters yet. Add PNG, JPEG, or SVG overlays. Image maps open at exact pixel extent.")}
+                    </p>
                   {/if}
                   <div class="raster-list" role="list">
                     {#each listedRasters as raster (raster.id)}
-                      {@const rasterLabel = raster.name === "Base image" && raster.assetId === commandStack?.document.descriptor.previewAssetId ? $ui("Base image") : raster.name}
+                      {@const rasterLabel =
+                        raster.name === "Base image" &&
+                        raster.assetId === commandStack?.document.descriptor.previewAssetId
+                          ? $ui("Base image")
+                          : raster.name}
                       <div class="raster-card" role="listitem">
                         <div class="raster-card-main">
                           <span class="raster-icon"><ImageIcon size={13} strokeWidth={1.8} aria-hidden="true" /></span>
@@ -4288,7 +4362,9 @@ onMount(() => {
                               <button
                                 type="button"
                                 class="mini-icon"
-                                aria-label={raster.locked ? $ui("Unlock {0}", rasterLabel) : $ui("Lock {0}", rasterLabel)}
+                                aria-label={raster.locked
+                                  ? $ui("Unlock {0}", rasterLabel)
+                                  : $ui("Lock {0}", rasterLabel)}
                                 title={$ui("Lock position and prevent removal")}
                                 onclick={() =>
                                   dispatchCommand(
@@ -4325,7 +4401,11 @@ onMount(() => {
                           </div>
                         </div>
                         {#if openRasterMenuId === raster.id}
-                          <div class="layer-menu" role="menu" tabindex="-1" aria-label={$ui("Actions for {0}", rasterLabel)}>
+                          <div
+                            class="layer-menu"
+                            role="menu"
+                            tabindex="-1"
+                            aria-label={$ui("Actions for {0}", rasterLabel)}>
                             <button
                               type="button"
                               role="menuitem"
@@ -4344,7 +4424,9 @@ onMount(() => {
                               }}><ChevronDown size={12} strokeWidth={1.8} /> {$ui("Move down")}</button>
                             <div class="layer-menu-separator"></div>
                             <span class="layer-menu-meta"
-                              >{raster.visible ? $ui("Visible") : $ui("Hidden")} · {Math.round(raster.opacity * 100)}%</span>
+                              >{raster.visible ? $ui("Visible") : $ui("Hidden")} · {Math.round(
+                                raster.opacity * 100,
+                              )}%</span>
                           </div>
                         {/if}
                         {#if frame && !raster.locked}
@@ -4467,7 +4549,13 @@ onMount(() => {
                       onclick={() => void materializePhysicalEvents()}
                       >{eventBusy ? $ui("Committing…") : $ui("Commit events")}</button>
                     <p class="field-hint">
-                      {#if eventKind === "flood"} {$ui("Overflowing basins at the interval midpoint become history. Terrain is not rewritten.")} {:else} {$ui("Creates revisioned entities and map links; generated hazards remain read-only and are not predictions.")} {/if}
+                      {#if eventKind === "flood"}
+                        {$ui("Overflowing basins at the interval midpoint become history. Terrain is not rewritten.")}
+                      {:else}
+                        {$ui(
+                          "Creates revisioned entities and map links; generated hazards remain read-only and are not predictions.",
+                        )}
+                      {/if}
                     </p>
                     {#if eventNotice}<p class="field-hint" role="status">{eventNotice}</p>{/if}
                   </div>
@@ -4517,12 +4605,19 @@ onMount(() => {
                       >{selectedFeatures.length === 1
                         ? (featureName(primary) ?? $ui("Untitled feature"))
                         : $ui("{0} features selected", selectedFeatures.length)}</strong>
-                    <p class="section-note"> {$ui("{0} · {1} vertices", $ui(primary.geometry.type), selectedFeatures.reduce((sum, f) => sum + featureVertexCount(f), 0))}{#if selectedFeatures.length === 1}
+                    <p class="section-note">
+                      {$ui(
+                        "{0} · {1} vertices",
+                        $ui(primary.geometry.type),
+                        selectedFeatures.reduce((sum, f) => sum + featureVertexCount(f), 0),
+                      )}{#if selectedFeatures.length === 1}
                         · {featureSemanticType(primary)}{/if}
                     </p>
                   </div>
 
-                  {#if selectionReadOnly}<p class="section-note">{$ui("This selection includes a read-only layer.")}</p>{/if}
+                  {#if selectionReadOnly}<p class="section-note">
+                      {$ui("This selection includes a read-only layer.")}
+                    </p>{/if}
                   <fieldset class="feature-fields" disabled={selectionReadOnly}>
                     {#if selectedFeatures.length === 1}
                       <label class="field"
@@ -4544,10 +4639,10 @@ onMount(() => {
                             event.currentTarget.value as VectorFeature["properties"]["daena"]["semanticType"],
                           )}>
                         {#if mixedTypes}<option value="" disabled>{$ui("Mixed types")}</option>{/if}
-                        <option value="land">{$ui("Land")}</option><option value="lake">{$ui("Lake")}</option><option value="region"
-                          >{$ui("Region")}</option
-                        ><option value="route">{$ui("Route")}</option><option value="marker">{$ui("Marker")}</option><option
-                          value="custom">{$ui("Custom")}</option>
+                        <option value="land">{$ui("Land")}</option><option value="lake">{$ui("Lake")}</option><option
+                          value="region">{$ui("Region")}</option
+                        ><option value="route">{$ui("Route")}</option><option value="marker">{$ui("Marker")}</option
+                        ><option value="custom">{$ui("Custom")}</option>
                       </select>
                     </label>
                     <label class="field"
@@ -4614,7 +4709,8 @@ onMount(() => {
                             onchange={(event) =>
                               updateSelectedStyle({ strokeWidth: Number(event.currentTarget.value) })} /></label>
                         <label
-                          ><span>{$ui("Point radius")}{mixedStyle.has("pointRadius") ? $ui(" · Mixed") : ""}</span><input
+                          ><span>{$ui("Point radius")}{mixedStyle.has("pointRadius") ? $ui(" · Mixed") : ""}</span
+                          ><input
                             type="number"
                             min="1"
                             max="64"
@@ -4630,10 +4726,11 @@ onMount(() => {
                               updateSelectedStyle({
                                 icon: event.currentTarget.value === "circle" ? null : event.currentTarget.value,
                               })}>
-                            <option value="circle">{$ui("Circle")}</option><option value="square">{$ui("Square")}</option><option
-                              value="diamond">{$ui("Diamond")}</option
-                            ><option value="triangle">{$ui("Triangle")}</option><option
-                              value="star">{$ui("Star")}</option>
+                            <option value="circle">{$ui("Circle")}</option><option value="square"
+                              >{$ui("Square")}</option
+                            ><option value="diamond">{$ui("Diamond")}</option><option value="triangle"
+                              >{$ui("Triangle")}</option
+                            ><option value="star">{$ui("Star")}</option>
                           </select>
                         </label>
                       </div>
@@ -4649,7 +4746,8 @@ onMount(() => {
                             value={primaryLabel.source}
                             onchange={(event) =>
                               updateSelectedLabel({ source: event.currentTarget.value as "name" | "explicit" })}
-                            ><option value="name">{$ui("Feature name")}</option><option value="explicit">{$ui("Custom text")}</option
+                            ><option value="name">{$ui("Feature name")}</option><option value="explicit"
+                              >{$ui("Custom text")}</option
                             ></select
                           ></label>
                         {#if primaryLabel.source === "explicit"}
@@ -4693,9 +4791,8 @@ onMount(() => {
                             value={primaryLabel.placement}
                             onchange={(event) =>
                               updateSelectedLabel({ placement: event.currentTarget.value as MapLabelV2["placement"] })}
-                            ><option value="point">{$ui("Point")}</option><option value="line">{$ui("Line")}</option><option
-                              value="interior">{$ui("Interior")}</option
-                            ></select
+                            ><option value="point">{$ui("Point")}</option><option value="line">{$ui("Line")}</option
+                            ><option value="interior">{$ui("Interior")}</option></select
                           ></label>
                         <label
                           ><span>{$ui("Rotation")}</span><input
@@ -4744,9 +4841,16 @@ onMount(() => {
                           </div>
                         {/each}
                         <div class="property-editor">
-                          <input placeholder={$ui("Key")} aria-label={$ui("Custom property key")} bind:value={customKey} />
-                          <input placeholder={$ui("Value")} aria-label={$ui("Custom property value")} bind:value={customValue} />
-                          <button type="button" class="quiet-button small" onclick={addCustomProperty}>{$ui("Add")}</button>
+                          <input
+                            placeholder={$ui("Key")}
+                            aria-label={$ui("Custom property key")}
+                            bind:value={customKey} />
+                          <input
+                            placeholder={$ui("Value")}
+                            aria-label={$ui("Custom property value")}
+                            bind:value={customValue} />
+                          <button type="button" class="quiet-button small" onclick={addCustomProperty}
+                            >{$ui("Add")}</button>
                         </div>
                       </details>
                     {/if}
@@ -4797,7 +4901,9 @@ onMount(() => {
                   <p class="field-hint">
                     {physicalMap
                       ? $ui("Shift-click adds to selection. Alt-click a vertex to delete it.")
-                      : $ui("Shift-click adds to selection. Choose Edit points to reshape. Alt-click a vertex to delete it.")}
+                      : $ui(
+                          "Shift-click adds to selection. Choose Edit points to reshape. Alt-click a vertex to delete it.",
+                        )}
                   </p>
                 </div>
               </details>
@@ -4913,7 +5019,8 @@ onMount(() => {
                 <span role="status"
                   >{$ui(sketch.points === 1 ? "{0} point" : "{0} points", sketch.points)} · {activeLayer?.name}</span>
                 {#if sketch.issue}
-                  <span class="outline-error" role="alert">{$ui("{0} Undo the last point to correct it.", sketch.issue)}</span>
+                  <span class="outline-error" role="alert"
+                    >{$ui("{0} Undo the last point to correct it.", sketch.issue)}</span>
                 {/if}
                 {#if tool === "rectangle"}
                   <span>{$ui("Click the opposite corner")}</span>
@@ -4947,7 +5054,8 @@ onMount(() => {
                 {/if}
               {:else if tool === "edit-points"}
                 <span role="status"
-                  >{vertex?.message || $ui("Drag a point, click an edge to insert, or select a point to remove.")}</span>
+                  >{vertex?.message ||
+                    $ui("Drag a point, click an edge to insert, or select a point to remove.")}</span>
                 <button
                   type="button"
                   class="quiet-button small"
@@ -4956,7 +5064,8 @@ onMount(() => {
                     ? $ui("Remove selected point (Delete)")
                     : $ui("Click a point first, or Alt-click to remove it")}
                   onclick={() => editor?.removeVertex()}>{$ui("Remove point")}</button>
-                <button type="button" class="quiet-button small" onclick={() => setTool("select")}>{$ui("Done")}</button>
+                <button type="button" class="quiet-button small" onclick={() => setTool("select")}
+                  >{$ui("Done")}</button>
               {:else if selectedFeatures.length === 1 && featureLayerId(selectedFeatures[0]) === BASE_LAYER_ID}
                 <span>{$ui("Read-only geography")}</span>
                 <button
@@ -4989,7 +5098,9 @@ onMount(() => {
                     <label
                       class="quick-color"
                       class:mixed={mixedStyle.has(field)}
-                      title={mixedStyle.has(field) ? $ui(field === "fill" ? "Mixed fill colors" : "Mixed stroke colors") : $ui(styleSource)}>
+                      title={mixedStyle.has(field)
+                        ? $ui(field === "fill" ? "Mixed fill colors" : "Mixed stroke colors")
+                        : $ui(styleSource)}>
                       {title}{mixedStyle.has(field) ? $ui(" · Mixed") : ""}
                       <input
                         type="color"
@@ -4999,7 +5110,8 @@ onMount(() => {
                     </label>
                   {/if}
                 {/each}
-                <button type="button" class="quiet-button small" onclick={duplicateSelectedFeatures}>{$ui("Duplicate")}</button>
+                <button type="button" class="quiet-button small" onclick={duplicateSelectedFeatures}
+                  >{$ui("Duplicate")}</button>
                 {#if frame}
                   <button
                     type="button"

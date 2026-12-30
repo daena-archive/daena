@@ -957,7 +957,10 @@ try {
   assert.equal(session.current.isDirty(), false);
   const previewVectors = project.previewCanvasFile;
   project.previewCanvasFile = async () => ({
-    kind: "image", name: "Fit.png", width: 3024, height: 1964,
+    kind: "image",
+    name: "Fit.png",
+    width: 3024,
+    height: 1964,
     image: { id: crypto.randomUUID(), mimeType: "image/png", data: "AA==" },
   });
   await click("Import here");

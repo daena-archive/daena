@@ -59,8 +59,7 @@ export function defaultFeatureLabel(feature: VectorFeature): MapLabelV2 {
 export function featureVertexCount(feature: VectorFeature) {
   const geometry = feature.geometry;
   // A GeoJSON ring repeats the first handle at the end, including each hole.
-  const countRings = (rings: number[][][]) =>
-    rings.reduce((count, ring) => count + Math.max(0, ring.length - 1), 0);
+  const countRings = (rings: number[][][]) => rings.reduce((count, ring) => count + Math.max(0, ring.length - 1), 0);
   switch (geometry.type) {
     case "Point":
       return 1;

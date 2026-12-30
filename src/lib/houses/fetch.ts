@@ -644,7 +644,10 @@ export async function loadHouseNeighborhood(
   if (truncated) warnings.push(truncationWarning(truncationLowerBound));
   if (scopeTruncated) {
     warnings.push({
-      message: localizeUi("Immediate-family view hit the visible-people cap ({0}). Some relatives outside the house were omitted.", visiblePersonLimit),
+      message: localizeUi(
+        "Immediate-family view hit the visible-people cap ({0}). Some relatives outside the house were omitted.",
+        visiblePersonLimit,
+      ),
     });
   }
   return {

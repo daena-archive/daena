@@ -44,8 +44,10 @@ assert.match(
 
 const branches = [
   ["no project open", /if \(!ready\) \{\s*await project\.appCloseConfirm\(\);\s*return;\s*\}/],
-  ["failed save is restricted to the same missing folder, other refusals cancel",
-    /if \(!\(await prepareProjectClose\(\(\) => \(failedSave = true\)\)\)\) \{\s*if \(failedSave && root\) await project\.appCloseAfterFailedSave\(root\);\s*else await keepWindowOpen\(\);\s*return;/],
+  [
+    "failed save is restricted to the same missing folder, other refusals cancel",
+    /if \(!\(await prepareProjectClose\(\(\) => \(failedSave = true\)\)\)\) \{\s*if \(failedSave && root\) await project\.appCloseAfterFailedSave\(root\);\s*else await keepWindowOpen\(\);\s*return;/,
+  ],
   ["every check passed", /await project\.appCloseConfirm\(\);\s*\} catch \(cause\)/],
   ["exception", /\} catch \(cause\) \{[\s\S]*?await keepWindowOpen\(\);\s*\} finally/],
 ];
@@ -103,7 +105,10 @@ assert.match(
 assert.match(prepare, /if \(!approved\) closingWebviews = false;/);
 assert.match(prepare, /if \(!closed && appUpdates\.installing\) return false;/);
 const update = between(page, "async function prepareUpdateInstall()", "\n}\n");
-assert.match(update, /if \(ready && !\(await prepareProjectClose\(\)\)\) return false;[\s\S]*closingWebviews = true;[\s\S]*projectTransitionBusy = true;/);
+assert.match(
+  update,
+  /if \(ready && !\(await prepareProjectClose\(\)\)\) return false;[\s\S]*closingWebviews = true;[\s\S]*projectTransitionBusy = true;/,
+);
 assert.doesNotMatch(update, /appCloseAfterFailedSave|appCloseConfirm/);
 assert.match(handler, /if \(appUpdates\.installing\) \{[\s\S]*appCloseCancel\(\)[\s\S]*?return;/);
 assert.match(page, /inert=\{finalizingClose \|\| closingWebviews \|\| entityEditDialog !== null\}/);
@@ -125,12 +130,7 @@ for (const name of ["pickAndOpenProject", "openRecentProject"]) {
 const switching = between(page, "async function switchProjectDirectory(", "\n}\n");
 assert.match(switching, /await project\.inspectDirectory[\s\S]*await prepareProjectClose/);
 assert.doesNotMatch(switching, /project\.close\(/);
-for (const name of [
-  "switchProjectDirectory",
-  "closeProject",
-  "importPortableCheckpoint",
-  "restoreRecoveryBackup",
-]) {
+for (const name of ["switchProjectDirectory", "closeProject", "importPortableCheckpoint", "restoreRecoveryBackup"]) {
   const body = between(page, `async function ${name}(`, "\n}\n");
   assert.match(
     body,

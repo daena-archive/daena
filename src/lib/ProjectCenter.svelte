@@ -139,8 +139,9 @@ onMount(() => {
   return () => setSchemaEditorDiscardPrompt(null);
 });
 
-const checkpointCurrent = $derived(summary.sync.state === "clean" && !summary.sync.dirty_count &&
-  !summary.sync.export_error && !diagnostics.length);
+const checkpointCurrent = $derived(
+  summary.sync.state === "clean" && !summary.sync.dirty_count && !summary.sync.export_error && !diagnostics.length,
+);
 const checkpointDetail = $derived.by(() => {
   const { export_error, dirty_count } = summary.sync;
   if (export_error) return $nativeErrorText(export_error);
@@ -155,16 +156,24 @@ const snapshotDetail = $derived.by(() => {
   if (!gitStatus) return $ui("Could not check history. Open Snapshots to try again.");
   if (!gitStatus.repository) return $ui("History is not set up for this project.");
   const branch = gitStatus.branch || $ui("Detached history");
-  const history = gitStatus.head ? $ui("Latest snapshot · {0}.", gitStatus.head.slice(0, 10)) : $ui("No local snapshots yet.");
+  const history = gitStatus.head
+    ? $ui("Latest snapshot · {0}.", gitStatus.head.slice(0, 10))
+    : $ui("No local snapshots yet.");
   if (snapshotConflictCount)
-    return branch + " · " + $ui(snapshotConflictCount === 1 ? "{0} snapshot conflict" : "{0} snapshot conflicts", snapshotConflictCount);
+    return (
+      branch +
+      " · " +
+      $ui(snapshotConflictCount === 1 ? "{0} snapshot conflict" : "{0} snapshot conflicts", snapshotConflictCount)
+    );
   const changes = snapshotChangeCount
     ? $ui(snapshotChangeCount === 1 ? "{0} snapshot-ready change" : "{0} snapshot-ready changes", snapshotChangeCount)
     : "";
   return [branch, history, changes].filter(Boolean).join(" · ");
 });
-const missingPack = $derived(projectThemePack.mode === "pack" &&
-  !themePacks.some(pack => pack.pluginId + "/" + pack.themeId === projectThemeValue()));
+const missingPack = $derived(
+  projectThemePack.mode === "pack" &&
+    !themePacks.some((pack) => pack.pluginId + "/" + pack.themeId === projectThemeValue()),
+);
 
 async function goToSection(next: ProjectSection) {
   if (next === section) return;
@@ -230,7 +239,9 @@ async function restoreRecoveryBackup() {
   if (!source) return;
   const confirmed = await confirmDialog({
     title: $ui("Restore recovery backup?"),
-    message: $ui("Daena will archive your current project in .daena/backups, then replace the runtime and portable files with the selected recovery copy."),
+    message: $ui(
+      "Daena will archive your current project in .daena/backups, then replace the runtime and portable files with the selected recovery copy.",
+    ),
     confirmLabel: $ui("Restore"),
     danger: true,
   });
@@ -243,7 +254,9 @@ async function restoreRecoveryBackup() {
 async function seedExampleProject() {
   const confirmed = await confirmDialog({
     title: $ui("Add example world?"),
-    message: $ui("This replaces the current project’s entries, links, documents and assets. Use only in a disposable test project."),
+    message: $ui(
+      "This replaces the current project’s entries, links, documents and assets. Use only in a disposable test project.",
+    ),
     confirmLabel: $ui("Replace project content"),
     danger: true,
   });
@@ -258,47 +271,41 @@ async function seedExampleProject() {
   sections={$ui("Project sections")}
   onBack={handleClose}>
   {#snippet navigation()}
-    <button
-      aria-current={section === "overview" ? "page" : undefined}
-      onclick={() => void goToSection("overview")}>
-      <Boxes size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Overview")}
+    <button aria-current={section === "overview" ? "page" : undefined} onclick={() => void goToSection("overview")}>
+      <Boxes size={14} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Overview")}
     </button>
-    <button
-      aria-current={section === "data" ? "page" : undefined}
-      onclick={() => void goToSection("data")}>
-      <DatabaseBackup size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Data & recovery")}
+    <button aria-current={section === "data" ? "page" : undefined} onclick={() => void goToSection("data")}>
+      <DatabaseBackup size={14} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Data & recovery")}
     </button>
-    <button
-      aria-current={section === "extensions" ? "page" : undefined}
-      onclick={() => void goToSection("extensions")}>
-      <Puzzle size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Extensions")}
+    <button aria-current={section === "extensions" ? "page" : undefined} onclick={() => void goToSection("extensions")}>
+      <Puzzle size={14} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Extensions")}
     </button>
-    <button
-      aria-current={section === "fields" ? "page" : undefined}
-      onclick={() => void goToSection("fields")}>
-      <SlidersHorizontal size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Fields & Types")}
+    <button aria-current={section === "fields" ? "page" : undefined} onclick={() => void goToSection("fields")}>
+      <SlidersHorizontal size={14} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Fields & Types")}
     </button>
-    <button
-      aria-current={section === "ai" ? "page" : undefined}
-      onclick={() => void goToSection("ai")}>
-      <Layers size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("AI")}
+    <button aria-current={section === "ai" ? "page" : undefined} onclick={() => void goToSection("ai")}>
+      <Layers size={14} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("AI")}
     </button>
-    <button
-      aria-current={section === "snapshots" ? "page" : undefined}
-      onclick={() => void goToSection("snapshots")}>
-      <GitBranch size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Snapshots")}
-      {#if snapshotConflictCount || snapshotChangeCount}<span class="nav-count">{snapshotConflictCount || snapshotChangeCount}</span>{/if}
+    <button aria-current={section === "snapshots" ? "page" : undefined} onclick={() => void goToSection("snapshots")}>
+      <GitBranch size={14} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Snapshots")}
+      {#if snapshotConflictCount || snapshotChangeCount}<span class="nav-count"
+          >{snapshotConflictCount || snapshotChangeCount}</span
+        >{/if}
     </button>
-    <button
-      aria-current={section === "archive" ? "page" : undefined}
-      onclick={() => void goToSection("archive")}>
-      <Archive size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Archive")}
+    <button aria-current={section === "archive" ? "page" : undefined} onclick={() => void goToSection("archive")}>
+      <Archive size={14} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Archive")}
       {#if archivedCount > 0}<span class="nav-count">{archivedCount}</span>{/if}
     </button>
-    <button
-      aria-current={section === "advanced" ? "page" : undefined}
-      onclick={() => void goToSection("advanced")}>
-      <Wrench size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Advanced")}
+    <button aria-current={section === "advanced" ? "page" : undefined} onclick={() => void goToSection("advanced")}>
+      <Wrench size={14} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Advanced")}
     </button>
   {/snippet}
 
@@ -313,7 +320,8 @@ async function seedExampleProject() {
             <p>{checkpointDetail}</p>
           </div>
           <button type="button" class="text-action" onclick={() => goToSection("data")}>
-            {$ui("Data & recovery")} <ChevronRight size={14} />
+            {$ui("Data & recovery")}
+            <ChevronRight size={14} />
           </button>
         </div>
         <div class="status-row">
@@ -328,13 +336,22 @@ async function seedExampleProject() {
         </div>
         <h2>{$ui("Project details")}</h2>
         <dl class="project-identity">
-          <div><dt>{$ui("Project folder")}</dt><dd>{summary.root}</dd></div>
-          <div><dt>{$ui("Search index")}</dt><dd>{summary.indexStatus === "ready" ? $ui("Ready") : $ui(summary.indexStatus || "Unknown")}</dd></div>
+          <div>
+            <dt>{$ui("Project folder")}</dt>
+            <dd>{summary.root}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Search index")}</dt>
+            <dd>{summary.indexStatus === "ready" ? $ui("Ready") : $ui(summary.indexStatus || "Unknown")}</dd>
+          </div>
           <div>
             <dt>{$ui("AI features")}</dt>
-            <dd><button type="button" class="text-action" onclick={() => goToSection("ai")}>
-              {summary.aiEnabled ? $ui("On") : $ui("Off")} <ChevronRight size={14} />
-            </button></dd>
+            <dd>
+              <button type="button" class="text-action" onclick={() => goToSection("ai")}>
+                {summary.aiEnabled ? $ui("On") : $ui("Off")}
+                <ChevronRight size={14} />
+              </button>
+            </dd>
           </div>
           <div>
             <dt>{$ui("Theme pack")}</dt>
@@ -364,11 +381,13 @@ async function seedExampleProject() {
             <strong>{$ui("Project needs attention")}</strong>
             <p>{diagnostics[0]}</p>
           </div>
-          <button type="button" class="quiet-button" onclick={() => void goToSection("advanced")}>{$ui("Review")}</button>
+          <button type="button" class="quiet-button" onclick={() => void goToSection("advanced")}
+            >{$ui("Review")}</button>
         </div>
       {/if}
     {:else if section === "data"}
-      <ProjectSectionHeading title={$ui("Data & recovery")}
+      <ProjectSectionHeading
+        title={$ui("Data & recovery")}
         description={$ui("Bring material in, take readable work out, and create explicit recovery copies.")} />
       <section class="operation-card">
         <div>
@@ -382,20 +401,20 @@ async function seedExampleProject() {
             type="button"
             class="quiet-button"
             disabled={actionBusy}
-            onclick={() => void runAction(onExportMarkdown, "")}><Download size={14} /> {$ui("Export Markdown")}</button>
+            onclick={() => void runAction(onExportMarkdown, "")}
+            ><Download size={14} /> {$ui("Export Markdown")}</button>
         </div>
       </section>
       <section class="operation-card">
         <div>
           <strong>{$ui("Backups")}</strong>
-          <p>{$ui("A portable backup travels between Daena installations. A recovery backup is a local undo point.")}</p>
+          <p>
+            {$ui("A portable backup travels between Daena installations. A recovery backup is a local undo point.")}
+          </p>
         </div>
         <div class="action-row">
-          <button
-            type="button"
-            class="primary-button"
-            disabled={actionBusy}
-            onclick={() => void createPortableBackup()}><DatabaseZap size={14} /> {$ui("Create portable backup")}</button>
+          <button type="button" class="primary-button" disabled={actionBusy} onclick={() => void createPortableBackup()}
+            ><DatabaseZap size={14} /> {$ui("Create portable backup")}</button>
           <button type="button" class="quiet-button" disabled={actionBusy} onclick={() => void createRecoveryBackup()}
             ><Wrench size={14} /> {$ui("Create recovery backup")}</button>
         </div>
@@ -407,7 +426,9 @@ async function seedExampleProject() {
         <div>
           <strong>{$ui("Restore a recovery backup")}</strong>
           <p>
-            {$ui("Choose a verified recovery folder for this project containing recovery.json, index.sqlite and any referenced assets. Restore as a separate project to keep the current one intact, even if its attachments are damaged. To replace this project, resolve portable file conflicts first.")}
+            {$ui(
+              "Choose a verified recovery folder for this project containing recovery.json, index.sqlite and any referenced assets. Restore as a separate project to keep the current one intact, even if its attachments are damaged. To replace this project, resolve portable file conflicts first.",
+            )}
           </p>
         </div>
         <label class="path-field"
@@ -442,17 +463,25 @@ async function seedExampleProject() {
     {:else if section === "archive"}
       <ArchivedDocumentsPanel {typeLabel} onChanged={onArchiveChanged} onToast={onArchiveToast} />
     {:else}
-      <ProjectSectionHeading title={$ui("Diagnostics & maintenance")}
+      <ProjectSectionHeading
+        title={$ui("Diagnostics & maintenance")}
         description={$ui("Technical controls are kept here so everyday project work stays focused.")} />
       <section class="operation-card">
         <div>
           <strong>{$ui("Project diagnostics")}</strong>
-          <p>{$ui("Runtime index: {0}. Portable checkpoint: {1}.", $ui(summary.indexStatus || "unknown"), $ui(summary.sync.state))}</p>
+          <p>
+            {$ui(
+              "Runtime index: {0}. Portable checkpoint: {1}.",
+              $ui(summary.indexStatus || "unknown"),
+              $ui(summary.sync.state),
+            )}
+          </p>
         </div>
         {#if diagnostics.length > 0}<ul class="diagnostic-list">
             {#each diagnostics as diagnostic}<li>{$nativeErrorText(diagnostic)}</li>{/each}
           </ul>{:else if !summary.sync.export_error}<p class="healthy-copy">
-            <CircleCheck size={14} /> {$ui("No unresolved project diagnostics.")}
+            <CircleCheck size={14} />
+            {$ui("No unresolved project diagnostics.")}
           </p>{/if}
         {#if summary.sync.export_error}<p class="error-copy">{summary.sync.export_error}</p>{/if}
         <div class="action-row">
@@ -473,7 +502,11 @@ async function seedExampleProject() {
       <details class="raw-controls">
         <summary><FileCog size={15} /> {$ui("Developer fixtures")}</summary>
         <div>
-          <p>{$ui("Replace project content with test data. To explore a separate copy, use Explore Eldermere on the launcher.")}</p>
+          <p>
+            {$ui(
+              "Replace project content with test data. To explore a separate copy, use Explore Eldermere on the launcher.",
+            )}
+          </p>
           <button type="button" class="quiet-button" disabled={actionBusy} onclick={() => void seedExampleProject()}
             ><Sparkles size={14} /> {$ui("Add example world")}</button>
         </div>
@@ -522,9 +555,17 @@ async function seedExampleProject() {
   grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
-.overview { font: var(--type-row); overflow-wrap: anywhere; }
-.overview h2 { margin: 0; font: var(--type-section); }
-.status-row + h2 { margin-top: 26px; }
+.overview {
+  font: var(--type-row);
+  overflow-wrap: anywhere;
+}
+.overview h2 {
+  margin: 0;
+  font: var(--type-section);
+}
+.status-row + h2 {
+  margin-top: 26px;
+}
 .status-row {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
@@ -533,8 +574,11 @@ async function seedExampleProject() {
   padding: 19px 0;
   border-bottom: 1px solid var(--line);
 }
-.status-row :global(svg) { color: var(--link-ink); }
-.overview p, .project-identity dd {
+.status-row :global(svg) {
+  color: var(--link-ink);
+}
+.overview p,
+.project-identity dd {
   margin: 4px 0 0;
   font: var(--type-control);
   color: var(--secondary-ink);
@@ -552,8 +596,12 @@ async function seedExampleProject() {
   font-weight: 600;
   cursor: pointer;
 }
-.text-action:hover { text-decoration: underline; }
-.project-identity { margin: 8px 0 12px; }
+.text-action:hover {
+  text-decoration: underline;
+}
+.project-identity {
+  margin: 8px 0 12px;
+}
 .project-identity > div {
   display: flex;
   flex-wrap: wrap;
@@ -563,7 +611,12 @@ async function seedExampleProject() {
   padding-block: 4px;
   min-height: 44px;
 }
-.project-identity dd { min-width: 0; max-width: 70%; margin: 0; text-align: end; }
+.project-identity dd {
+  min-width: 0;
+  max-width: 70%;
+  margin: 0;
+  text-align: end;
+}
 .project-identity select {
   width: 180px;
   max-width: 100%;
@@ -575,7 +628,9 @@ async function seedExampleProject() {
   padding-inline: 10px;
   font: var(--type-control);
 }
-.overview .error-copy { color: var(--danger); }
+.overview .error-copy {
+  color: var(--danger);
+}
 .diagnostic-callout {
   display: flex;
   align-items: flex-start;
@@ -704,8 +759,16 @@ summary:focus-visible {
   color: var(--success);
 }
 @container workbench (max-width: 540px) {
-  .status-row { grid-template-columns: 18px minmax(0, 1fr); }
-  .status-row button { grid-column: 2; justify-self: start; }
-  .project-identity dd { max-width: 100%; text-align: start; }
+  .status-row {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .status-row button {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .project-identity dd {
+    max-width: 100%;
+    text-align: start;
+  }
 }
 </style>

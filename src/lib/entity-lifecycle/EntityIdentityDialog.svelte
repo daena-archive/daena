@@ -79,8 +79,12 @@ function onKeydown(event: KeyboardEvent) {
     onkeydown={onKeydown}>
     <div class="new-form-heading form-heading">
       <strong id="entity-identity-title">{ENTITY_ACTIONS.editIdentity}: {entityName}</strong>
-      <button type="button" class="new-form-close" aria-label={$ui("Close edit dialog")} onclick={onClose} disabled={busy}
-        ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+      <button
+        type="button"
+        class="new-form-close"
+        aria-label={$ui("Close edit dialog")}
+        onclick={onClose}
+        disabled={busy}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
     </div>
     <p class="dialog-body-copy">{$ui("You can change the name or type. Links and assets stay with this entry.")}</p>
     <label class="create-input-field" for="entity-edit-name"
@@ -98,7 +102,9 @@ function onKeydown(event: KeyboardEvent) {
         bind:value={entityType}
         disabled={busy}
         aria-label={$ui("Entity type")}>
-        {#if allowUncategorized || originalType == null}<option value={null}>{$ui("Uncategorized — no template")}</option>{/if}
+        {#if allowUncategorized || originalType == null}<option value={null}
+            >{$ui("Uncategorized — no template")}</option
+          >{/if}
         {#each typeGroups as group}
           <optgroup label={group.heading.toUpperCase()}>
             {#each group.types as type}<option value={type}>{typeLabel(type)}</option>{/each}
@@ -164,7 +170,9 @@ function onKeydown(event: KeyboardEvent) {
   color: var(--ink);
   cursor: pointer;
 }
-.new-form-close:enabled:hover { background: var(--selection-bg); }
+.new-form-close:enabled:hover {
+  background: var(--selection-bg);
+}
 .dialog-body-copy {
   margin: 12px 0 24px;
   color: var(--secondary-ink);
@@ -180,7 +188,9 @@ function onKeydown(event: KeyboardEvent) {
 }
 .create-input-field + .create-input-field,
 .entity-edit-warning,
-.identity-mutation:not(:empty) { margin-top: 16px; }
+.identity-mutation:not(:empty) {
+  margin-top: 16px;
+}
 .control-field {
   background-color: var(--surface);
   padding-block: 7px;

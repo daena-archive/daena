@@ -363,11 +363,7 @@ const shellEditorGuard = "(loc.mapSurfaceOpen || loc.workbenchPaneVisibility.con
     "the top banner is left to the webview",
   );
   assert.match(page, /\{#if error && !writingWebviewShown\}/, "the toast is left to the webview");
-  const slot = betweenIn(
-    locationView,
-    "{:else if writingWebviewShown}",
-    `{:else if ${shellEditorGuard}}`,
-  );
+  const slot = betweenIn(locationView, "{:else if writingWebviewShown}", `{:else if ${shellEditorGuard}}`);
   assert.match(slot, /class="writing-content"/);
   assert.match(
     slot,
@@ -419,8 +415,7 @@ const shellEditorGuard = "(loc.mapSurfaceOpen || loc.workbenchPaneVisibility.con
   assert.doesNotMatch(page, /<RichTextEditor\b/);
   assert.equal(locationView.match(/<RichTextEditor\b/g)?.length, 1, "one shell RichTextEditor");
   assert.ok(
-    locationView.indexOf("<RichTextEditor") >
-      locationView.indexOf(`{:else if ${shellEditorGuard}}`),
+    locationView.indexOf("<RichTextEditor") > locationView.indexOf(`{:else if ${shellEditorGuard}}`),
     "the shell RichTextEditor sits behind the guard",
   );
   assert.equal(locationView.match(/\{#snippet contentPaneBody\(\)\}/g)?.length, 1);
@@ -465,7 +460,10 @@ const shellEditorGuard = "(loc.mapSurfaceOpen || loc.workbenchPaneVisibility.con
   assert.ok(saveAt >= 0 && saveAt < refreshAt, "the opening note is saved before refresh");
   assert.ok(refreshAt < selectAt, "refresh happens before the selection moves");
   assert.ok(selectAt < errorAt, "the note failure is reported after selectEntity clears error");
-  assert.match(create, /was created, but its opening note was not saved: \{1\}",\s+created\.name,\s+friendlyError\(cause\)/);
+  assert.match(
+    create,
+    /was created, but its opening note was not saved: \{1\}",\s+created\.name,\s+friendlyError\(cause\)/,
+  );
   assert.match(
     storeMethodBody("flushAutoSave"),
     /flushWritingWebview\(\)/,

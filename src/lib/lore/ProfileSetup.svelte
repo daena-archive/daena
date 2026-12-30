@@ -160,7 +160,11 @@ async function add(field: ProfileComponent) {
     <strong
       >{p.name}{#if selected === preset.id}<Check size={15} aria-hidden="true" />{/if}</strong>
     <span
-      >{$ui(p.components.length === 1 ? "{0} · {1} field" : "{0} · {1} fields", types(p.entityTypes), p.components.length)}{#if p.allocation}
+      >{$ui(
+        p.components.length === 1 ? "{0} · {1} field" : "{0} · {1} fields",
+        types(p.entityTypes),
+        p.components.length,
+      )}{#if p.allocation}
         {$ui(" · {0} pts", p.allocation.pool)}{/if}</span>
     {#if p.description}<span>{p.description}</span>{/if}
   </button>
@@ -216,8 +220,12 @@ async function add(field: ProfileComponent) {
                 >{undo ? $ui("Undo redistribution") : $ui("Distribute from zero")}</button>
             {/if}
           </div>
-          <progress aria-label={$ui("Assigned points")} max={pool || 1} value={Math.max(0, Math.min(spent, pool))}></progress>
-          {#if spent === pool}{$ui("Lower another attribute to free points.")}{:else if spent > pool}{$ui("{0} over the suggested budget. You can still create this Profile.", spent - pool)}{:else}{$ui("{0} points available.", pool - spent)}{/if}
+          <progress aria-label={$ui("Assigned points")} max={pool || 1} value={Math.max(0, Math.min(spent, pool))}
+          ></progress>
+          {#if spent === pool}{$ui("Lower another attribute to free points.")}{:else if spent > pool}{$ui(
+              "{0} over the suggested budget. You can still create this Profile.",
+              spent - pool,
+            )}{:else}{$ui("{0} points available.", pool - spent)}{/if}
         </div>
       {/if}
       {#if hasDndAncestryField(draft)}
@@ -238,13 +246,20 @@ async function add(field: ProfileComponent) {
 {#if errors.length}<p class="error" role="alert">{errors[0]}</p>{/if}
 <footer class="dialog-footer">
   <button type="button" disabled={busy} onclick={onmanage}>{$ui("Presets")}</button>
-  <span>{$ui(draft.components.length === 1 ? "{0} · {1} field · {2} set" : "{0} · {1} fields · {2} set", entityName, draft.components.length, filled)}</span>
+  <span
+    >{$ui(
+      draft.components.length === 1 ? "{0} · {1} field · {2} set" : "{0} · {1} fields · {2} set",
+      entityName,
+      draft.components.length,
+      filled,
+    )}</span>
   <button type="button" disabled={busy} onclick={oncancel}>{$ui("Cancel")}</button>
   <button
     class="primary-button"
     type="button"
     disabled={busy || adding || !draft.components.length || !!errors.length}
-    onclick={() => oncreate(capturePresetDefaults(draft, defaults))}>{busy ? $ui("Creating…") : $ui("Create Profile")}</button>
+    onclick={() => oncreate(capturePresetDefaults(draft, defaults))}
+    >{busy ? $ui("Creating…") : $ui("Create Profile")}</button>
 </footer>
 
 <style>

@@ -622,7 +622,12 @@ for (const type of ["daena.lore:character", "language"]) {
 }
 
 // A saved ISO first day must survive hydration and unrelated document saves.
-for (const [value, expected] of [["0001-01-01", "0001-01-01"], ["1-1-1", ""], ["1", "1"], ["-1-1-1", "-1-1-1"]]) {
+for (const [value, expected] of [
+  ["0001-01-01", "0001-01-01"],
+  ["1-1-1", ""],
+  ["1", "1"],
+  ["-1-1-1", "-1-1-1"],
+]) {
   const fixture = createFixture();
   const { store, project, concurrency } = fixture;
   project.listFields = async () => [{ namespace: "daena.lore", key: "born", value, revision: "v1" }];
@@ -762,13 +767,16 @@ for (const [value, expected] of [["0001-01-01", "0001-01-01"], ["1-1-1", ""], ["
   state.projectInfo = { root: "/test" };
   store.projectHomeOpen = false;
   store.fieldsDialogOpen = true;
-  project.documentBacklinks = async (id) => id === "a" ? slow.promise : [entity("article")];
+  project.documentBacklinks = async (id) => (id === "a" ? slow.promise : [entity("article")]);
   await openEntry(fixture);
   await openEntry(fixture, "b");
   await tick();
   slow.resolve([entity("stale")]);
   await tick();
-  assert.deepEqual(store.documentBacklinks.map((item) => item.id), ["article"]);
+  assert.deepEqual(
+    store.documentBacklinks.map((item) => item.id),
+    ["article"],
+  );
   assert.deepEqual(plain(store.relationships), []);
   store.destroy();
 }
@@ -4093,11 +4101,16 @@ for (const section of ["language", "lore"]) {
     left.vectorSession.registerNativeVectorSession({
       isDirty: () => document !== null,
       closeState: () => [document],
-      save: async () => { document = null; },
+      save: async () => {
+        document = null;
+      },
       teardown() {},
     });
     const clean = left.captureMapClose();
-    right.flushAutoSave = async () => { document = {}; return true; };
+    right.flushAutoSave = async () => {
+      document = {};
+      return true;
+    };
     assert.equal(await groups.guard(), null);
     assert.equal(await groups.finishNativeEdits(), true);
     assert.equal(groups.draftsClean(), true);

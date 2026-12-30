@@ -344,7 +344,8 @@ export function createBrokerEditorHost(options: BrokerEditorHostOptions): Editor
     assets,
     async searchEntities(query) {
       const page = await rpc.call<EntityPageRecord>(ENTITY_QUERY_METHOD, entityQueryPayload(query));
-      if (!page || !Array.isArray(page.items)) throw new Error(localizeUi("The entity search returned an invalid page."));
+      if (!page || !Array.isArray(page.items))
+        throw new Error(localizeUi("The entity search returned an invalid page."));
       const result = toAsyncEntityPage(
         {
           items: page.items.map((item) => ({

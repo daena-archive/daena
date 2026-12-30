@@ -271,7 +271,11 @@ const TERRAIN_GUIDE = [
   },
   {
     term: "Ocean currents",
-    get help() { return $ui("Pale streamlines narrow in the direction of flow. Wider strokes mean faster currents, with mid-width at 0.05 m/s. Ice hides the lines. Inspect still reports resolved currents. Annual vectors can cancel."); },
+    get help() {
+      return $ui(
+        "Pale streamlines narrow in the direction of flow. Wider strokes mean faster currents, with mid-width at 0.05 m/s. Ice hides the lines. Inspect still reports resolved currents. Annual vectors can cancel.",
+      );
+    },
   },
   {
     term: "Drainage",
@@ -291,7 +295,11 @@ const TERRAIN_GUIDE = [
   },
   {
     term: "Wind",
-    get help() { return $ui("Gold streamlines taper downwind. Wider strokes mean stronger winds, with mid-width at 6 m/s. Annual vectors are weighted by month duration. Opposing winds can cancel."); },
+    get help() {
+      return $ui(
+        "Gold streamlines taper downwind. Wider strokes mean stronger winds, with mid-width at 6 m/s. Annual vectors are weighted by month duration. Opposing winds can cancel.",
+      );
+    },
   },
   {
     term: "Monthly extremes",
@@ -314,48 +322,102 @@ const TERRAIN_GUIDE = [
 
 const FIELD_GUIDE: Array<{ term: string; help: string }> = [
   {
-    get term() { return $ui("Solstice temperatures"); },
-    get help() { return $ui("Temperature at the northern-summer and northern-winter solstices: two representative seasonal states, not a daily forecast."); },
+    get term() {
+      return $ui("Solstice temperatures");
+    },
+    get help() {
+      return $ui(
+        "Temperature at the northern-summer and northern-winter solstices: two representative seasonal states, not a daily forecast.",
+      );
+    },
   },
   {
-    get term() { return $ui("Annual range"); },
-    get help() { return $ui("How much the temperature typically swings across the year at this spot."); },
+    get term() {
+      return $ui("Annual range");
+    },
+    get help() {
+      return $ui("How much the temperature typically swings across the year at this spot.");
+    },
   },
   {
-    get term() { return $ui("Freeze"); },
-    get help() { return $ui("Permanent means the land stays below freezing all year; seasonal means it freezes for part of the year and thaws."); },
+    get term() {
+      return $ui("Freeze");
+    },
+    get help() {
+      return $ui(
+        "Permanent means the land stays below freezing all year; seasonal means it freezes for part of the year and thaws.",
+      );
+    },
   },
   {
-    get term() { return $ui("Prevailing wind"); },
-    get help() { return $ui("The average wind direction and strength here. Think prevailing conditions, not today's weather."); },
+    get term() {
+      return $ui("Prevailing wind");
+    },
+    get help() {
+      return $ui("The average wind direction and strength here. Think prevailing conditions, not today's weather.");
+    },
   },
   {
-    get term() { return $ui("Circulation"); },
-    get help() { return $ui("Which planet-scale air band sits overhead: Hadley (tropical), Ferrel (temperate), or polar."); },
+    get term() {
+      return $ui("Circulation");
+    },
+    get help() {
+      return $ui("Which planet-scale air band sits overhead: Hadley (tropical), Ferrel (temperate), or polar.");
+    },
   },
   {
-    get term() { return $ui("Wind flow"); },
-    get help() { return $ui("Converging means winds flow together here (air rises, often wetter); diverging means they spread apart (often drier); neutral is neither."); },
+    get term() {
+      return $ui("Wind flow");
+    },
+    get help() {
+      return $ui(
+        "Converging means winds flow together here (air rises, often wetter); diverging means they spread apart (often drier); neutral is neither.",
+      );
+    },
   },
   {
-    get term() { return $ui("Rainfall"); },
-    get help() { return $ui("Yearly precipitation, with the solstice split showing which season brings the rain."); },
+    get term() {
+      return $ui("Rainfall");
+    },
+    get help() {
+      return $ui("Yearly precipitation, with the solstice split showing which season brings the rain.");
+    },
   },
   {
-    get term() { return $ui("Aridity"); },
-    get help() { return $ui("How much evaporative demand goes unmet by rain: humid, sub-humid, semi-arid, or arid land."); },
+    get term() {
+      return $ui("Aridity");
+    },
+    get help() {
+      return $ui("How much evaporative demand goes unmet by rain: humid, sub-humid, semi-arid, or arid land.");
+    },
   },
   {
-    get term() { return $ui("Biome"); },
-    get help() { return $ui("A derived reading of temperature, rain, aridity, and elevation — an interpretation for worldbuilding, not painted decoration."); },
+    get term() {
+      return $ui("Biome");
+    },
+    get help() {
+      return $ui(
+        "A derived reading of temperature, rain, aridity, and elevation — an interpretation for worldbuilding, not painted decoration.",
+      );
+    },
   },
   {
-    get term() { return $ui("Storms"); },
-    get help() { return $ui("Storm climatology: where formation and tracks are plausible, and how exposed this spot is. It is not a forecast, and only materialized storms become world history."); },
+    get term() {
+      return $ui("Storms");
+    },
+    get help() {
+      return $ui(
+        "Storm climatology: where formation and tracks are plausible, and how exposed this spot is. It is not a forecast, and only materialized storms become world history.",
+      );
+    },
   },
   {
-    get term() { return $ui("Elevation and surface"); },
-    get help() { return $ui("Height relative to the water surface, and whether this spot reads as ocean, lake, or land."); },
+    get term() {
+      return $ui("Elevation and surface");
+    },
+    get help() {
+      return $ui("Height relative to the water surface, and whether this spot reads as ocean, lake, or land.");
+    },
   },
 ];
 let placeDialog = $state<HTMLDivElement | null>(null);
@@ -620,7 +682,9 @@ function derivedExplanation(hit: AtlasStudioInspectHit) {
     return $ui("Coarse-stable Atlas orometry. Naming creates a Place on the feature ID; the geometry stays derived.");
   }
   if (hit.kind === "derived-tributary") {
-    return $ui("Atlas-only derived drainage. It is not canonical Physical Map data and cannot be edited or promoted from Studio.");
+    return $ui(
+      "Atlas-only derived drainage. It is not canonical Physical Map data and cannot be edited or promoted from Studio.",
+    );
   }
   if (hit.derived) {
     return $ui("Presentation overlay from the captured Atlas snapshot. It is not a Physical Map edit.");
@@ -2493,7 +2557,9 @@ function commitDrawnFeature(olFeature: Feature) {
     if ("error" in simplified) {
       overlaySource?.removeFeature(olFeature);
       overlayDetectHint =
-        simplified.error === "vector.limit.exceeded" ? $ui("That drawing is too detailed.") : $ui("Could not close that shape.");
+        simplified.error === "vector.limit.exceeded"
+          ? $ui("That drawing is too detailed.")
+          : $ui("Could not close that shape.");
       return;
     }
     geometry = simplified;
@@ -2506,7 +2572,9 @@ function commitDrawnFeature(olFeature: Feature) {
   const region = drawnRegion(geometry);
   if (!region) {
     overlaySource?.removeFeature(olFeature);
-    overlayDetectHint = $ui("Region not added. Draw a smaller shape spanning at most 180° of longitude, or draw each side of the antimeridian separately.");
+    overlayDetectHint = $ui(
+      "Region not added. Draw a smaller shape spanning at most 180° of longitude, or draw each side of the antimeridian separately.",
+    );
     return;
   }
   const feature: VectorFeature = {
@@ -3350,7 +3418,12 @@ onDestroy(() => {
   {#if season}
     <div>
       <dt>{$ui("Month {0}", season.month)}</dt>
-      <dd>{$ui(season.durationMilliDays / 1000 === 1 ? "{0} day" : "{0} days", (season.durationMilliDays / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }))}</dd>
+      <dd>
+        {$ui(
+          season.durationMilliDays / 1000 === 1 ? "{0} day" : "{0} days",
+          (season.durationMilliDays / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }),
+        )}
+      </dd>
     </div>
     <div>
       <dt>{$ui("Monthly air")}</dt>
@@ -3373,7 +3446,12 @@ onDestroy(() => {
       </div>
       <div>
         <dt>{$ui("Mean ice thickness")}</dt>
-        <dd>{$ui("{0} m", (season.seaIceThicknessMm / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }))}</dd>
+        <dd>
+          {$ui(
+            "{0} m",
+            (season.seaIceThicknessMm / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }),
+          )}
+        </dd>
       </div>
     {/if}
   {/if}
@@ -3498,7 +3576,9 @@ onDestroy(() => {
     <div>
       <dt>{$ui("Illustrative stream")}</dt>
       <dd>
-        {$ui("Order {0} · weight {1}", sample.stream.order, sample.stream.accumulation)}{sample.stream.melt ? $ui(" · glacier melt") : ""}
+        {$ui("Order {0} · weight {1}", sample.stream.order, sample.stream.accumulation)}{sample.stream.melt
+          ? $ui(" · glacier melt")
+          : ""}
       </dd>
     </div>
     <div>
@@ -3773,7 +3853,9 @@ onDestroy(() => {
       {#if confirmCache}
         <div class="confirm" role="alertdialog" aria-labelledby="atlas-cache-title" aria-describedby="atlas-cache-copy">
           <strong id="atlas-cache-title">{$ui("Regenerate disposable Atlas cache?")}</strong>
-          <p id="atlas-cache-copy"> {$ui("This removes derived Atlas cache files only. It does not change canonical project files.")} </p>
+          <p id="atlas-cache-copy">
+            {$ui("This removes derived Atlas cache files only. It does not change canonical project files.")}
+          </p>
           <div class="actions">
             <button type="button" onclick={() => void regenerate()}>{$ui("Regenerate now")}</button>
             <button type="button" onclick={() => (confirmCache = false)}>{$ui("Cancel")}</button>
@@ -3793,7 +3875,8 @@ onDestroy(() => {
               {#each styleGroups as group}
                 <optgroup label={$ui(group.question)}>
                   {#each group.styles as style}
-                    <option value={style.styleId}>{$ui("{0} · zoom {1}", styleLabel(style.styleId), style.maxZoom)}</option>
+                    <option value={style.styleId}
+                      >{$ui("{0} · zoom {1}", styleLabel(style.styleId), style.maxZoom)}</option>
                   {/each}
                 </optgroup>
               {/each}
@@ -3817,7 +3900,9 @@ onDestroy(() => {
           {#if terrainStyle}
             <label
               class="style-field"
-              title={$ui("Orbital months follow solar longitude. Seasons reverse across the equator. River sizes are orbital means.")}>
+              title={$ui(
+                "Orbital months follow solar longitude. Seasons reverse across the equator. River sizes are orbital means.",
+              )}>
               {$ui("Season")}
               <select
                 aria-label={$ui("Season")}
@@ -3855,7 +3940,11 @@ onDestroy(() => {
               {#if timeKind === "calendar-year"}
                 <label>
                   {$ui("Year")}
-                  <input aria-label={$ui("Authored year")} type="number" bind:value={authoredYear} oninput={changeTime} />
+                  <input
+                    aria-label={$ui("Authored year")}
+                    type="number"
+                    bind:value={authoredYear}
+                    oninput={changeTime} />
                 </label>
               {/if}
             </div>
@@ -3946,7 +4035,9 @@ onDestroy(() => {
               <div
                 class="sea-scale"
                 role="img"
-                aria-label={$ui("Estimated sea temperature in degrees Celsius, from −3 or colder through 12 and 27 to 45 or warmer")}>
+                aria-label={$ui(
+                  "Estimated sea temperature in degrees Celsius, from −3 or colder through 12 and 27 to 45 or warmer",
+                )}>
                 <span>≤ −3°</span><span>12°</span><span>27°</span><span>≥ 45 °C</span>
               </div>
             {/if}
@@ -3961,7 +4052,11 @@ onDestroy(() => {
               </button>
             {/if}
             {#if session?.kind === "terrain" && session.hasLegacyConstraints}
-              <p>{$ui("Stored constraints only apply to legacy layers. Choose a legacy style to include them in a print.")}</p>
+              <p>
+                {$ui(
+                  "Stored constraints only apply to legacy layers. Choose a legacy style to include them in a print.",
+                )}
+              </p>
             {/if}
             <p class="visibility-note">
               {$ui("Visibility applies to this view and its export. Set overlay defaults in Physical map.")}
@@ -4250,7 +4345,11 @@ onDestroy(() => {
           aria-label={$ui("Map spot actions")}
           tabindex="-1"
           bind:this={pickPanel}>
-          <button type="button" class="pick-close" aria-label={$ui("Close spot actions")} onclick={() => clearPicked(true)}>
+          <button
+            type="button"
+            class="pick-close"
+            aria-label={$ui("Close spot actions")}
+            onclick={() => clearPicked(true)}>
             <X size={13} strokeWidth={2} aria-hidden="true" />
           </button>
           <strong>{picked.lng.toFixed(4)}°, {picked.lat.toFixed(4)}°</strong>
@@ -4280,7 +4379,8 @@ onDestroy(() => {
             <button type="button" onclick={() => picked && openLinkPanel(picked.lng, picked.lat)}>
               {$ui("Link to entity")}
             </button>
-            <button type="button" disabled={!pickedSample} onclick={() => openPlaceDetails(true)}>{$ui("Place details")}</button>
+            <button type="button" disabled={!pickedSample} onclick={() => openPlaceDetails(true)}
+              >{$ui("Place details")}</button>
           </div>
         </div>
       {/if}
@@ -4346,7 +4446,9 @@ onDestroy(() => {
                 const spot = modalSample;
                 closePlaceDetails();
                 if (spot) openLinkPanel(spot.lng, spot.lat);
-              }}> {$ui("Link to entity")} </button>
+              }}>
+              {$ui("Link to entity")}
+            </button>
           {/if}
           <button type="button" onclick={closePlaceDetails}>{$ui("Close")}</button>
         </div>

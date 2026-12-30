@@ -78,8 +78,12 @@ let {
   flex-wrap: wrap;
   gap: 8px;
 }
-.start-actions :global(button) { max-width: 100%; }
-.start-actions :global(svg) { flex: none; }
+.start-actions :global(button) {
+  max-width: 100%;
+}
+.start-actions :global(svg) {
+  flex: none;
+}
 .choices .start-actions {
   display: block;
   margin-top: 32px;

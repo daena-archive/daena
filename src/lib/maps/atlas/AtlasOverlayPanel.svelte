@@ -177,7 +177,8 @@ function regionFill(featureId: string) {
           {/if}
         </div>
         <button type="button" class="primary" disabled={authoring.busy} onclick={createOverlay}>
-          <Plus {...iconProps} /> {$ui("Create")}
+          <Plus {...iconProps} />
+          {$ui("Create")}
         </button>
       </div>
       {#if createName.trim()}
@@ -223,21 +224,27 @@ function regionFill(featureId: string) {
           class:active={tool === "select"}
           aria-pressed={tool === "select"}
           onclick={() => setTool("select", "")}>
-          <MousePointer2 {...iconProps} /> {$ui("Select")} </button>
+          <MousePointer2 {...iconProps} />
+          {$ui("Select")}
+        </button>
         <button
           type="button"
           class:active={tool === "freehand"}
           aria-pressed={tool === "freehand"}
           disabled={!canDraw}
           onclick={() => setTool("freehand", "Draw a freehand region on the map.")}>
-          <Pencil {...iconProps} /> {$ui("Freehand")} </button>
+          <Pencil {...iconProps} />
+          {$ui("Freehand")}
+        </button>
         <button
           type="button"
           class:active={tool === "polygon"}
           aria-pressed={tool === "polygon"}
           disabled={!canDraw}
           onclick={() => setTool("polygon", "Click to place polygon vertices.")}>
-          <Hexagon {...iconProps} /> {$ui("Polygon")} </button>
+          <Hexagon {...iconProps} />
+          {$ui("Polygon")}
+        </button>
         <button
           type="button"
           class:active={tool === "landmass"}
@@ -246,7 +253,9 @@ function regionFill(featureId: string) {
             setTool(
               "landmass",
               "Click land to select the connected landmass at this epoch. Shift adds, Alt subtracts.",
-            )}> {$ui("Landmass")} </button>
+            )}>
+          {$ui("Landmass")}
+        </button>
       </div>
       <LandmassSelectionBar
         {selection}

@@ -169,7 +169,12 @@ async function performLink(candidate: EntitySummary, requestId: string) {
       } catch (cause) {
         const failure = classifyMutationError(cause);
         if (failure.code !== "relationship.duplicate") {
-          error = $ui("Linked to {0}, but not to {1}: {2}", currentName, coParentName || "their partner", failure.message);
+          error = $ui(
+            "Linked to {0}, but not to {1}: {2}",
+            currentName,
+            coParentName || "their partner",
+            failure.message,
+          );
         }
       }
     }
@@ -289,17 +294,29 @@ $effect(() => {
         {/if}
       {/if}
       {#if role !== "partner"}
-        <label> {$ui("Parent type")} <select bind:value={parentKind}>
-            {#each PARENT_KINDS as kind}<option value={kind}>{$ui(kind).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
+        <label>
+          {$ui("Parent type")}
+          <select bind:value={parentKind}>
+            {#each PARENT_KINDS as kind}<option value={kind}
+                >{$ui(kind).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option
+              >{/each}
           </select>
         </label>
       {:else}
-        <label> {$ui("Partnership type")} <select bind:value={partnerKind}>
-            {#each PARTNER_KINDS as kind}<option value={kind}>{$ui(kind).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
+        <label>
+          {$ui("Partnership type")}
+          <select bind:value={partnerKind}>
+            {#each PARTNER_KINDS as kind}<option value={kind}
+                >{$ui(kind).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option
+              >{/each}
           </select>
         </label>
-        <label> {$ui("Status")} <select bind:value={partnerStatus}>
-            {#each PARTNER_STATUSES as status}<option value={status}>{$ui(status).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
+        <label>
+          {$ui("Status")}
+          <select bind:value={partnerStatus}>
+            {#each PARTNER_STATUSES as status}<option value={status}
+                >{$ui(status).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option
+              >{/each}
           </select>
         </label>
       {/if}
@@ -315,7 +332,11 @@ $effect(() => {
         <button type="button" class="primary-button" disabled={saving} onclick={() => void linkPerson(otherPerson)}
           >{$ui("Save partnership")}</button>
       {:else if mode === "link"}
-        <button type="button" class="primary-button" disabled={saving || !chosen} onclick={() => chosen && void linkPerson(chosen)}>
+        <button
+          type="button"
+          class="primary-button"
+          disabled={saving || !chosen}
+          onclick={() => chosen && void linkPerson(chosen)}>
           {role === "parent" ? $ui("Link parent") : role === "child" ? $ui("Link child") : $ui("Link partner")}
         </button>
       {:else}

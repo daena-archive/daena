@@ -136,7 +136,8 @@ function anchorLabel(value: MapAnchor | null): string {
   if (value.kind === "provider-feature") return `${value.featureKind} ${value.featureId}`.trim();
   if (value.kind === "point") return $ui("Point ({0}, {1})", value.point[0].toFixed(3), value.point[1].toFixed(3));
   if (value.kind === "path") return $ui("Path ({0} points)", value.points.length);
-  if (value.kind === "area") return $ui(value.rings.length === 1 ? "Area ({0} ring)" : "Area ({0} rings)", value.rings.length);
+  if (value.kind === "area")
+    return $ui(value.rings.length === 1 ? "Area ({0} ring)" : "Area ({0} rings)", value.rings.length);
   return $ui("Selection");
 }
 
@@ -349,7 +350,8 @@ $effect(() => {
 
 <aside class="map-link-panel" class:docked {inert} aria-label={$ui("Link location")}>
   <header>
-    <strong role="status">{arming || !anchor ? $ui("Choose a point or feature on the map.") : anchorLabel(anchor)}</strong>
+    <strong role="status"
+      >{arming || !anchor ? $ui("Choose a point or feature on the map.") : anchorLabel(anchor)}</strong>
     <button type="button" class="quiet-button" disabled={busy} onclick={onclose}>
       {arming || !anchor ? $ui("Cancel") : $ui("Close")}
     </button>
@@ -381,7 +383,6 @@ $effect(() => {
           <button type="button" class="quiet-button" onclick={onresnap}>{$ui("Use map click")}</button>
         </div>
       {/if}
-
     </div>
     {#if contextualExisting.length > 0}
       <div class="existing-links" aria-label={$ui("Links at this location")}>
@@ -398,22 +399,31 @@ $effect(() => {
                   disabled={busy || pin.resolution === "unresolved"}
                   onclick={() => onopen?.(pin.entityId)}>{$ui("Open")}</button
                 >{/if}
-              <button type="button" class="quiet-button" disabled={busy} onclick={() => void unlink(pin)}>{$ui("Unlink")}</button>
+              <button type="button" class="quiet-button" disabled={busy} onclick={() => void unlink(pin)}
+                >{$ui("Unlink")}</button>
             </div>
           </div>
         {/each}
       </div>
     {/if}
 
-
     <div class="destination">
       <div class="mode-row" role="group" aria-label={$ui("Link mode")}>
-        <button type="button" class="quiet-button" class:active={mode === "existing"} onclick={() => (mode = "existing")}>{$ui("Existing")}</button>
-        <button type="button" class="quiet-button" class:active={mode === "create"} onclick={() => (mode = "create")}>{$ui("Create")}</button>
+        <button
+          type="button"
+          class="quiet-button"
+          class:active={mode === "existing"}
+          onclick={() => (mode = "existing")}>{$ui("Existing")}</button>
+        <button type="button" class="quiet-button" class:active={mode === "create"} onclick={() => (mode = "create")}
+          >{$ui("Create")}</button>
       </div>
 
       {#if mode === "existing"}
-        <input type="search" aria-label={$ui("Search entities…")} placeholder={$ui("Search entities…")} bind:value={search} />
+        <input
+          type="search"
+          aria-label={$ui("Search entities…")}
+          placeholder={$ui("Search entities…")}
+          bind:value={search} />
         <div class="entity-list" role="listbox" aria-label={$ui("Entities")}>
           {#if entities.length === 0}
             <p>{search.trim() ? $ui("No matching entities.") : $ui("No entities to link yet.")}</p>
@@ -531,7 +541,12 @@ header {
 header button {
   flex-shrink: 0;
 }
-.row, .mode-row, .coords, .target, .destination, .existing-row {
+.row,
+.mode-row,
+.coords,
+.target,
+.destination,
+.existing-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -546,10 +561,14 @@ label {
   flex: 1 1 96px;
   min-width: 0;
 }
-.stack, .coords, .destination input, select {
+.stack,
+.coords,
+.destination input,
+select {
   flex: 1 1 180px;
 }
-input, select {
+input,
+select {
   width: 100%;
   min-width: 0;
   min-height: var(--control-min-height);
@@ -590,7 +609,8 @@ p {
 .entity-list button:hover {
   background: var(--surface-muted);
 }
-.mode-row button.active, .entity-list button.selected {
+.mode-row button.active,
+.entity-list button.selected {
   background: var(--action-bg);
   color: var(--action-ink);
 }

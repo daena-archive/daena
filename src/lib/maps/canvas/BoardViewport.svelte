@@ -305,8 +305,8 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
           }}
           onkeydown={(event) => nudge(event, item)}>
           <span class="caption"
-            >{item.map.name}{item.map.archived ? $ui(" · Archived") : !item.map.draft ? $ui(" · Linked") : ""}{item.map.draft ||
-            item.map.session.current?.isDirty()
+            >{item.map.name}{item.map.archived ? $ui(" · Archived") : !item.map.draft ? $ui(" · Linked") : ""}{item.map
+              .draft || item.map.session.current?.isDirty()
               ? " •"
               : ""}</span>
           {#if image && (image.paths.length || image.images.length)}
@@ -393,7 +393,8 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
         {:else}
           <button class="edit" disabled={current.map.unavailable} onclick={() => edit(current)}
             ><Pencil size={14} />{$ui("Edit map")}</button>
-          <button disabled={current.map.unavailable} onclick={() => importHere(current.mapId)}>{$ui("Import here")}</button>
+          <button disabled={current.map.unavailable} onclick={() => importHere(current.mapId)}
+            >{$ui("Import here")}</button>
         {/if}
         <button
           title={current.map.draft ? $ui("Remove draft from canvas") : $ui("Remove frame and keep saved map")}

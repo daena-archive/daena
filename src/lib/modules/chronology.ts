@@ -1,5 +1,10 @@
 import { compareCalendarDates, isGregorianCalendarId, parseCalendarDate } from "../date.ts";
-import { calendarDateToParts, daysInCalendarMonth, partsToCalendarDate, type CalendarDefinition } from "../../../packages/modules/timeline/src/calendar.ts";
+import {
+  calendarDateToParts,
+  daysInCalendarMonth,
+  partsToCalendarDate,
+  type CalendarDefinition,
+} from "../../../packages/modules/timeline/src/calendar.ts";
 import {
   belongsToEraScope,
   dateOutsideEraBounds,

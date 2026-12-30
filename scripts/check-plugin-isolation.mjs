@@ -239,7 +239,9 @@ const openProjection = sourceSlice("async openProjection", "async openLoreLibrar
 assert.match(openProjection, /section === "timeline" \? "timeline" : "lore"/);
 assert.match(openProjection, /projectionSandboxOpen\(key\)/);
 assert.match(openProjection, /entry\.id === surface\.pluginId && entry\.enabled/);
-assert.ok(openProjection.includes('localizeUi("{0} is disabled, so {1} cannot open.", surface.moduleName, surface.title)'));
+assert.ok(
+  openProjection.includes('localizeUi("{0} is disabled, so {1} cannot open.", surface.moduleName, surface.title)'),
+);
 assert.match(openProjection, /renderer: \{ type: "sandboxed" \}/);
 assert.match(openProjection, /renderer: "webview"/);
 assert.doesNotMatch(openProjection, /projectionView|projectionModule/);

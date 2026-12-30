@@ -155,7 +155,8 @@ for (const message of [
   { type: "writing.focus", target: "details" },
   { type: "writing.details", token: "t1", open: true },
   { type: "writing.details", token: "t1", open: false },
-]) assert.deepEqual(parseWritingHostMessage(message), message);
+])
+  assert.deepEqual(parseWritingHostMessage(message), message);
 assert.equal(parseWritingHostMessage({ type: "writing.focus", target: "unknown" }), null);
 assert.equal(parseWritingHostMessage({ type: "writing.details", open: true }), null);
 assert.equal(parseWritingHostMessage({ type: "writing.details", token: "t1", open: "false" }), null);

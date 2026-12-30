@@ -214,14 +214,18 @@ async function closeDetail() {
       {#each highlights as group}
         {#if group.rows.length}
           <section class:strength={group.title === "Strengths"} class:weakness={group.title === "Weaknesses"}>
-            <h4>{group.title === "Strengths" ? $ui("Strengths") : $ui("Weaknesses")} <span>{$ui("· Score rules")}</span></h4>
+            <h4>
+              {group.title === "Strengths" ? $ui("Strengths") : $ui("Weaknesses")} <span>{$ui("· Score rules")}</span>
+            </h4>
             <div class="chips">
               {#each group.rows.slice(0, limit) as item}
                 <button
                   type="button"
                   data-score={item.field.id}
                   data-source="highlight"
-                  onclick={(e) => inspect(item, e.currentTarget)}>{profileComponentCopy(profile.presetOrigin, item.field.id, item.field.name)}<b>{item.now.text}</b></button>
+                  onclick={(e) => inspect(item, e.currentTarget)}
+                  >{profileComponentCopy(profile.presetOrigin, item.field.id, item.field.name)}<b>{item.now.text}</b
+                  ></button>
               {/each}
             </div>
           </section>
@@ -236,7 +240,11 @@ async function closeDetail() {
                 type="button"
                 data-score={item.field.id}
                 data-source="pin"
-                onclick={(e) => inspect(item, e.currentTarget)}>{profileComponentCopy(profile.presetOrigin, item.field.id, item.field.name)} · {item.field.pin?.kind === "strength" ? $ui("strength") : $ui("weakness")}</button>
+                onclick={(e) => inspect(item, e.currentTarget)}
+                >{profileComponentCopy(profile.presetOrigin, item.field.id, item.field.name)} · {item.field.pin
+                  ?.kind === "strength"
+                  ? $ui("strength")
+                  : $ui("weakness")}</button>
             {/each}
           </div>
         </section>
@@ -261,8 +269,8 @@ async function closeDetail() {
               aria-label={$ui("Compare with")}
               value={compare}
               onchange={(event) => (compare = event.currentTarget.value as typeof compare)}>
-              <option value="start">{$ui("Starting values")}</option><option value="date">{$ui("Another date")}</option><option
-                value="off">{$ui("No comparison")}</option>
+              <option value="start">{$ui("Starting values")}</option><option value="date">{$ui("Another date")}</option
+              ><option value="off">{$ui("No comparison")}</option>
             </select>
           </label>
         {/if}
@@ -281,7 +289,9 @@ async function closeDetail() {
             if (since) since = { ...since, calendar: id };
           }}
           onInvalidChange={(bad) => (invalid = bad)} />
-        {#if tooLate}<p role="alert">{$ui("Choose a comparison date on or before {0}.", formatCalendarDate(cutoff))}</p>{/if}
+        {#if tooLate}<p role="alert">
+            {$ui("Choose a comparison date on or before {0}.", formatCalendarDate(cutoff))}
+          </p>{/if}
       {/if}
     {/if}
     {#each groups as group}
@@ -289,7 +299,12 @@ async function closeDetail() {
         <h4>
           {$ui(group.title)}
           {#if group.scale}
-            <span>{group.scale.ranks?.length ? profileComponentCopy(profile.presetOrigin, group.rows[0].field.id, group.scale.ranks[0]) : group.scale.min} – {group.scale.ranks?.length ? profileComponentCopy(profile.presetOrigin, group.rows[0].field.id, group.scale.ranks.at(-1)!) : group.scale.max}</span>
+            <span
+              >{group.scale.ranks?.length
+                ? profileComponentCopy(profile.presetOrigin, group.rows[0].field.id, group.scale.ranks[0])
+                : group.scale.min} – {group.scale.ranks?.length
+                ? profileComponentCopy(profile.presetOrigin, group.rows[0].field.id, group.scale.ranks.at(-1)!)
+                : group.scale.max}</span>
           {/if}
         </h4>
         {#each group.rows as item (item.field.id)}{@render measure(item)}{/each}

@@ -2372,7 +2372,8 @@ $: inTable = editorState?.isActive("table") ?? false;
                   role="menuitem"
                   disabled={template.requiresSelection && !selectionText.trim()}
                   onmousedown={(event) => event.preventDefault()}
-                  onclick={() => requestAi(template.id)}>{promptDisplayName(editorAiTemplates(), template, $ui)}</button>
+                  onclick={() => requestAi(template.id)}
+                  >{promptDisplayName(editorAiTemplates(), template, $ui)}</button>
               {/each}
             </div>
           {/if}
@@ -2406,7 +2407,8 @@ $: inTable = editorState?.isActive("table") ?? false;
         onclick={() => {
           moreButton.focus();
           moreOpen = !moreOpen;
-        }}> {$ui("More")}</button>
+        }}>
+        {$ui("More")}</button>
     </div>
     {#if moreOpen}
       <div class="more-tools">
@@ -2682,7 +2684,9 @@ $: inTable = editorState?.isActive("table") ?? false;
         <button
           type="button"
           class="search-icon-btn"
-          title={searchReplaceOpen ? $messages.editor.hideReplace : $ui("{0} (Ctrl+H or ⌘⌥F)", $messages.editor.showReplace)}
+          title={searchReplaceOpen
+            ? $messages.editor.hideReplace
+            : $ui("{0} (Ctrl+H or ⌘⌥F)", $messages.editor.showReplace)}
           aria-label={$messages.editor.toggleReplace}
           aria-pressed={searchReplaceOpen}
           class:active={searchReplaceOpen}

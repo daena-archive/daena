@@ -313,7 +313,10 @@ function selectBuiltinField(field: FieldDefinition) {
                     <span class="type-pill">{fieldTypeLabel(field.type)}</span>
                     <span class:disabled-pill={isDisabled(draft.disabledFields, field.key)} class="meta">
                       {#if isDisabled(draft.disabledFields, field.key)}
-                        <EyeOff size={10} strokeWidth={1.8} aria-hidden="true" /> {$ui("Disabled")} {:else} {$ui("Enabled")} {/if}
+                        <EyeOff size={10} strokeWidth={1.8} aria-hidden="true" /> {$ui("Disabled")}
+                      {:else}
+                        {$ui("Enabled")}
+                      {/if}
                     </span>
                     {#if field.type === "relationship" && effectiveBuiltinMetadata(field).length > 0}
                       <span class="meta">{builtinMetadataFieldExtras(field)}</span>
@@ -374,7 +377,8 @@ function selectBuiltinField(field: FieldDefinition) {
               <button type="button" class="item-select" onclick={() => startFieldEdit(field)}>
                 <div class="item-main">
                   <div class="item-title-row">
-                    <strong>{$manifestText(pluginId, "field", field.key, field.label)}</strong><span class="type-pill">{fieldTypeLabel(field.type)}</span>
+                    <strong>{$manifestText(pluginId, "field", field.key, field.label)}</strong><span class="type-pill"
+                      >{fieldTypeLabel(field.type)}</span>
                     {#if fieldExtrasLabel(field)}<span class="meta">{fieldExtrasLabel(field)}</span>{/if}
                     {#if field.type === "date" && (field as unknown as Record<string, unknown>).timeline}
                       <span class="meta">{$ui("· Timeline: {0}", timelineBadge(field))}</span>
@@ -418,7 +422,10 @@ function selectBuiltinField(field: FieldDefinition) {
           </label>
           {#if showAdvancedControl(showAdvanced, "field-key")}
             <label>
-              <span>{$ui("Stable key")}</span><input value={ensureFieldKey(newFieldLabel)} readonly aria-readonly="true" />
+              <span>{$ui("Stable key")}</span><input
+                value={ensureFieldKey(newFieldLabel)}
+                readonly
+                aria-readonly="true" />
             </label>
           {/if}
           <label>
@@ -503,7 +510,8 @@ function selectBuiltinField(field: FieldDefinition) {
             {#if newFieldErrors.cardinality}<small class="field-error">{newFieldErrors.cardinality}</small>{/if}
           </label>
           <div class="type-select" role="group" aria-label={$ui("Relationship attributes")}>
-            <span class="type-select-label">{$ui("Attributes")} <em>{$ui("(custom fields on the relationship)")}</em></span>
+            <span class="type-select-label"
+              >{$ui("Attributes")} <em>{$ui("(custom fields on the relationship)")}</em></span>
             {#if newFieldMetadata.length === 0}
               <span class="meta-hint">{$ui("No attributes yet — add “Since”, “Role”, “Strength” …")}</span>
             {/if}
@@ -577,8 +585,8 @@ function selectBuiltinField(field: FieldDefinition) {
                   <label>
                     <span>{$ui("Timeline role")}</span>
                     <select bind:value={newFieldTimelineRole}>
-                      <option value="point">{$ui("Point")}</option><option value="start">{$ui("Start")}</option><option value="end"
-                        >{$ui("End")}</option>
+                      <option value="point">{$ui("Point")}</option><option value="start">{$ui("Start")}</option><option
+                        value="end">{$ui("End")}</option>
                     </select>
                   </label>
                   {#if newFieldTimelineRole !== "point"}
@@ -589,12 +597,15 @@ function selectBuiltinField(field: FieldDefinition) {
                   {/if}
                 {/if}
                 <label
-                  ><span>{$ui("Label")}</span><input bind:value={newFieldTimelineLabel} placeholder={$ui("Born, Created…")} /></label>
+                  ><span>{$ui("Label")}</span><input
+                    bind:value={newFieldTimelineLabel}
+                    placeholder={$ui("Born, Created…")} /></label>
                 {#if showAdvancedControl(showAdvanced, "timeline-layer")}
                   <label>
                     <span>{$ui("Timeline layer")}</span>
                     <select bind:value={newFieldTimelineLayer}>
-                      <option value="dates">{$ui("Project dates")}</option><option value="lifelines">{$ui("Lifelines")}</option>
+                      <option value="dates">{$ui("Project dates")}</option><option value="lifelines"
+                        >{$ui("Lifelines")}</option>
                     </select>
                   </label>
                 {/if}
@@ -634,7 +645,10 @@ function selectBuiltinField(field: FieldDefinition) {
         </div>
         {#if editingBuiltinFieldKey === field.key}
           <div class="edit-form wide">
-            <div class="type-select" role="group" aria-label={$ui("Entity types for {0}", $manifestText(pluginId, "field", field.key, field.label))}>
+            <div
+              class="type-select"
+              role="group"
+              aria-label={$ui("Entity types for {0}", $manifestText(pluginId, "field", field.key, field.label))}>
               <span class="type-select-label">{$ui("Applies to")}</span>
               <div class="chip-row compact">
                 {#each fieldScopeTypes() as type}
@@ -655,7 +669,10 @@ function selectBuiltinField(field: FieldDefinition) {
           </div>
         {:else if editingBuiltinMetadataFieldKey === field.key}
           <div class="edit-form wide">
-            <div class="type-select" role="group" aria-label={$ui("Attributes for {0}", $manifestText(pluginId, "field", field.key, field.label))}>
+            <div
+              class="type-select"
+              role="group"
+              aria-label={$ui("Attributes for {0}", $manifestText(pluginId, "field", field.key, field.label))}>
               <span class="type-select-label">{$ui("Attributes")} <em>{$ui("(additive to builtin)")}</em></span>
               {#if editBuiltinMetadataDrafts.length === 0}
                 <span class="meta-hint">{$ui("No attributes yet — add a new one.")}</span>
@@ -728,16 +745,21 @@ function selectBuiltinField(field: FieldDefinition) {
                     </div>
                   {/if}
                   {#if isBuiltinKey}
-                    <span class="meta-hint">{$ui("Builtin attribute — editing overrides the packaged definition.")}</span>
+                    <span class="meta-hint"
+                      >{$ui("Builtin attribute — editing overrides the packaged definition.")}</span>
                   {/if}
                 </div>
               {/each}
               <button type="button" class="quiet" onclick={addEditBuiltinMetadata}
                 ><Plus size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui("Add attribute")}</button>
               <span class="meta-hint"
-                >{$ui("Builtin {0} + override {1} = effective {2}. Stored as delta.", builtinOriginalMetadata(field).length, (draft.fieldMetadataOverrides ?? []).find(
-                  (override) => override.fieldKey === field.key,
-                )?.metadataFields?.length ?? 0, effectiveBuiltinMetadata(field).length)}</span>
+                >{$ui(
+                  "Builtin {0} + override {1} = effective {2}. Stored as delta.",
+                  builtinOriginalMetadata(field).length,
+                  (draft.fieldMetadataOverrides ?? []).find((override) => override.fieldKey === field.key)
+                    ?.metadataFields?.length ?? 0,
+                  effectiveBuiltinMetadata(field).length,
+                )}</span>
             </div>
             <div class="edit-actions">
               <button type="button" class="quiet-button apply-draft" onclick={commitBuiltinMetadataEdit}
@@ -747,7 +769,10 @@ function selectBuiltinField(field: FieldDefinition) {
           </div>
         {:else if editingTimelineFieldKey === field.key}
           <div class="edit-form wide">
-            <div class="type-select" role="group" aria-label={$ui("Timeline for {0}", $manifestText(pluginId, "field", field.key, field.label))}>
+            <div
+              class="type-select"
+              role="group"
+              aria-label={$ui("Timeline for {0}", $manifestText(pluginId, "field", field.key, field.label))}>
               <span class="type-select-label">{$ui("Timeline")}</span>
               {#if showAdvanced}
                 <label>
@@ -765,7 +790,10 @@ function selectBuiltinField(field: FieldDefinition) {
                   </label>
                 {/if}
               {/if}
-              <label><span>{$ui("Label")}</span><input bind:value={editTimelineLabel} placeholder={$ui("Born, Created…")} /></label>
+              <label
+                ><span>{$ui("Label")}</span><input
+                  bind:value={editTimelineLabel}
+                  placeholder={$ui("Born, Created…")} /></label>
               {#if showAdvanced}
                 <label>
                   <span>{$ui("Timeline layer")}</span>
@@ -776,7 +804,9 @@ function selectBuiltinField(field: FieldDefinition) {
                 </label>
               {/if}
               <span class="meta-hint"
-                >{$ui("Group required for start/end; layer controls Timeline swarm. Shared required — builtin date fields are already shared.")}</span>
+                >{$ui(
+                  "Group required for start/end; layer controls Timeline swarm. Shared required — builtin date fields are already shared.",
+                )}</span>
             </div>
             <div class="edit-actions">
               <button type="button" class="quiet-button apply-draft" onclick={commitTimelineEdit}
@@ -953,7 +983,8 @@ function selectBuiltinField(field: FieldDefinition) {
               {#if editFieldErrors.cardinality}<small class="field-error">{editFieldErrors.cardinality}</small>{/if}
             </label>
             <div class="type-select" role="group" aria-label={$ui("Relationship attributes")}>
-              <span class="type-select-label">{$ui("Attributes")} <em>{$ui("(custom fields on the relationship)")}</em></span>
+              <span class="type-select-label"
+                >{$ui("Attributes")} <em>{$ui("(custom fields on the relationship)")}</em></span>
               {#if editFieldMetadata.length === 0}
                 <span class="meta-hint">{$ui("No attributes yet — e.g., “Since”, “Strength”, “Role”.")}</span>
               {/if}
@@ -1032,8 +1063,8 @@ function selectBuiltinField(field: FieldDefinition) {
                     <label>
                       <span>{$ui("Timeline role")}</span>
                       <select bind:value={editFieldTimelineRole}>
-                        <option value="point">{$ui("Point")}</option><option value="start">{$ui("Start")}</option><option value="end"
-                          >{$ui("End")}</option>
+                        <option value="point">{$ui("Point")}</option><option value="start">{$ui("Start")}</option
+                        ><option value="end">{$ui("End")}</option>
                       </select>
                     </label>
                     {#if editFieldTimelineRole !== "point"}
@@ -1051,7 +1082,8 @@ function selectBuiltinField(field: FieldDefinition) {
                     <label>
                       <span>{$ui("Timeline layer")}</span>
                       <select bind:value={editFieldTimelineLayer}>
-                        <option value="dates">{$ui("Project dates")}</option><option value="lifelines">{$ui("Lifelines")}</option>
+                        <option value="dates">{$ui("Project dates")}</option><option value="lifelines"
+                          >{$ui("Lifelines")}</option>
                       </select>
                     </label>
                   {/if}
@@ -1081,7 +1113,8 @@ function selectBuiltinField(field: FieldDefinition) {
               type="button"
               class="quiet-button apply-draft"
               disabled={fieldFormHasErrors(editFieldErrors) || !canSaveFieldEdit()}
-              onclick={commitFieldEdit}><Check size={14} strokeWidth={2} aria-hidden="true" /> {$ui("Apply to draft")}</button>
+              onclick={commitFieldEdit}
+              ><Check size={14} strokeWidth={2} aria-hidden="true" /> {$ui("Apply to draft")}</button>
             <button type="button" class="quiet" onclick={cancelFieldEdit}>{$ui("Cancel")}</button>
           </div>
         </div>

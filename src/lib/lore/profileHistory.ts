@@ -57,7 +57,8 @@ export type StoredProfileChange = {
 
 export function profileChangeValidationErrors(input: unknown): string[] {
   const errors: string[] = [];
-  if (!input || typeof input !== "object" || Array.isArray(input)) return [localizeUi("Profile change must be an object")];
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    return [localizeUi("Profile change must be an object")];
   const document = input as Record<string, unknown>;
   if (document.schemaVersion !== PROFILE_CHANGE_SCHEMA_VERSION) errors.push("Unsupported Profile change version");
   if (!parseCalendarDate(document.date)) errors.push("Profile change needs a date");

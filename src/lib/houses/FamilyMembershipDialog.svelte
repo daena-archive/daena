@@ -77,7 +77,9 @@ let dialogEl = $state<HTMLElement | null>(null);
 
 const isEdit = $derived(Boolean(editing));
 const title = $derived(
-  isEdit ? $ui("Edit membership · {0}", editing?.personName ?? "Person") : $ui("Add member · {0}", houseName || "House"),
+  isEdit
+    ? $ui("Edit membership · {0}", editing?.personName ?? "Person")
+    : $ui("Add member · {0}", houseName || "House"),
 );
 
 $effect(() => {
@@ -301,7 +303,8 @@ $effect(() => {
         {/if}
       {:else}
         <label class="field"
-          >{$ui("Name")} <input bind:value={createName} placeholder={$ui("Person name")} aria-label={$ui("New person name")} />
+          >{$ui("Name")}
+          <input bind:value={createName} placeholder={$ui("Person name")} aria-label={$ui("New person name")} />
         </label>
         <p class="hint">{$ui("Creates a Lore person and adds them to this house.")}</p>
       {/if}
@@ -311,18 +314,38 @@ $effect(() => {
       {#each fields as field (field.key)}
         {#if field.type === "enum"}
           <label class="field">
-            <span>{$manifestText("daena.houses", "metadata", MEMBERSHIP_RELATIONSHIP + "/" + field.key, field.label)}</span>
+            <span
+              >{$manifestText(
+                "daena.houses",
+                "metadata",
+                MEMBERSHIP_RELATIONSHIP + "/" + field.key,
+                field.label,
+              )}</span>
             <select
               value={String(draft[field.key] ?? "")}
               onchange={(event) => setDraft(field.key, (event.currentTarget as HTMLSelectElement).value)}>
               {#each field.options ?? [] as option}
-                <option value={option}>{field.key === "role" ? formatMembershipRole(option) : $manifestText("daena.houses", "metadataOption", MEMBERSHIP_RELATIONSHIP + "/" + field.key, option)}</option>
+                <option value={option}
+                  >{field.key === "role"
+                    ? formatMembershipRole(option)
+                    : $manifestText(
+                        "daena.houses",
+                        "metadataOption",
+                        MEMBERSHIP_RELATIONSHIP + "/" + field.key,
+                        option,
+                      )}</option>
               {/each}
             </select>
           </label>
         {:else if field.key === "notes"}
           <label class="field"
-            ><span>{$manifestText("daena.houses", "metadata", MEMBERSHIP_RELATIONSHIP + "/" + field.key, field.label)}</span>
+            ><span
+              >{$manifestText(
+                "daena.houses",
+                "metadata",
+                MEMBERSHIP_RELATIONSHIP + "/" + field.key,
+                field.label,
+              )}</span>
             <textarea
               rows="3"
               value={String(draft[field.key] ?? "")}
@@ -330,7 +353,13 @@ $effect(() => {
             ></label>
         {:else}
           <label class="field">
-            <span>{$manifestText("daena.houses", "metadata", MEMBERSHIP_RELATIONSHIP + "/" + field.key, field.label)}</span>
+            <span
+              >{$manifestText(
+                "daena.houses",
+                "metadata",
+                MEMBERSHIP_RELATIONSHIP + "/" + field.key,
+                field.label,
+              )}</span>
             <input
               value={String(draft[field.key] ?? "")}
               oninput={(event) => setDraft(field.key, (event.currentTarget as HTMLInputElement).value)} />
@@ -339,7 +368,9 @@ $effect(() => {
       {/each}
     </div>
 
-    {#if error}<p class="error" role="alert">{error === missingSelection ? $ui(missingSelection) : $nativeErrorText(error)}</p>{/if}
+    {#if error}<p class="error" role="alert">
+        {error === missingSelection ? $ui(missingSelection) : $nativeErrorText(error)}
+      </p>{/if}
     {#if conflict}
       <div class="actions">
         <p class="hint">{MUTATION_STATUS_MESSAGES.conflictTitle}</p>
@@ -356,7 +387,11 @@ $effect(() => {
           >{$ui("Remove from House")}</button>
       {/if}
       <button type="button" class="quiet-button" disabled={busy} onclick={onClose}>{$ui("Cancel")}</button>
-      <button type="button" class="primary-button" disabled={busy || conflict || (!isEdit && mode === "link" && !selectedPersonId)} onclick={() => void save()}>
+      <button
+        type="button"
+        class="primary-button"
+        disabled={busy || conflict || (!isEdit && mode === "link" && !selectedPersonId)}
+        onclick={() => void save()}>
         {busy ? MUTATION_STATUS.working : isEdit ? $ui("Save") : $ui("Add to House")}
       </button>
     </div>

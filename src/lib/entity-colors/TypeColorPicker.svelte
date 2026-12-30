@@ -32,9 +32,13 @@ let popover = $state<HTMLDivElement>();
 let pickerRoot = $state<HTMLDivElement>();
 let popoverStyle = $state("");
 
-const selectedLabel = $derived(value.kind === "preset" ? $ui(TYPE_COLOR_PRESETS[value.id]?.label ?? value.id) : $ui("Custom"));
+const selectedLabel = $derived(
+  value.kind === "preset" ? $ui(TYPE_COLOR_PRESETS[value.id]?.label ?? value.id) : $ui("Custom"),
+);
 
-const draftLabel = $derived(draft.kind === "preset" ? $ui(TYPE_COLOR_PRESETS[draft.id]?.label ?? draft.id) : $ui("Custom"));
+const draftLabel = $derived(
+  draft.kind === "preset" ? $ui(TYPE_COLOR_PRESETS[draft.id]?.label ?? draft.id) : $ui("Custom"),
+);
 
 const triggerStyle = $derived.by(() => {
   if (value.kind === "preset") {
@@ -200,7 +204,11 @@ $effect(() => {
           </label>
           <label>
             <span>{$ui("Dark")}</span>
-            <input type="color" bind:value={draftCustomDark} aria-label={$ui("Dark theme color")} oninput={syncDraftCustom} />
+            <input
+              type="color"
+              bind:value={draftCustomDark}
+              aria-label={$ui("Dark theme color")}
+              oninput={syncDraftCustom} />
           </label>
         </div>
       </div>

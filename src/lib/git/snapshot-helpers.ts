@@ -46,7 +46,9 @@ export function entityFileRole(path: string): string | null {
 
 export function summarizeRoles(paths: string[], translate = localizeUi): string {
   const roles = [...new Set(paths.map(entityFileRole).filter((role): role is string => Boolean(role)))];
-  return roles.length > 0 ? roles.map((role) => translate(role)).join(" · ") : translate(paths.length === 1 ? "{0} file" : "{0} files", paths.length);
+  return roles.length > 0
+    ? roles.map((role) => translate(role)).join(" · ")
+    : translate(paths.length === 1 ? "{0} file" : "{0} files", paths.length);
 }
 
 export function changeStatus(status: string) {
@@ -62,14 +64,20 @@ export function groupSnapshotChanges(changes: GitChange[], translate = localizeU
   const groups = new Map<string, GitChange[]>();
   for (const change of changes) {
     const entityId = change.path.startsWith("entities/") ? change.path.split("/")[1] : null;
-    const id = entityId ? `entity:${entityId}` : change.path.startsWith("plugins/") ? "Plugins" : change.path.startsWith("assets/") ? "Assets" : "Project";
+    const id = entityId
+      ? `entity:${entityId}`
+      : change.path.startsWith("plugins/")
+        ? "Plugins"
+        : change.path.startsWith("assets/")
+          ? "Assets"
+          : "Project";
     const bucket = groups.get(id) ?? [];
     bucket.push(change);
     groups.set(id, bucket);
   }
   return [...groups.entries()].map(([id, groupedChanges]) => {
     const entityId = id.startsWith("entity:") ? id.slice("entity:".length) : null;
-    const name = entityId ? groupedChanges.find((change) => change.entity_name)?.entity_name ?? null : null;
+    const name = entityId ? (groupedChanges.find((change) => change.entity_name)?.entity_name ?? null) : null;
     return {
       id,
       label: entityId ? (name ?? translate("Entry ({0})", shortId(entityId))) : translate(id),
@@ -190,7 +198,13 @@ export function buildChangeGroups(paths: string[], entityList: Entity[], transla
       kind: "project",
       title: translate("Project settings"),
       subtitle: projectPaths
-        .map((path) => (path === "project.json" ? translate("Project manifest") : path === ".gitignore" ? translate("Ignore rules") : path))
+        .map((path) =>
+          path === "project.json"
+            ? translate("Project manifest")
+            : path === ".gitignore"
+              ? translate("Ignore rules")
+              : path,
+        )
         .join(" · "),
       paths: projectPaths,
     });

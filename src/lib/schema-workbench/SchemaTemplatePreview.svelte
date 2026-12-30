@@ -54,10 +54,14 @@ $effect(() => {
 });
 </script>
 
-<section class="schema-template-preview is-preview" aria-label={$ui("Preview create form")} data-template-id={template.id}>
+<section
+  class="schema-template-preview is-preview"
+  aria-label={$ui("Preview create form")}
+  data-template-id={template.id}>
   <header class="preview-heading">
     <span class="preview-kicker"
-      ><Eye size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui("Preview — Create form")} <span class="preview-badge">{$ui("Read-only")}</span></span>
+      ><Eye size={12} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Preview — Create form")} <span class="preview-badge">{$ui("Read-only")}</span></span>
     <strong>{$manifestText(pluginId, "template", template.id, template.name)}</strong>
     {#if template.description}
       <p>{$manifestText(pluginId, "templateDescription", template.id, template.description)}</p>
@@ -69,7 +73,8 @@ $effect(() => {
   <div class="preview-form" aria-disabled={readOnly}>
     <label class="preview-name" for={`${idPrefix}-name`}>
       <span
-        >{$ui("Name")} {#if true}<b>*</b>{/if}</span>
+        >{$ui("Name")}
+        {#if true}<b>*</b>{/if}</span>
       <input
         id={`${idPrefix}-name`}
         type="text"
@@ -97,7 +102,9 @@ $effect(() => {
       <details class="preview-more" open>
         <summary>
           <strong>{$ui("More details")}</strong>
-          <small> {$ui(optionalFields.length === 1 ? "{0} optional field" : "{0} optional fields", optionalFields.length)} {#if showDocument}
+          <small>
+            {$ui(optionalFields.length === 1 ? "{0} optional field" : "{0} optional fields", optionalFields.length)}
+            {#if showDocument}
               {optionalFields.length > 0 ? $ui(" and an opening note") : $ui("Opening note")}
             {/if}
           </small>
@@ -105,7 +112,7 @@ $effect(() => {
         <div class="preview-more-body">
           {#each optionalFields as item}
             <SchemaFieldInput
-        {pluginId}
+              {pluginId}
               field={item.field}
               required={false}
               {readOnly}

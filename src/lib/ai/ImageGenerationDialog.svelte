@@ -387,9 +387,17 @@ onDestroy(() => {
       <div>
         <span>{$ui("GENERATE ILLUSTRATION")}</span>
         <h1 id="image-generation-title">{$ui("Visualize {0}", entity.name)}</h1>
-        <p>{$ui("Selected world facts can help author the prompt; the generated image never changes canonical entity data.")}</p>
+        <p>
+          {$ui(
+            "Selected world facts can help author the prompt; the generated image never changes canonical entity data.",
+          )}
+        </p>
       </div>
-      <button type="button" class="icon-button" aria-label={$ui("Close image generation")} onclick={() => void closeDialog()}>
+      <button
+        type="button"
+        class="icon-button"
+        aria-label={$ui("Close image generation")}
+        onclick={() => void closeDialog()}>
         <X size={16} strokeWidth={1.8} />
       </button>
     </header>
@@ -403,7 +411,9 @@ onDestroy(() => {
           </div>
           <small>{$ui("{0} selected", selectedChoices.length)}</small>
         </div>
-        <p class="hint"> {$ui("Only checked facts are sent to the prompt-building LLM. Image generation receives the final prompt.")} </p>
+        <p class="hint">
+          {$ui("Only checked facts are sent to the prompt-building LLM. Image generation receives the final prompt.")}
+        </p>
         <div class="context-list">
           {#each contextChoices as choice}
             <label>
@@ -424,7 +434,9 @@ onDestroy(() => {
         </div>
         <div class="prompt-actions">
           <button type="button" disabled={!canUseTextAi || promptBusy} onclick={() => void buildPrompt("entity", true)}>
-            <Sparkles size={12} strokeWidth={1.8} /> {$ui("From entity")} </button>
+            <Sparkles size={12} strokeWidth={1.8} />
+            {$ui("From entity")}
+          </button>
           <button
             type="button"
             disabled={!canUseTextAi || promptBusy || selectedChoices.length === 0}
@@ -432,17 +444,25 @@ onDestroy(() => {
           <button
             type="button"
             disabled={!canUseTextAi || promptBusy || !prompt.trim()}
-            onclick={() => void buildPrompt("rewrite")}> {$ui("Rewrite")} </button>
+            onclick={() => void buildPrompt("rewrite")}>
+            {$ui("Rewrite")}
+          </button>
           <button
             type="button"
             disabled={!canUseTextAi || promptBusy || !prompt.trim()}
-            onclick={() => void buildPrompt("detailed")}> {$ui("More detail")} </button>
+            onclick={() => void buildPrompt("detailed")}>
+            {$ui("More detail")}
+          </button>
           <button
             type="button"
             disabled={!canUseTextAi || promptBusy || !prompt.trim()}
-            onclick={() => void buildPrompt("simplified")}> {$ui("Simplify")} </button>
+            onclick={() => void buildPrompt("simplified")}>
+            {$ui("Simplify")}
+          </button>
         </div>
-        {#if !canUseTextAi}<p class="hint"> {$ui("Text AI is not configured. You can still write the image prompt manually.")} </p>{/if}
+        {#if !canUseTextAi}<p class="hint">
+            {$ui("Text AI is not configured. You can still write the image prompt manually.")}
+          </p>{/if}
         <label class="prompt-field"
           >{$ui("Image prompt")}<textarea
             value={prompt}
@@ -497,11 +517,14 @@ onDestroy(() => {
             </select></label>
         </div>
         <button type="button" class="advanced-toggle" onclick={() => (advancedOpen = !advancedOpen)}>
-          <ChevronDown size={13} strokeWidth={1.8} class={advancedOpen ? "open" : ""} /> {$ui("Advanced")} </button>
+          <ChevronDown size={13} strokeWidth={1.8} class={advancedOpen ? "open" : ""} />
+          {$ui("Advanced")}
+        </button>
         {#if advancedOpen}
           <div class="control-grid advanced">
             <label>{$ui("Steps")}<input type="number" min="1" max="150" step="1" bind:value={steps} /></label>
-            <label>{$ui("Guidance")}<input type="number" min="0" max="30" step="0.5" bind:value={guidanceScale} /></label>
+            <label
+              >{$ui("Guidance")}<input type="number" min="0" max="30" step="0.5" bind:value={guidanceScale} /></label>
             <label
               >{$ui("Sampler")}<select bind:value={sampler}
                 >{#each discovery?.samplers ?? [] as value}<option>{value}</option>{/each}</select
@@ -540,14 +563,22 @@ onDestroy(() => {
               <h2 id="generation-results-heading">{$ui("Temporary candidates")}</h2>
             </div>
             <button type="button" class="quiet" disabled={busy || generationActive} onclick={() => void generate(true)}>
-              <RefreshCw size={12} strokeWidth={1.8} /> {$ui("Another variant")} </button>
+              <RefreshCw size={12} strokeWidth={1.8} />
+              {$ui("Another variant")}
+            </button>
           </div>
-          <p class="hint"> {$ui("Accepting attaches a normal project asset with generation provenance. Discarded candidates are not retained.")} </p>
+          <p class="hint">
+            {$ui(
+              "Accepting attaches a normal project asset with generation provenance. Discarded candidates are not retained.",
+            )}
+          </p>
           <div class="candidate-grid">
             {#each status.candidates as candidate, index (candidate.id)}
               <article>
                 {#if candidateUrls[candidate.id]}
-                  <img src={candidateUrls[candidate.id]} alt={$ui("Generated candidate {0} for {1}", index + 1, entity.name)} />
+                  <img
+                    src={candidateUrls[candidate.id]}
+                    alt={$ui("Generated candidate {0} for {1}", index + 1, entity.name)} />
                 {:else}<div class="image-loading">{$ui("Loading candidate…")}</div>{/if}
                 <div class="candidate-info">
                   <span>{$ui("{0} × {1} · seed {2}", candidate.width, candidate.height, candidate.seed)}</span>
@@ -555,7 +586,8 @@ onDestroy(() => {
                 </div>
                 <div class="candidate-actions">
                   {#if candidate.acceptedAssetId}
-                    <span class="accepted"><Check size={12} strokeWidth={2} /> {$ui("Attached to {0}", entity.name)}</span>
+                    <span class="accepted"
+                      ><Check size={12} strokeWidth={2} /> {$ui("Attached to {0}", entity.name)}</span>
                   {:else}
                     <button
                       type="button"
@@ -569,7 +601,9 @@ onDestroy(() => {
                       class="discard"
                       aria-label={$ui("Discard candidate {0}", index + 1)}
                       onclick={() => void discardCandidate(candidate)}>
-                      <Trash2 size={13} strokeWidth={1.8} /> {$ui("Discard")} </button>
+                      <Trash2 size={13} strokeWidth={1.8} />
+                      {$ui("Discard")}
+                    </button>
                   {/if}
                 </div>
               </article>

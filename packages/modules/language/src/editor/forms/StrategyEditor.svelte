@@ -112,7 +112,8 @@ function toChecks(options: { value: string; label: string; expansion?: string; e
           onremove={() => {
             applySystemMutation(draft, removeArticle(draft, item.id));
           }}>
-          <Field label={$pluginText("Form")}><input name="form" type="text" bind:value={item.form} disabled={locked} /></Field>
+          <Field label={$pluginText("Form")}
+            ><input name="form" type="text" bind:value={item.form} disabled={locked} /></Field>
           <Field label={$pluginText("Position")}
             ><input name="position" type="text" bind:value={item.position} disabled={locked} /></Field>
           <Field label={$pluginText("Notes")}
@@ -207,7 +208,8 @@ function toChecks(options: { value: string; label: string; expansion?: string; e
         onremove={() => {
           applySystemMutation(draft, removeNegativeForm(draft, item.id));
         }}>
-        <Field label={$pluginText("Marker or form")}><input name="form" type="text" bind:value={item.form} disabled={locked} /></Field>
+        <Field label={$pluginText("Marker or form")}
+          ><input name="form" type="text" bind:value={item.form} disabled={locked} /></Field>
         <Field label={$pluginText("Changes by tense or mood")}>
           <textarea rows="2" name="conditions" bind:value={item.conditions} disabled={locked}></textarea>
         </Field>
@@ -218,7 +220,9 @@ function toChecks(options: { value: string; label: string; expansion?: string; e
   {:else if draft.systemId === "modifiers.adjective-behavior"}
     {@const config = draft.config as AdjectiveBehaviorConfig}
     {@const strategyOptions = toChecks(ADJECTIVE_BEHAVIOR_OPTIONS)}
-    <p class="language-empty" role="status">{$pluginText("Placement is configured under Syntax → Adjective position.")}</p>
+    <p class="language-empty" role="status">
+      {$pluginText("Placement is configured under Syntax → Adjective position.")}
+    </p>
     <TemplateChecks
       legend={$pluginText("Strategies")}
       options={strategyOptions}
@@ -262,7 +266,8 @@ function toChecks(options: { value: string; label: string; expansion?: string; e
       ontoggle={(value) => {
         applySystemMutation(draft, toggleDegreeStrategy(draft, value));
       }} />
-    <Field label={$pluginText("Marker")}><input name="marker" type="text" bind:value={config.marker} disabled={locked} /></Field>
+    <Field label={$pluginText("Marker")}
+      ><input name="marker" type="text" bind:value={config.marker} disabled={locked} /></Field>
     <Field label={$pluginText("Construction")}>
       <textarea rows="3" name="construction" bind:value={config.construction} disabled={locked}></textarea>
     </Field>

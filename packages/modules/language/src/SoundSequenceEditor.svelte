@@ -74,8 +74,11 @@ function move(index: number, offset: -1 | 1) {
               onclick={() => move(index, 1)}
               disabled={index === sounds.length - 1}
               aria-label={$pluginText("Move {0} later", { 0: String(display(sound)) })}>↓</button>
-            <button type="button" class="remove" onclick={() => remove(index)} aria-label={$pluginText("Remove {0}", { 0: String(display(sound)) })}
-              >×</button>
+            <button
+              type="button"
+              class="remove"
+              onclick={() => remove(index)}
+              aria-label={$pluginText("Remove {0}", { 0: String(display(sound)) })}>×</button>
           </span>
         </li>
       {/each}
@@ -95,7 +98,10 @@ function move(index: number, offset: -1 | 1) {
       </select>
     </label>
     <div class="sound-ipa">
-      <IpaInput label={$pluginText("Or add ad-hoc IPA")} bind:value={adHocIpa} placeholder={$pluginText("e.g. ʃ or kʰ")} />
+      <IpaInput
+        label={$pluginText("Or add ad-hoc IPA")}
+        bind:value={adHocIpa}
+        placeholder={$pluginText("e.g. ʃ or kʰ")} />
       <button type="button" onclick={addIpa} disabled={!adHocIpa.trim()}>{$pluginText("Add IPA value")}</button>
     </div>
   </div>

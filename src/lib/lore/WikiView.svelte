@@ -91,7 +91,9 @@ let {
   projectId: string;
   projectName: string;
   projectEntries?: Entity[];
-  iconForType: (type: string | null) => Pick<import("svelte").ComponentProps<typeof EntityGlyph>, "icon" | "iconColor" | "pluginId">;
+  iconForType: (
+    type: string | null,
+  ) => Pick<import("svelte").ComponentProps<typeof EntityGlyph>, "icon" | "iconColor" | "pluginId">;
   aiEnabled: boolean;
   imageProvider: ImageProviderSettings;
   textProvider: AiProviderSettings;
@@ -197,8 +199,7 @@ function entityTypeOf(id: string) {
   return (
     (entity?.id === id
       ? entity.entity_type
-      : [...entities, ...referenceEntities].find((candidate) => candidate.id === id)?.entity_type) ??
-    null
+      : [...entities, ...referenceEntities].find((candidate) => candidate.id === id)?.entity_type) ?? null
   );
 }
 
@@ -261,10 +262,17 @@ const visibleFields = $derived(
       .map((definition: any) => ({
         key: definition.key,
         label: $manifestText(manifest.id, "field", definition.key, definition.label),
-        value: fieldDisplay(["enum", "oneof"].includes(definition.type)
-          ? [fields[definition.key]].flat().map(value => typeof value === "string"
-            ? $manifestText(manifest.id, "option", definition.key + "/" + value, value) : value)
-          : fields[definition.key]),
+        value: fieldDisplay(
+          ["enum", "oneof"].includes(definition.type)
+            ? [fields[definition.key]]
+                .flat()
+                .map((value) =>
+                  typeof value === "string"
+                    ? $manifestText(manifest.id, "option", definition.key + "/" + value, value)
+                    : value,
+                )
+            : fields[definition.key],
+        ),
       }))
       .filter((row: any) => !isEmptyValue(fields[row.key]) && row.value);
   })(),
@@ -277,7 +285,12 @@ const visibleRelationshipFields = $derived(
       .filter((definition: any) => definition.type === "relationship")
       .map((definition: any) => ({
         definition,
-        label: $manifestText(manifestOwningRelationshipType(definition.relationshipType, wikiManifests)?.id ?? manifest.id, "field", definition.key, definition.label),
+        label: $manifestText(
+          manifestOwningRelationshipType(definition.relationshipType, wikiManifests)?.id ?? manifest.id,
+          "field",
+          definition.key,
+          definition.label,
+        ),
         targets: relationships
           .map((relationship: any) => {
             const id = counterpartId(entityId, relationship, definition);
@@ -322,11 +335,24 @@ function attributesForRelationship(
       return {
         key: row.key,
         label: field?.label
-          ? $manifestText(manifestOwningRelationshipType(relationship.relationship_type, wikiManifests)?.id, "metadata", relationship.relationship_type + "/" + row.key, field.label)
-          : row.label === row.key ? humanizeType(row.key) : row.label,
-        value: (field?.type === "enum" || field?.type === "oneof") && typeof row.raw === "string"
-          ? $manifestText(manifestOwningRelationshipType(relationship.relationship_type, wikiManifests)?.id, "metadataOption", relationship.relationship_type + "/" + row.key, row.raw)
-          : formatAttributeValue(row.raw, field),
+          ? $manifestText(
+              manifestOwningRelationshipType(relationship.relationship_type, wikiManifests)?.id,
+              "metadata",
+              relationship.relationship_type + "/" + row.key,
+              field.label,
+            )
+          : row.label === row.key
+            ? humanizeType(row.key)
+            : row.label,
+        value:
+          (field?.type === "enum" || field?.type === "oneof") && typeof row.raw === "string"
+            ? $manifestText(
+                manifestOwningRelationshipType(relationship.relationship_type, wikiManifests)?.id,
+                "metadataOption",
+                relationship.relationship_type + "/" + row.key,
+                row.raw,
+              )
+            : formatAttributeValue(row.raw, field),
       };
     })
     .filter((row) => row.value !== "");
@@ -505,13 +531,17 @@ $effect(() => {
 // Only active entries from the effective Lore schema can appear on the index.
 const pages = $derived.by(() => {
   const types = new Set(allEntityTypes);
-  return new Map(projectEntries.filter(item => !item.deleted && types.has(item.entity_type)).map(item => [item.id, item]));
+  return new Map(
+    projectEntries.filter((item) => !item.deleted && types.has(item.entity_type)).map((item) => [item.id, item]),
+  );
 });
 const publishedTotal = $derived(pages.size);
-const publishedLabel = $derived($ui(publishedTotal === 1 ? "{0} published page" : "{0} published pages", publishedTotal));
-const updated = $derived([...pages.values()]
-  .sort((a, b) => compareRuntimeTimestamps(b.updated_at, a.updated_at))
-  .slice(0, 6));
+const publishedLabel = $derived(
+  $ui(publishedTotal === 1 ? "{0} published page" : "{0} published pages", publishedTotal),
+);
+const updated = $derived(
+  [...pages.values()].sort((a, b) => compareRuntimeTimestamps(b.updated_at, a.updated_at)).slice(0, 6),
+);
 const recent = $derived(
   updated.map((candidate) => ({
     id: candidate.id,
@@ -536,26 +566,27 @@ $effect(() => {
   loading = false;
   if (!id) return;
   let cancelled = false;
-  void Promise.all([
-    project.listDocuments(id).catch(() => []),
-    project.listRelationships(id).catch(() => []),
-  ]).then(([documents, links]) => {
-    if (!cancelled) preview = { body: documents[0]?.body ?? "", relationships: links };
-  });
-  return () => { cancelled = true; };
+  void Promise.all([project.listDocuments(id).catch(() => []), project.listRelationships(id).catch(() => [])]).then(
+    ([documents, links]) => {
+      if (!cancelled) preview = { body: documents[0]?.body ?? "", relationships: links };
+    },
+  );
+  return () => {
+    cancelled = true;
+  };
 });
 
 const opening = $derived.by(() => {
   if (!preview?.body) return "";
-  const paragraph = parseMarkdown(preview.body).children.find(node =>
+  const paragraph = parseMarkdown(preview.body).children.find((node) =>
     ["paragraph", "alignedParagraph"].includes(node.type),
   );
   if (!paragraph) return "";
-  visit(paragraph, "entityReference", node => {
+  visit(paragraph, "entityReference", (node) => {
     const ref = node as EntityReference;
     if (!nodeText(ref)) ref.children = [{ type: "text", value: pages.get(ref.entityId)?.name ?? "" }];
   });
-  visit(paragraph, "spoiler", node => {
+  visit(paragraph, "spoiler", (node) => {
     (node as Spoiler).children = [{ type: "text", value: "…" }];
   });
   return nodeText(paragraph).trim();
@@ -565,20 +596,21 @@ const connections = $derived.by(() => {
   const links: { id: string; name: string; label: string }[] = [];
   const page = lastRead;
   if (!page || !preview) return links;
-  const definitions = fieldsForType(page.entity_type).filter(field => field.type === "relationship");
+  const definitions = fieldsForType(page.entity_type).filter((field) => field.type === "relationship");
   for (const relation of preview.relationships) {
-    const field = definitions.find(def => counterpartId(page.id, relation, def));
+    const field = definitions.find((def) => counterpartId(page.id, relation, def));
     if (!field) continue;
     const id = counterpartId(page.id, relation, field);
     const target = id && pages.get(id);
-    if (!target || links.some(link => link.id === target.id)) continue;
+    if (!target || links.some((link) => link.id === target.id)) continue;
     const owner = manifestOwningRelationshipType(field.relationshipType, wikiManifests)?.id ?? manifest.id;
     // Each link names one relative. Preserve any author-defined field wording.
-    const label = owner === "daena.houses" && field.key === "parents" && field.label === "Parents"
-      ? $ui("Parent")
-      : owner === "daena.houses" && field.key === "children" && field.label === "Children"
-        ? $ui("Child")
-        : $manifestText(owner, "field", field.key, field.label);
+    const label =
+      owner === "daena.houses" && field.key === "parents" && field.label === "Parents"
+        ? $ui("Parent")
+        : owner === "daena.houses" && field.key === "children" && field.label === "Children"
+          ? $ui("Child")
+          : $manifestText(owner, "field", field.key, field.label);
     links.push({ id: target.id, name: target.name, label });
     if (links.length === 3) break;
   }
@@ -618,7 +650,7 @@ async function loadEntity(id: string) {
     if (request !== entityLoadRequest || currentId !== id) return;
     referenceEntities = [...references, ...deleted];
     entity = loadedEntity;
-    if (loadedEntity && !loadedEntity.deleted) visits = [id, ...visits.filter(item => item !== id)];
+    if (loadedEntity && !loadedEntity.deleted) visits = [id, ...visits.filter((item) => item !== id)];
     documentBody = documents[0]?.body ?? "";
     fields = Object.fromEntries((storedFields as any[]).map((field) => [field.key, field.value]));
     relationships = storedRelationships as any[];
@@ -773,7 +805,9 @@ function handleEdit() {
     aria-label={$ui("Forward")}><ArrowRight size={14} strokeWidth={1.8} /></button>
   {#if entity && currentId && aiEnabled && imageProvider.enabled}
     <button type="button" class="workspace-topbar-action" onclick={() => (imageGenerationOpen = true)}>
-      <ImagePlus size={14} strokeWidth={1.8} /> {$ui("Generate illustration")} </button>
+      <ImagePlus size={14} strokeWidth={1.8} />
+      {$ui("Generate illustration")}
+    </button>
   {/if}
   <button type="button" class="workspace-topbar-action" onclick={handleEdit}
     ><Pencil size={14} strokeWidth={1.8} /> {$ui("Edit")}</button>
@@ -806,300 +840,320 @@ function handleEdit() {
       {/snippet}
     </EntityEmptyState>
   {:else}
-  <div class="kb-workspace">
-    <WikiSidebar
-      bind:query={tocSearch}
-      groups={grouped}
-      {recent}
-      {currentId}
-      {searching}
-      total={wikiTotal}
-      offset={wikiOffset}
-      pageSize={wikiPageSize}
-      hasMore={wikiHasMore}
-      onPrevious={() => (wikiPage = Math.max(0, wikiPage - 1))}
-      onNext={() => (wikiPage += 1)}
-      onHome={goToMain}
-      onOpen={openEntity}
-      {isMac} />
+    <div class="kb-workspace">
+      <WikiSidebar
+        bind:query={tocSearch}
+        groups={grouped}
+        {recent}
+        {currentId}
+        {searching}
+        total={wikiTotal}
+        offset={wikiOffset}
+        pageSize={wikiPageSize}
+        hasMore={wikiHasMore}
+        onPrevious={() => (wikiPage = Math.max(0, wikiPage - 1))}
+        onNext={() => (wikiPage += 1)}
+        onHome={goToMain}
+        onOpen={openEntity}
+        {isMac} />
 
-    <main class="kb-content" bind:this={content}>
-      {#if archivedNotice}<p class="kb-alert" role="status">{archivedNotice}</p>{/if}
-      {#if searchError}<p class="kb-alert" role="alert">{$ui("Search is unavailable: {0}", $nativeErrorText(searchError))}</p>{/if}
-      {#if loading && !entity && entities.length === 0}
-        <div class="kb-loading" aria-live="polite">{$ui("Loading knowledge base…")}</div>
-      {:else if !currentId}
-        <section class="kb-home">
-          <h1>{projectName}</h1>
-          <p class="index-meta">
-            {#if tocSearch.trim()}
-              {$ui(wikiTotal === 1 ? "{0} match" : "{0} matches", wikiTotal)} · {publishedLabel}
-            {:else}
-              {$ui("Lore index")} · {$ui(publishedTotal === 1 ? "{0} page" : "{0} pages", publishedTotal)}
-            {/if}
-          </p>
-
-          {#if lastRead && !tocSearch.trim()}
-            {@const page = lastRead}
-            <section class="last-read">
-              <div class="page-type"><EntityGlyph {...iconForType(page.entity_type)} box={17} />{labelForType(page.entity_type)}</div>
-              <h2>{page.name}</h2>
-              {#if opening}<p>{opening}</p>{/if}
-              {#if connections.length}
-                <dl>
-                  {#each connections as link}
-                    <div>
-                      <dt>{link.label}</dt>
-                      <dd><button type="button"
-                        onclick={(event) => openEntity(link.id, openIntent(event, isMac))}
-                        onauxclick={(event) => openEntityOnMiddleClick(event, link.id)}>{link.name}</button></dd>
-                    </div>
-                  {/each}
-                </dl>
+      <main class="kb-content" bind:this={content}>
+        {#if archivedNotice}<p class="kb-alert" role="status">{archivedNotice}</p>{/if}
+        {#if searchError}<p class="kb-alert" role="alert">
+            {$ui("Search is unavailable: {0}", $nativeErrorText(searchError))}
+          </p>{/if}
+        {#if loading && !entity && entities.length === 0}
+          <div class="kb-loading" aria-live="polite">{$ui("Loading knowledge base…")}</div>
+        {:else if !currentId}
+          <section class="kb-home">
+            <h1>{projectName}</h1>
+            <p class="index-meta">
+              {#if tocSearch.trim()}
+                {$ui(wikiTotal === 1 ? "{0} match" : "{0} matches", wikiTotal)} · {publishedLabel}
+              {:else}
+                {$ui("Lore index")} · {$ui(publishedTotal === 1 ? "{0} page" : "{0} pages", publishedTotal)}
               {/if}
-              <button class="read-page" type="button"
-                onclick={(event) => openEntity(page.id, openIntent(event, isMac))}
-                onauxclick={(event) => openEntityOnMiddleClick(event, page.id)}>
-                {$ui("Read {0}’s page", page.name)} <ArrowRight size={15} />
-              </button>
-            </section>
-          {/if}
+            </p>
 
-          <h2>{tocSearch.trim() ? $ui("Search results") : $ui("All pages")}</h2>
-          {#if !grouped.length}
-            <p>{searching ? $ui("Searching…") : $ui("No matching pages.")}</p>
-          {:else}
-            <dl class="index">
-              {#each indexGroups as group}
-                <div>
-                  <dt>{group.label}</dt>
-                  <dd>
-                    {#each group.list as item}
-                      <button type="button"
-                        onclick={(event) => openEntity(item.id, openIntent(event, isMac))}
-                        onauxclick={(event) => openEntityOnMiddleClick(event, item.id)}>{item.name}</button>
-                    {/each}
-                  </dd>
+            {#if lastRead && !tocSearch.trim()}
+              {@const page = lastRead}
+              <section class="last-read">
+                <div class="page-type">
+                  <EntityGlyph {...iconForType(page.entity_type)} box={17} />{labelForType(page.entity_type)}
                 </div>
-              {/each}
-            </dl>
-            {#if wikiTotal > wikiPageSize}
-              <nav aria-label={$ui("Wiki pages")}>
-                <button type="button" disabled={!wikiOffset || searching} onclick={() => wikiPage--}>{$ui("Previous")}</button>
-                {$ui("{0}–{1} of {2}", wikiOffset + 1, wikiOffset + entities.length, wikiTotal)}
-                <button type="button" disabled={!wikiHasMore || searching} onclick={() => wikiPage++}>{$ui("Next")}</button>
-              </nav>
-            {/if}
-          {/if}
-        </section>
-      {:else if entity}
-        <div class="article-grid">
-          <article class="kb-article">
-            <nav class="breadcrumbs" aria-label={$ui("Breadcrumb")}>
-              <button type="button" onclick={goToMain}>{$ui("Knowledge base")}</button><span>/</span><span
-                >{labelForType(entity.entity_type)}</span>
-            </nav>
-            <header class="article-heading">
-              <span class="article-type">{labelForType(entity.entity_type)}</span>
-              <h1>{entity.name}</h1>
-              <p>{$ui("Last updated {0}", formatSystemTimestamp(entity.updated_at, $displayLanguage))}</p>
-            </header>
-            {#if loading}<div class="article-loading">{$ui("Refreshing article…")}</div>{/if}
-            {#if documentBody}
-              <div class="article-body">
-                {#key currentId}
-                  <MarkdownArticle
-                    markdown={documentBody}
-                    entities={referenceEntities}
-                    onOpenEntity={openEntity}
-                    embedded
-                    showOutline={false} />
-                {/key}
-              </div>
-            {:else}
-              <div class="empty-state article-empty">
-                <BookOpen size={24} strokeWidth={1.5} /><strong>{$ui("This page is ready for its story.")}</strong>
-                <p>{$ui("Add prose in the workspace editor, then return here to read it as an article.")}</p>
-                <button type="button" onclick={handleEdit}>{$ui("Write article")}</button>
-              </div>
-            {/if}
-
-            {#if assets.length > 0}
-              <section class="article-section">
-                <h2><Paperclip size={16} strokeWidth={1.8} /> {$ui("Attachments")}</h2>
-                <ul class="resource-list">
-                  {#each assets as asset}<li>
-                      <Diamond size={12} strokeWidth={1.8} /><span
-                        ><strong>{asset.filename}</strong><small
-                          >{$ui("{0} · {1} KB", asset.mime_type, Math.max(1, Math.round(asset.size / 1024)))}</small
-                        ></span>
-                    </li>{/each}
-                </ul>
-              </section>
-            {/if}
-            {#if mapLocations.length > 0}
-              <section class="article-section">
-                <h2><MapPinned size={16} strokeWidth={1.8} /> {$ui("Maps")}</h2>
-                <ul class="resource-list">
-                  {#each mapLocations as location}<li>
-                      <MapPinned size={13} strokeWidth={1.8} /><span
-                        ><strong>{location.label || $ui("Location")}</strong><small
-                          >{location.role} · {location.mapName ||
-                            $ui("Unavailable map")}{#if location.resolution === "unresolved"}
-                            · {$ui("Unresolved")}{/if}</small
-                        ></span>
-                    </li>{/each}
-                </ul>
-              </section>
-            {/if}
-          </article>
-
-          <aside class="kb-rail" aria-label={$ui("Article information")}>
-            <section class="info-card">
-              {#if profileMediaUrl}<img
-                  class="profile-media"
-                  src={profileMediaUrl}
-                  alt={$ui("{0} portrait", entity.name)} />{:else if profileFallback}<div class="profile-file">
-                  <Diamond size={18} strokeWidth={1.7} /><span
-                    ><strong>{profileFallback.filename}</strong><small>{profileFallback.mime_type}</small></span>
-                </div>{/if}
-              {#if visibleFields.length > 0}
-                <dl>
-                  {#each visibleFields as row}<div>
-                      <dt>{row.label}</dt>
-                      <dd>{row.value}</dd>
-                    </div>{/each}
-                </dl>
-              {/if}
-              {#each groupedWikiRelationships as group (group.moduleId)}
-                <div class="info-rel-group">
-                  <h3>{$manifestText(group.moduleId, "module", group.moduleId, group.moduleName)}</h3>
+                <h2>{page.name}</h2>
+                {#if opening}<p>{opening}</p>{/if}
+                {#if connections.length}
                   <dl>
-                    {#each group.rows as row}<div>
-                        <dt>{row.label}</dt>
-                        <dd class="wiki-rel-targets">
-                          {#each row.targets as target}
-                            <div class="wiki-rel-target">
-                              <button
-                                type="button"
-                                disabled={archived(target.id)}
-                                onclick={(event) => openEntity(target.id, openIntent(event, isMac))}
-                                onauxclick={(event) => openEntityOnMiddleClick(event, target.id)}>{target.name}</button>
-                              {@render wikiAttrChips(target.attributes)}
-                            </div>
-                          {/each}
+                    {#each connections as link}
+                      <div>
+                        <dt>{link.label}</dt>
+                        <dd>
+                          <button
+                            type="button"
+                            onclick={(event) => openEntity(link.id, openIntent(event, isMac))}
+                            onauxclick={(event) => openEntityOnMiddleClick(event, link.id)}>{link.name}</button>
                         </dd>
+                      </div>
+                    {/each}
+                  </dl>
+                {/if}
+                <button
+                  class="read-page"
+                  type="button"
+                  onclick={(event) => openEntity(page.id, openIntent(event, isMac))}
+                  onauxclick={(event) => openEntityOnMiddleClick(event, page.id)}>
+                  {$ui("Read {0}’s page", page.name)}
+                  <ArrowRight size={15} />
+                </button>
+              </section>
+            {/if}
+
+            <h2>{tocSearch.trim() ? $ui("Search results") : $ui("All pages")}</h2>
+            {#if !grouped.length}
+              <p>{searching ? $ui("Searching…") : $ui("No matching pages.")}</p>
+            {:else}
+              <dl class="index">
+                {#each indexGroups as group}
+                  <div>
+                    <dt>{group.label}</dt>
+                    <dd>
+                      {#each group.list as item}
+                        <button
+                          type="button"
+                          onclick={(event) => openEntity(item.id, openIntent(event, isMac))}
+                          onauxclick={(event) => openEntityOnMiddleClick(event, item.id)}>{item.name}</button>
+                      {/each}
+                    </dd>
+                  </div>
+                {/each}
+              </dl>
+              {#if wikiTotal > wikiPageSize}
+                <nav aria-label={$ui("Wiki pages")}>
+                  <button type="button" disabled={!wikiOffset || searching} onclick={() => wikiPage--}
+                    >{$ui("Previous")}</button>
+                  {$ui("{0}–{1} of {2}", wikiOffset + 1, wikiOffset + entities.length, wikiTotal)}
+                  <button type="button" disabled={!wikiHasMore || searching} onclick={() => wikiPage++}
+                    >{$ui("Next")}</button>
+                </nav>
+              {/if}
+            {/if}
+          </section>
+        {:else if entity}
+          <div class="article-grid">
+            <article class="kb-article">
+              <nav class="breadcrumbs" aria-label={$ui("Breadcrumb")}>
+                <button type="button" onclick={goToMain}>{$ui("Knowledge base")}</button><span>/</span><span
+                  >{labelForType(entity.entity_type)}</span>
+              </nav>
+              <header class="article-heading">
+                <span class="article-type">{labelForType(entity.entity_type)}</span>
+                <h1>{entity.name}</h1>
+                <p>{$ui("Last updated {0}", formatSystemTimestamp(entity.updated_at, $displayLanguage))}</p>
+              </header>
+              {#if loading}<div class="article-loading">{$ui("Refreshing article…")}</div>{/if}
+              {#if documentBody}
+                <div class="article-body">
+                  {#key currentId}
+                    <MarkdownArticle
+                      markdown={documentBody}
+                      entities={referenceEntities}
+                      onOpenEntity={openEntity}
+                      embedded
+                      showOutline={false} />
+                  {/key}
+                </div>
+              {:else}
+                <div class="empty-state article-empty">
+                  <BookOpen size={24} strokeWidth={1.5} /><strong>{$ui("This page is ready for its story.")}</strong>
+                  <p>{$ui("Add prose in the workspace editor, then return here to read it as an article.")}</p>
+                  <button type="button" onclick={handleEdit}>{$ui("Write article")}</button>
+                </div>
+              {/if}
+
+              {#if assets.length > 0}
+                <section class="article-section">
+                  <h2><Paperclip size={16} strokeWidth={1.8} /> {$ui("Attachments")}</h2>
+                  <ul class="resource-list">
+                    {#each assets as asset}<li>
+                        <Diamond size={12} strokeWidth={1.8} /><span
+                          ><strong>{asset.filename}</strong><small
+                            >{$ui("{0} · {1} KB", asset.mime_type, Math.max(1, Math.round(asset.size / 1024)))}</small
+                          ></span>
+                      </li>{/each}
+                  </ul>
+                </section>
+              {/if}
+              {#if mapLocations.length > 0}
+                <section class="article-section">
+                  <h2><MapPinned size={16} strokeWidth={1.8} /> {$ui("Maps")}</h2>
+                  <ul class="resource-list">
+                    {#each mapLocations as location}<li>
+                        <MapPinned size={13} strokeWidth={1.8} /><span
+                          ><strong>{location.label || $ui("Location")}</strong><small
+                            >{location.role} · {location.mapName ||
+                              $ui("Unavailable map")}{#if location.resolution === "unresolved"}
+                              · {$ui("Unresolved")}{/if}</small
+                          ></span>
+                      </li>{/each}
+                  </ul>
+                </section>
+              {/if}
+            </article>
+
+            <aside class="kb-rail" aria-label={$ui("Article information")}>
+              <section class="info-card">
+                {#if profileMediaUrl}<img
+                    class="profile-media"
+                    src={profileMediaUrl}
+                    alt={$ui("{0} portrait", entity.name)} />{:else if profileFallback}<div class="profile-file">
+                    <Diamond size={18} strokeWidth={1.7} /><span
+                      ><strong>{profileFallback.filename}</strong><small>{profileFallback.mime_type}</small></span>
+                  </div>{/if}
+                {#if visibleFields.length > 0}
+                  <dl>
+                    {#each visibleFields as row}<div>
+                        <dt>{row.label}</dt>
+                        <dd>{row.value}</dd>
                       </div>{/each}
                   </dl>
-                </div>
-              {/each}
-              {#if profileError}<p class="card-empty">{$nativeErrorText(profileError)}</p>{/if}
-              {#if profile}
-                <div class="profile-asof">
-                  <InspectorDateField
-                    label={$ui("View at date")}
-                    fieldKey="profile-as-of"
-                    value={profileAsOf}
-                    editorOpen={profileAsOfOpen}
-                    calendars={calendarCache.snapshot().entities}
-                    calendar={calendarCache.getDefinition(
-                      parseCalendarDate(profileAsOf)?.calendar ?? GREGORIAN_CALENDAR_ID,
-                    )}
-                    selectedCalendarId={parseCalendarDate(profileAsOf)?.calendar ?? GREGORIAN_CALENDAR_ID}
-                    onChange={(next: unknown) => {
-                      profileAsOf = next;
-                    }}
-                    onClear={() => {
-                      profileAsOf = null;
-                      profileAsOfOpen = false;
-                    }}
-                    onSelectCalendar={(id) => {
-                      const parsed = parseCalendarDate(profileAsOf);
-                      if (!parsed) return;
-                      profileAsOf = { ...parsed, calendar: id };
-                    }}
-                    onOpen={() => {
-                      profileAsOfOpen = true;
-                    }} />
-                </div>
-                <ProfileCard
-                  {profile}
-                  baseline={baseline ?? profile}
-                  {sequence}
-                  names={timeline?.names}
-                  {cutoff}
-                  presets={profilePresets}
-                  asOfLabel={cutoff
-                    ? $ui("Profile · {0} · {1}", formatCalendarDate(cutoff), cutoff.calendar)
-                    : $ui("Profile · Latest")} />
-              {/if}
-              {#if visibleFields.length === 0 && groupedWikiRelationships.length === 0 && !profile && !profileError}<p
-                  class="card-empty"> {$ui("No structured details yet.")} </p>{/if}
-            </section>
+                {/if}
+                {#each groupedWikiRelationships as group (group.moduleId)}
+                  <div class="info-rel-group">
+                    <h3>{$manifestText(group.moduleId, "module", group.moduleId, group.moduleName)}</h3>
+                    <dl>
+                      {#each group.rows as row}<div>
+                          <dt>{row.label}</dt>
+                          <dd class="wiki-rel-targets">
+                            {#each row.targets as target}
+                              <div class="wiki-rel-target">
+                                <button
+                                  type="button"
+                                  disabled={archived(target.id)}
+                                  onclick={(event) => openEntity(target.id, openIntent(event, isMac))}
+                                  onauxclick={(event) => openEntityOnMiddleClick(event, target.id)}
+                                  >{target.name}</button>
+                                {@render wikiAttrChips(target.attributes)}
+                              </div>
+                            {/each}
+                          </dd>
+                        </div>{/each}
+                    </dl>
+                  </div>
+                {/each}
+                {#if profileError}<p class="card-empty">{$nativeErrorText(profileError)}</p>{/if}
+                {#if profile}
+                  <div class="profile-asof">
+                    <InspectorDateField
+                      label={$ui("View at date")}
+                      fieldKey="profile-as-of"
+                      value={profileAsOf}
+                      editorOpen={profileAsOfOpen}
+                      calendars={calendarCache.snapshot().entities}
+                      calendar={calendarCache.getDefinition(
+                        parseCalendarDate(profileAsOf)?.calendar ?? GREGORIAN_CALENDAR_ID,
+                      )}
+                      selectedCalendarId={parseCalendarDate(profileAsOf)?.calendar ?? GREGORIAN_CALENDAR_ID}
+                      onChange={(next: unknown) => {
+                        profileAsOf = next;
+                      }}
+                      onClear={() => {
+                        profileAsOf = null;
+                        profileAsOfOpen = false;
+                      }}
+                      onSelectCalendar={(id) => {
+                        const parsed = parseCalendarDate(profileAsOf);
+                        if (!parsed) return;
+                        profileAsOf = { ...parsed, calendar: id };
+                      }}
+                      onOpen={() => {
+                        profileAsOfOpen = true;
+                      }} />
+                  </div>
+                  <ProfileCard
+                    {profile}
+                    baseline={baseline ?? profile}
+                    {sequence}
+                    names={timeline?.names}
+                    {cutoff}
+                    presets={profilePresets}
+                    asOfLabel={cutoff
+                      ? $ui("Profile · {0} · {1}", formatCalendarDate(cutoff), cutoff.calendar)
+                      : $ui("Profile · Latest")} />
+                {/if}
+                {#if visibleFields.length === 0 && groupedWikiRelationships.length === 0 && !profile && !profileError}<p
+                    class="card-empty">
+                    {$ui("No structured details yet.")}
+                  </p>{/if}
+              </section>
 
-            {#if articleOutline.length > 0}
-              <nav class="rail-card outline-card" aria-label={$ui("On this page")}>
-                <h2>{$ui("On this page")}</h2>
-                <ol>
-                  {#each articleOutline as item}<li class={`depth-${item.depth}`}>
-                      <a href={`#${item.id}`}>{item.text}</a>
-                    </li>{/each}
-                </ol>
-              </nav>
-            {/if}
-
-            <section class="rail-card connections-card">
-              <h2><Link2 size={13} strokeWidth={1.8} /> {$ui("Connections")}</h2>
-              {#if outbound.length === 0 && inbound.length === 0}
-                <p class="card-empty">{$ui("No other pages link here yet.")}</p>
-              {:else}
-                {#if groupedOutbound.length > 0}<h3>{$ui("From this page")}</h3>
-                  {#each groupedOutbound as group (group.moduleId)}
-                    {#if groupedOutbound.length > 1}<h4>{$manifestText(group.moduleId, "module", group.moduleId, group.moduleName)}</h4>{/if}
-                    <ul>
-                      {#each group.relationships as relationship}<li>
-                          <span>{$schemaLabels.relationship(relationship.relationship_type)}</span><button
-                            type="button"
-                            disabled={archived(relationship.target_id)}
-                            onclick={(event) => openEntity(relationship.target_id, openIntent(event, isMac))}
-                            onauxclick={(event) => openEntityOnMiddleClick(event, relationship.target_id)}
-                            >{entityName(relationship.target_id)}</button>
-                          {@render wikiAttrChips(relationship.attributes)}
-                        </li>{/each}
-                    </ul>
-                  {/each}{/if}
-                {#if groupedInbound.length > 0}<h3>{$ui("Links here")}</h3>
-                  {#each groupedInbound as group (group.moduleId)}
-                    {#if groupedInbound.length > 1}<h4>{$manifestText(group.moduleId, "module", group.moduleId, group.moduleName)}</h4>{/if}
-                    <ul>
-                      {#each group.relationships as relationship}<li>
-                          <span>{$schemaLabels.relationship(relationship.relationship_type)}</span><button
-                            type="button"
-                            disabled={archived(relationship.source_id)}
-                            onclick={(event) => openEntity(relationship.source_id, openIntent(event, isMac))}
-                            onauxclick={(event) => openEntityOnMiddleClick(event, relationship.source_id)}
-                            >{entityName(relationship.source_id)}<small
-                              >{entityTypeOf(relationship.source_id)
-                                ? ` · ${labelForType(entityTypeOf(relationship.source_id))}`
-                                : ""}</small
-                            ></button>
-                          {@render wikiAttrChips(relationship.attributes)}
-                        </li>{/each}
-                    </ul>
-                  {/each}{/if}
+              {#if articleOutline.length > 0}
+                <nav class="rail-card outline-card" aria-label={$ui("On this page")}>
+                  <h2>{$ui("On this page")}</h2>
+                  <ol>
+                    {#each articleOutline as item}<li class={`depth-${item.depth}`}>
+                        <a href={`#${item.id}`}>{item.text}</a>
+                      </li>{/each}
+                  </ol>
+                </nav>
               {/if}
-            </section>
-          </aside>
-        </div>
-      {:else}
-        <div class="empty-state">
-          <BookOpen size={25} strokeWidth={1.5} /><strong>{$ui("Page not found")}</strong>
-          <p>{$ui("It may have been removed or no longer belongs to this knowledge base.")}</p>
-          <button type="button" onclick={goToMain}>{$ui("Return home")}</button>
-        </div>
-      {/if}
-    </main>
-  </div>
+
+              <section class="rail-card connections-card">
+                <h2><Link2 size={13} strokeWidth={1.8} /> {$ui("Connections")}</h2>
+                {#if outbound.length === 0 && inbound.length === 0}
+                  <p class="card-empty">{$ui("No other pages link here yet.")}</p>
+                {:else}
+                  {#if groupedOutbound.length > 0}<h3>{$ui("From this page")}</h3>
+                    {#each groupedOutbound as group (group.moduleId)}
+                      {#if groupedOutbound.length > 1}<h4>
+                          {$manifestText(group.moduleId, "module", group.moduleId, group.moduleName)}
+                        </h4>{/if}
+                      <ul>
+                        {#each group.relationships as relationship}<li>
+                            <span>{$schemaLabels.relationship(relationship.relationship_type)}</span><button
+                              type="button"
+                              disabled={archived(relationship.target_id)}
+                              onclick={(event) => openEntity(relationship.target_id, openIntent(event, isMac))}
+                              onauxclick={(event) => openEntityOnMiddleClick(event, relationship.target_id)}
+                              >{entityName(relationship.target_id)}</button>
+                            {@render wikiAttrChips(relationship.attributes)}
+                          </li>{/each}
+                      </ul>
+                    {/each}{/if}
+                  {#if groupedInbound.length > 0}<h3>{$ui("Links here")}</h3>
+                    {#each groupedInbound as group (group.moduleId)}
+                      {#if groupedInbound.length > 1}<h4>
+                          {$manifestText(group.moduleId, "module", group.moduleId, group.moduleName)}
+                        </h4>{/if}
+                      <ul>
+                        {#each group.relationships as relationship}<li>
+                            <span>{$schemaLabels.relationship(relationship.relationship_type)}</span><button
+                              type="button"
+                              disabled={archived(relationship.source_id)}
+                              onclick={(event) => openEntity(relationship.source_id, openIntent(event, isMac))}
+                              onauxclick={(event) => openEntityOnMiddleClick(event, relationship.source_id)}
+                              >{entityName(relationship.source_id)}<small
+                                >{entityTypeOf(relationship.source_id)
+                                  ? ` · ${labelForType(entityTypeOf(relationship.source_id))}`
+                                  : ""}</small
+                              ></button>
+                            {@render wikiAttrChips(relationship.attributes)}
+                          </li>{/each}
+                      </ul>
+                    {/each}{/if}
+                {/if}
+              </section>
+            </aside>
+          </div>
+        {:else}
+          <div class="empty-state">
+            <BookOpen size={25} strokeWidth={1.5} /><strong>{$ui("Page not found")}</strong>
+            <p>{$ui("It may have been removed or no longer belongs to this knowledge base.")}</p>
+            <button type="button" onclick={goToMain}>{$ui("Return home")}</button>
+          </div>
+        {/if}
+      </main>
+    </div>
   {/if}
 </section>
 
@@ -1169,19 +1223,39 @@ function handleEdit() {
   font: var(--type-row);
   overflow-wrap: anywhere;
 }
-.kb-home h1 { margin: 0; font: var(--type-project); }
-.kb-home h2 { margin: 28px 0 10px; font: var(--type-section); }
-.kb-home dt, .index-meta { color: var(--secondary-ink); font: var(--type-control); }
-.index-meta { margin: 8px 0 32px; }
-.last-read { border-inline-start: 3px solid var(--accent); padding-inline-start: 24px; }
-.page-type, .read-page, .kb-home nav {
+.kb-home h1 {
+  margin: 0;
+  font: var(--type-project);
+}
+.kb-home h2 {
+  margin: 28px 0 10px;
+  font: var(--type-section);
+}
+.kb-home dt,
+.index-meta {
+  color: var(--secondary-ink);
+  font: var(--type-control);
+}
+.index-meta {
+  margin: 8px 0 32px;
+}
+.last-read {
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 24px;
+}
+.page-type,
+.read-page,
+.kb-home nav {
   display: flex;
   align-items: center;
   gap: 8px;
   color: var(--link-ink);
   font-weight: 600;
 }
-.last-read h2 { font: var(--type-subject); margin: 8px 0 12px; }
+.last-read h2 {
+  font: var(--type-subject);
+  margin: 8px 0 12px;
+}
 .last-read p {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -1191,8 +1265,15 @@ function handleEdit() {
   margin: 0;
   font: var(--type-article);
 }
-.last-read dl { display: flex; gap: 12px 48px; flex-wrap: wrap; margin: 20px 0 8px; }
-.kb-home dd { margin: 0; }
+.last-read dl {
+  display: flex;
+  gap: 12px 48px;
+  flex-wrap: wrap;
+  margin: 20px 0 8px;
+}
+.kb-home dd {
+  margin: 0;
+}
 .kb-home button {
   background: none;
   border: 0;
@@ -1204,19 +1285,40 @@ function handleEdit() {
   text-align: start;
   cursor: pointer;
 }
-.kb-home .read-page { font: var(--type-control); font-weight: 650; }
-.last-read dd button, .kb-home button:hover { text-decoration: underline; text-underline-offset: 3px; }
-.kb-home button:disabled { color: var(--unavailable-ink); cursor: default; }
-.index { margin: 0; border-top: 1px solid var(--line-strong); }
+.kb-home .read-page {
+  font: var(--type-control);
+  font-weight: 650;
+}
+.last-read dd button,
+.kb-home button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.kb-home button:disabled {
+  color: var(--unavailable-ink);
+  cursor: default;
+}
+.index {
+  margin: 0;
+  border-top: 1px solid var(--line-strong);
+}
 .index > div {
   display: grid;
   grid-template-columns: min(25%, 112px) minmax(0, 1fr);
   padding-block: 3px;
   border-bottom: 1px solid var(--line);
 }
-.index dt { padding: 9px 8px 9px 0; }
-.index dd { display: flex; flex-wrap: wrap; column-gap: 12px; }
-.index button { position: relative; }
+.index dt {
+  padding: 9px 8px 9px 0;
+}
+.index dd {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+.index button {
+  position: relative;
+}
 .index button + button::before {
   content: "";
   position: absolute;
@@ -1227,7 +1329,10 @@ function handleEdit() {
   border-radius: 50%;
   background: var(--secondary-ink);
 }
-.kb-home nav { justify-content: space-between; margin-top: 12px; }
+.kb-home nav {
+  justify-content: space-between;
+  margin-top: 12px;
+}
 .article-grid {
   display: grid;
   width: min(1240px, 100%);

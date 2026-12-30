@@ -382,14 +382,15 @@ let status = $derived.by(() => {
         type="button"
         class="language-button secondary"
         disabled={overviewSaving || overviewDeleting}
-        onclick={() => void saveOverview()}>{overviewError ? $pluginText("Try saving again") : $pluginText("Save now")}</button>
+        onclick={() => void saveOverview()}
+        >{overviewError ? $pluginText("Try saving again") : $pluginText("Save now")}</button>
     {/if}
     <span class="language-overview-status" role="status" aria-live="polite" data-state={status.state}
       >{$pluginText(status.text)}</span>
     {#if selectedLanguage && overviewEntity && !overviewLoading}
       <EntryActions name={selectedLanguage.name}>
-        <button type="button" disabled={overviewSaving || overviewDeleting}
-          onclick={archiveOverviewLanguage}>{$pluginText(archivePendingLabel(overviewDeleting))}</button>
+        <button type="button" disabled={overviewSaving || overviewDeleting} onclick={archiveOverviewLanguage}
+          >{$pluginText(archivePendingLabel(overviewDeleting))}</button>
       </EntryActions>
     {/if}
   </div>
@@ -399,7 +400,9 @@ let status = $derived.by(() => {
     <p class="language-empty" role="status">{$pluginText("Select a language, or create one from the list.")}</p>
   </div>
 {:else if overviewLoading || !overviewEntity}
-  <p class="language-empty language-loading" role="status" aria-live="polite">{$pluginText("Loading language details…")}</p>
+  <p class="language-empty language-loading" role="status" aria-live="polite">
+    {$pluginText("Loading language details…")}
+  </p>
 {:else}
   <form class="language-overview" onsubmit={(event) => event.preventDefault()}>
     <section class="language-overview-identity">

@@ -68,9 +68,11 @@ function metadataFieldsFor(
 ): MetadataFieldDefinition[] {
   for (const schema of moduleContext.module.schemas ?? []) {
     for (const field of schema.fields ?? []) {
-      if (field.relationshipType === type && field.metadataFields?.length) return field.metadataFields.map(meta => ({
-        ...meta, label: $manifestText(moduleContext.module.id, "metadata", type + "/" + meta.key, meta.label),
-      }));
+      if (field.relationshipType === type && field.metadataFields?.length)
+        return field.metadataFields.map((meta) => ({
+          ...meta,
+          label: $manifestText(moduleContext.module.id, "metadata", type + "/" + meta.key, meta.label),
+        }));
     }
   }
   if (kind === "partner") {
@@ -196,7 +198,12 @@ async function remove() {
   const kind = relationship.label || relationship.kind;
   const ok = await confirmDialog({
     title: $ui("Delete {0}?", kind),
-    message: $ui("Remove the {0} relationship between {1} and {2}? Both people stay in Lore.", kind, sourceName, targetName),
+    message: $ui(
+      "Remove the {0} relationship between {1} and {2}? Both people stay in Lore.",
+      kind,
+      sourceName,
+      targetName,
+    ),
     confirmLabel: $ui("Delete relationship"),
     danger: true,
   });
@@ -243,7 +250,13 @@ async function remove() {
             value={String(draft[field.key] ?? "")}
             onchange={(event) => setDraft(field.key, (event.currentTarget as HTMLSelectElement).value)}>
             {#each field.options ?? [] as option}
-              <option value={option}>{$manifestText(context.module.id, "metadataOption", relationship.type + "/" + field.key, option)}</option>
+              <option value={option}
+                >{$manifestText(
+                  context.module.id,
+                  "metadataOption",
+                  relationship.type + "/" + field.key,
+                  option,
+                )}</option>
             {/each}
           </select>
         </label>
@@ -314,7 +327,8 @@ async function remove() {
     </div>
   {/if}
   <div class="actions sticky-actions">
-    <button type="button" class="primary-button" disabled={saving || conflict} onclick={() => void save()}>{$ui("Save")}</button>
+    <button type="button" class="primary-button" disabled={saving || conflict} onclick={() => void save()}
+      >{$ui("Save")}</button>
     <button type="button" class="danger-button" disabled={saving} onclick={() => void remove()}>{$ui("Delete")}</button>
   </div>
 </aside>

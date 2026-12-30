@@ -7,7 +7,17 @@ import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 import ProjectSwitcher from "./ProjectSwitcher.svelte";
 import RailContextMenu from "./RailContextMenu.svelte";
 import { workspaceIcon } from "./workspace-icons";
-import { ArrowUpCircle, Boxes, Home, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Settings as SettingsIcon, X } from "@lucide/svelte";
+import {
+  ArrowUpCircle,
+  Boxes,
+  Home,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Puzzle,
+  Settings as SettingsIcon,
+  X,
+} from "@lucide/svelte";
 import "./AppSidebar.css";
 
 export interface SidebarRecentProject {
@@ -333,15 +343,28 @@ $effect(() => {
     <div class="rail-update" aria-live="polite">
       {#if updateNotice}
         {@const title = $messages.settings.updateAvailable(updateNotice, null)}
-        <button type="button" class="rail-button" aria-label={title} {title} onclick={onOpenUpdates}
-          onmouseenter={(e) => showTooltip(e, title)} onmouseleave={hideTooltip}
-          onfocus={(e) => showTooltip(e, title)} onblur={hideTooltip}>
+        <button
+          type="button"
+          class="rail-button"
+          aria-label={title}
+          {title}
+          onclick={onOpenUpdates}
+          onmouseenter={(e) => showTooltip(e, title)}
+          onmouseleave={hideTooltip}
+          onfocus={(e) => showTooltip(e, title)}
+          onblur={hideTooltip}>
           <span class="rail-icon"><ArrowUpCircle size={16} aria-hidden="true" /></span>
           <span>{$messages.settings.updateNotice}<small>{updateNotice}</small></span>
         </button>
-        <button type="button" class="rail-button dismiss-update" aria-label={$messages.settings.dismissUpdate(updateNotice)}
+        <button
+          type="button"
+          class="rail-button dismiss-update"
+          aria-label={$messages.settings.dismissUpdate(updateNotice)}
           title={$messages.settings.dismissUpdate(updateNotice)}
-          onclick={() => { onDismissUpdate(); settingsButton.focus(); }}>
+          onclick={() => {
+            onDismissUpdate();
+            settingsButton.focus();
+          }}>
           <X size={15} aria-hidden="true" />
         </button>
       {/if}

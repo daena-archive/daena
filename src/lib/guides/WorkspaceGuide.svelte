@@ -26,9 +26,13 @@ const isFirst = $derived(stepIndex <= 0);
 const isLast = $derived(stepIndex >= steps.length - 1);
 const singleTarget = $derived(steps.length === 1 && step?.waitForTarget && !step.primaryLabel);
 let targetLabel = $state("");
-const showSkip = $derived(steps.length > 1 || (singleTarget ? !!targetLabel : !!step?.primaryLabel && step.action !== "complete"));
+const showSkip = $derived(
+  steps.length > 1 || (singleTarget ? !!targetLabel : !!step?.primaryLabel && step.action !== "complete"),
+);
 const primaryLabel = $derived(
-  step?.waitForTarget ? (step.primaryLabel ?? $ui("Skip this step")) : (step?.primaryLabel ?? (isLast ? $ui("Done") : $ui("Next"))),
+  step?.waitForTarget
+    ? (step.primaryLabel ?? $ui("Skip this step"))
+    : (step?.primaryLabel ?? (isLast ? $ui("Done") : $ui("Next"))),
 );
 
 let highlight = $state<{ top: number; left: number; width: number; height: number } | null>(null);

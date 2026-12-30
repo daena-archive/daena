@@ -109,10 +109,14 @@ function shell(names, overrides) {
 // Home keeps the same template identities in both states, even with reordered or renamed modules.
 {
   const template = (id, name, module = "lore") => ({
-    id, name, entityType: "daena." + module + ":" + id, description: "Bundled",
+    id,
+    name,
+    entityType: "daena." + module + ":" + id,
+    description: "Bundled",
   });
   const lore = {
-    id: "daena.lore", enabled: true,
+    id: "daena.lore",
+    enabled: true,
     templates: [template("place", "Place"), { ...template("person", "NPC"), description: "Author copy" }],
   };
   const writing = { id: "daena.writing", enabled: true, templates: [template("manuscript", "Manuscript", "writing")] };
@@ -164,7 +168,11 @@ function shell(names, overrides) {
   });
   for (const intent of ["current", "side", "new-tab"]) route.openEntityWithIntent({ id: "a" }, intent, home);
   assert.deepEqual(calls, [
-    ["here", "a"], ["other", "search", "a"], ["target", "a"], ["same", "search", "a"], ["target", "a"],
+    ["here", "a"],
+    ["other", "search", "a"],
+    ["target", "a"],
+    ["same", "search", "a"],
+    ["target", "a"],
   ]);
 }
 
@@ -302,12 +310,15 @@ for (const scenario of ["cancel", "collision", "open", "already open"]) {
     openExistingProject: async (path) => calls.push(path),
   });
   await route.exploreEldermere();
-  assert.deepEqual(calls, {
-    cancel: ["pick"],
-    collision: ["pick", "/examples"],
-    open: ["pick", "/examples", "/examples/Eldermere"],
-    "already open": [],
-  }[scenario]);
+  assert.deepEqual(
+    calls,
+    {
+      cancel: ["pick"],
+      collision: ["pick", "/examples"],
+      open: ["pick", "/examples", "/examples/Eldermere"],
+      "already open": [],
+    }[scenario],
+  );
   assert.equal(route.projectTransitionBusy, false);
   if (scenario === "collision") assert.match(route.error, /occupied/);
 }
@@ -316,41 +327,59 @@ for (const scenario of ["cancel", "collision", "open", "already open"]) {
 for (const scenario of ["cancel", "remove", "picker cancelled", "locate", "replaced", "legacy", "locked"]) {
   const calls = [];
   const recent = { name: "Atlas", root: "/old", projectId: scenario === "legacy" ? undefined : "atlas" };
-  const route = shell([
-    "openRecentProject", "switchProjectDirectory", "runProjectTransition", "openExistingProject",
-    "rememberProject", "removeRecentProject",
-  ], {
-    Error,
-    projectInfo: null,
-    recentProjects: [recent, { root: "/other", name: "Other" }],
-    persistRecentProjects(next) { route.recentProjects = next; },
-    friendlyError: (error) => error.message,
-    rawErrorMessage: (error) => error.message,
-    project: {
-      inspectDirectory(path, create) {
-        assert.equal(create, false);
-        if (path === "/old" && scenario === "replaced") return "other";
-        if (path === "/old" && scenario !== "legacy") throw new Error("Project folder not found.");
-        return "atlas";
+  const route = shell(
+    [
+      "openRecentProject",
+      "switchProjectDirectory",
+      "runProjectTransition",
+      "openExistingProject",
+      "rememberProject",
+      "removeRecentProject",
+    ],
+    {
+      Error,
+      projectInfo: null,
+      recentProjects: [recent, { root: "/other", name: "Other" }],
+      persistRecentProjects(next) {
+        route.recentProjects = next;
       },
-      pickDirectory() { return scenario === "picker cancelled" ? null : "/new"; },
-      openDirectory(path, id) {
-        calls.push("open");
-        assert.equal(id, "atlas");
-        if (scenario === "locked") throw new Error("locked");
-        return { root: path, name: "Atlas", projectId: id };
+      friendlyError: (error) => error.message,
+      rawErrorMessage: (error) => error.message,
+      project: {
+        inspectDirectory(path, create) {
+          assert.equal(create, false);
+          if (path === "/old" && scenario === "replaced") return "other";
+          if (path === "/old" && scenario !== "legacy") throw new Error("Project folder not found.");
+          return "atlas";
+        },
+        pickDirectory() {
+          return scenario === "picker cancelled" ? null : "/new";
+        },
+        openDirectory(path, id) {
+          calls.push("open");
+          assert.equal(id, "atlas");
+          if (scenario === "locked") throw new Error("locked");
+          return { root: path, name: "Atlas", projectId: id };
+        },
+      },
+      recentProjectDialog(title, message) {
+        assert.equal(title, scenario === "replaced" ? "Different project found" : "Project folder not found");
+        assert.match(message, /Atlas/);
+        assert.match(message, /\/old/);
+        return scenario === "cancel" ? null : scenario === "remove" ? "remove" : "locate";
+      },
+      prepareProjectClose() {
+        calls.push("guard");
+        return true;
+      },
+      resetProjectSessionState() {
+        calls.push("reset");
+      },
+      finishOpening(info, from) {
+        route.rememberProject(info, from);
       },
     },
-    recentProjectDialog(title, message) {
-      assert.equal(title, scenario === "replaced" ? "Different project found" : "Project folder not found");
-      assert.match(message, /Atlas/);
-      assert.match(message, /\/old/);
-      return scenario === "cancel" ? null : scenario === "remove" ? "remove" : "locate";
-    },
-    prepareProjectClose() { calls.push("guard"); return true; },
-    resetProjectSessionState() { calls.push("reset"); },
-    finishOpening(info, from) { route.rememberProject(info, from); },
-  });
+  );
   await route.openRecentProject("/old");
   if (["cancel", "remove", "picker cancelled"].includes(scenario)) {
     assert.deepEqual(calls, []);
@@ -377,7 +406,9 @@ for (const intent of ["create", "open"]) {
       },
     },
     friendlyError: (error) => error.message,
-    prepareProjectClose() { assert.fail("invalid target must not disturb editors"); },
+    prepareProjectClose() {
+      assert.fail("invalid target must not disturb editors");
+    },
   });
   await route.pickAndOpenProject(intent);
   assert.equal(route.error, "invalid destination");
@@ -389,7 +420,13 @@ for (const intent of ["create", "open"]) {
   let rejectRead;
   const route = shell(["loadProjectStatus", "runProjectTransition", "checkpointStatusChanged"], {
     refreshProjectStatus: () => route.loadProjectStatus(false),
-    project: { info: () => new Promise((_, reject) => { reads++; rejectRead = reject; }) },
+    project: {
+      info: () =>
+        new Promise((_, reject) => {
+          reads++;
+          rejectRead = reject;
+        }),
+    },
     friendlyError: String,
   });
   const pending = route.loadProjectStatus(false);
@@ -424,8 +461,11 @@ for (const name of ["closeProject", "openRecentProject", "pickAndOpenProject", "
     friendlyError: String,
     prepareProjectClose: async () => (route.closingWebviews = true),
     project: {
-      close: attempt, openDirectory: attempt, restoreRecoveryBackup: attempt,
-      pickDirectory: async () => "/next", inspectDirectory: async () => "next-id",
+      close: attempt,
+      openDirectory: attempt,
+      restoreRecoveryBackup: attempt,
+      pickDirectory: async () => "/next",
+      inspectDirectory: async () => "next-id",
     },
     resetProjectSessionState: () => calls.push("reset"),
     finishOpening: () => calls.push("open"),
@@ -458,10 +498,15 @@ for (const section of ["language", "writing"]) {
 }
 
 {
-  const route = shell(["createWithOption"], { chronologyRangeError: () => "", projectDiagnostics: [], createBusy: false });
+  const route = shell(["createWithOption"], {
+    chronologyRangeError: () => "",
+    projectDiagnostics: [],
+    createBusy: false,
+  });
   const option = { module: { enabled: true }, template: { entityType: "daena.lore:place" } };
   assert.equal(await route.createWithOption(option, "Haven", { population: "-42" }, "", {}), false);
-  for (const value of [0, "0", "", undefined, 200]) assert.equal(populationError(option.template.entityType, value), "");
+  for (const value of [0, "0", "", undefined, 200])
+    assert.equal(populationError(option.template.entityType, value), "");
   assert.equal(populationError("custom:place", -42), "");
 }
 

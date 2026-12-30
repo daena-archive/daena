@@ -208,10 +208,16 @@ export function applyThemeRoles(mode: ResolvedTheme, tokens: ThemeTokenMap, root
   const emphasis = dark && accent === BUILTIN_THEME_TOKENS.dark["accent-dark"] ? "#abd4ae" : accent;
   const link = onPaper(emphasis) ? emphasis : ink;
   // Test the tint too. A pack can just clear 4.5 on paper and fail on a selected row.
-  const tint = "#" + [1, 3, 5].map((offset) => {
-    const channel = (color: string) => Number.parseInt(color.slice(offset, offset + 2), 16);
-    return Math.round(channel(surface) * 0.91 + channel(link) * 0.09).toString(16).padStart(2, "0");
-  }).join("");
+  const tint =
+    "#" +
+    [1, 3, 5]
+      .map((offset) => {
+        const channel = (color: string) => Number.parseInt(color.slice(offset, offset + 2), 16);
+        return Math.round(channel(surface) * 0.91 + channel(link) * 0.09)
+          .toString(16)
+          .padStart(2, "0");
+      })
+      .join("");
   const fill = onPaper(emphasis, MIN_CHROME_CONTRAST) ? emphasis : ink;
   const foreground = [tokens[dark ? "on-bright-accent" : "on-accent"], surface, ink].find((color) =>
     readable(color, fill),

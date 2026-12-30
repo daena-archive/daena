@@ -75,7 +75,10 @@ export function parseFamilyRelationship(relationship: Relationship): {
         unknown,
       },
       warning: unknown
-        ? { relationshipId: relationship.id, message: localizeUi("Parent relationship metadata is missing or invalid.") }
+        ? {
+            relationshipId: relationship.id,
+            message: localizeUi("Parent relationship metadata is missing or invalid."),
+          }
         : null,
     };
   }
@@ -114,7 +117,10 @@ export function parseFamilyRelationship(relationship: Relationship): {
         unknown,
       },
       warning: unknown
-        ? { relationshipId: relationship.id, message: localizeUi("Partner relationship metadata is missing or invalid.") }
+        ? {
+            relationshipId: relationship.id,
+            message: localizeUi("Partner relationship metadata is missing or invalid."),
+          }
         : null,
     };
   }
@@ -136,7 +142,10 @@ export function parseFamilyRelationship(relationship: Relationship): {
       label: "Unknown",
       unknown: true,
     },
-    warning: { relationshipId: relationship.id, message: localizeUi("Unsupported relationship type {0}.", relationship.type) },
+    warning: {
+      relationshipId: relationship.id,
+      message: localizeUi("Unsupported relationship type {0}.", relationship.type),
+    },
   };
 }
 

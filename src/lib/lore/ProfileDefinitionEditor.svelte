@@ -146,7 +146,9 @@ async function insertRef(id: string) {
       aria-label={$ui("New field kind")}
       value={kind}
       onchange={(e) => (kind = e.currentTarget.value as ProfileComponentKind)}>
-      {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{$ui(k).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
+      {#each PROFILE_COMPONENT_KINDS as k}<option value={k}
+          >{$ui(k).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option
+        >{/each}
     </select></label>
   <button type="button" onclick={() => add()}>{$ui("Add field")}</button>
   <button type="button" disabled={!undo.length} onclick={revert}>{$ui("Undo")}</button>
@@ -209,7 +211,10 @@ async function insertRef(id: string) {
       {#if refs.protected}<p>
           {#if refs.formulas.length}{$ui("Used in {0}.", refs.formulas.join(", "))}{" "}
           {/if}
-          {#if refs.entries.length}{$ui(refs.entries.length === 1 ? "Recorded in {0} entry." : "Recorded in {0} entries.", refs.entries.length)}{" "}
+          {#if refs.entries.length}{$ui(
+              refs.entries.length === 1 ? "Recorded in {0} entry." : "Recorded in {0} entries.",
+              refs.entries.length,
+            )}{" "}
           {/if}
           {#if changes.some((c) => c.invalid)}{$ui("Some history could not be read.")}{" "}
           {/if}
@@ -233,7 +238,9 @@ async function insertRef(id: string) {
               event.currentTarget.value = field.kind;
               void changeKind(kind);
             }}>
-            {#each PROFILE_COMPONENT_KINDS as k}<option value={k}>{$ui(k).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option>{/each}
+            {#each PROFILE_COMPONENT_KINDS as k}<option value={k}
+                >{$ui(k).replace(/^[a-z]/, (letter) => letter.toUpperCase())}</option
+              >{/each}
           </select></label>
       {/if}
       <details>
@@ -287,7 +294,8 @@ async function insertRef(id: string) {
             <button type="button" disabled={locked} onclick={() => rank(i)}>{$ui("Remove rank")}</button>
           </div>
         {/each}
-        <button type="button" disabled={locked} onclick={() => rank(field.scale?.length ?? 0, "")}>{$ui("Add rank")}</button>
+        <button type="button" disabled={locked} onclick={() => rank(field.scale?.length ?? 0, "")}
+          >{$ui("Add rank")}</button>
       {/if}
       {#if field.kind === "derived"}
         {@const fixed = !!changes.length && original?.components.some((c) => c.id === selected)}
@@ -333,8 +341,8 @@ async function insertRef(id: string) {
               const kind = e.currentTarget.value;
               patch({ pin: kind === "strength" || kind === "weakness" ? { kind, note: field.pin?.note } : undefined });
             }}>
-            <option value="">{$ui("No pin")}</option><option value="strength">{$ui("Strength")}</option><option value="weakness"
-              >{$ui("Weakness")}</option>
+            <option value="">{$ui("No pin")}</option><option value="strength">{$ui("Strength")}</option><option
+              value="weakness">{$ui("Weakness")}</option>
           </select></label>
         {#if field.pin}
           <label
@@ -359,8 +367,8 @@ async function insertRef(id: string) {
                   : undefined,
               });
             }}>
-            <option value="">{$ui("Neutral")}</option><option value="higher">{$ui("Higher is better")}</option><option value="lower"
-              >{$ui("Lower is better")}</option>
+            <option value="">{$ui("Neutral")}</option><option value="higher">{$ui("Higher is better")}</option><option
+              value="lower">{$ui("Lower is better")}</option>
           </select></label>
         {#if field.bands}
           {@const bands = field.bands}

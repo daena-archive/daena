@@ -5,32 +5,162 @@ import { ChevronRight } from "@lucide/svelte";
 import type { FindPlaceCandidate, FindPlaceQuery, FindPlaceResult } from "$lib/project/types";
 
 const FALLBACK_BIOMES = [
-  { id: 0, get name() { return $ui("deep ocean"); } },
-  { id: 1, get name() { return $ui("shelf"); } },
-  { id: 2, get name() { return $ui("trench"); } },
-  { id: 3, get name() { return $ui("reef"); } },
-  { id: 4, get name() { return $ui("seasonal sea ice"); } },
-  { id: 5, get name() { return $ui("perennial sea ice"); } },
-  { id: 6, get name() { return $ui("fresh lake"); } },
-  { id: 7, get name() { return $ui("salt lake"); } },
-  { id: 8, get name() { return $ui("salt flat"); } },
-  { id: 9, get name() { return $ui("ice sheet"); } },
-  { id: 10, get name() { return $ui("glacier"); } },
-  { id: 11, get name() { return $ui("tundra"); } },
-  { id: 12, get name() { return $ui("alpine"); } },
-  { id: 13, get name() { return $ui("boreal forest"); } },
-  { id: 14, get name() { return $ui("cold steppe"); } },
-  { id: 15, get name() { return $ui("cold desert"); } },
-  { id: 16, get name() { return $ui("temperate rainforest"); } },
-  { id: 17, get name() { return $ui("temperate forest"); } },
-  { id: 18, get name() { return $ui("mediterranean"); } },
-  { id: 19, get name() { return $ui("grassland"); } },
-  { id: 20, get name() { return $ui("hot desert"); } },
-  { id: 21, get name() { return $ui("savanna"); } },
-  { id: 22, get name() { return $ui("tropical seasonal forest"); } },
-  { id: 23, get name() { return $ui("tropical rainforest"); } },
-  { id: 24, get name() { return $ui("wetland"); } },
-  { id: 25, get name() { return $ui("mangrove"); } },
+  {
+    id: 0,
+    get name() {
+      return $ui("deep ocean");
+    },
+  },
+  {
+    id: 1,
+    get name() {
+      return $ui("shelf");
+    },
+  },
+  {
+    id: 2,
+    get name() {
+      return $ui("trench");
+    },
+  },
+  {
+    id: 3,
+    get name() {
+      return $ui("reef");
+    },
+  },
+  {
+    id: 4,
+    get name() {
+      return $ui("seasonal sea ice");
+    },
+  },
+  {
+    id: 5,
+    get name() {
+      return $ui("perennial sea ice");
+    },
+  },
+  {
+    id: 6,
+    get name() {
+      return $ui("fresh lake");
+    },
+  },
+  {
+    id: 7,
+    get name() {
+      return $ui("salt lake");
+    },
+  },
+  {
+    id: 8,
+    get name() {
+      return $ui("salt flat");
+    },
+  },
+  {
+    id: 9,
+    get name() {
+      return $ui("ice sheet");
+    },
+  },
+  {
+    id: 10,
+    get name() {
+      return $ui("glacier");
+    },
+  },
+  {
+    id: 11,
+    get name() {
+      return $ui("tundra");
+    },
+  },
+  {
+    id: 12,
+    get name() {
+      return $ui("alpine");
+    },
+  },
+  {
+    id: 13,
+    get name() {
+      return $ui("boreal forest");
+    },
+  },
+  {
+    id: 14,
+    get name() {
+      return $ui("cold steppe");
+    },
+  },
+  {
+    id: 15,
+    get name() {
+      return $ui("cold desert");
+    },
+  },
+  {
+    id: 16,
+    get name() {
+      return $ui("temperate rainforest");
+    },
+  },
+  {
+    id: 17,
+    get name() {
+      return $ui("temperate forest");
+    },
+  },
+  {
+    id: 18,
+    get name() {
+      return $ui("mediterranean");
+    },
+  },
+  {
+    id: 19,
+    get name() {
+      return $ui("grassland");
+    },
+  },
+  {
+    id: 20,
+    get name() {
+      return $ui("hot desert");
+    },
+  },
+  {
+    id: 21,
+    get name() {
+      return $ui("savanna");
+    },
+  },
+  {
+    id: 22,
+    get name() {
+      return $ui("tropical seasonal forest");
+    },
+  },
+  {
+    id: 23,
+    get name() {
+      return $ui("tropical rainforest");
+    },
+  },
+  {
+    id: 24,
+    get name() {
+      return $ui("wetland");
+    },
+  },
+  {
+    id: 25,
+    get name() {
+      return $ui("mangrove");
+    },
+  },
 ];
 
 type Preset = {
@@ -661,8 +791,18 @@ const HAZARD_CHIPS = $derived([
       <label><span>{$ui("Altitude max m")}</span><input type="number" bind:value={altitudeMax} {disabled} /></label>
       <label><span>{$ui("Temp min °C")}</span><input type="number" bind:value={tempMin} disabled={climateOff} /></label>
       <label><span>{$ui("Temp max °C")}</span><input type="number" bind:value={tempMax} disabled={climateOff} /></label>
-      <label><span>{$ui("Rain min mm")}</span><input type="number" min="0" bind:value={rainMin} disabled={climateOff} /></label>
-      <label><span>{$ui("Rain max mm")}</span><input type="number" min="0" bind:value={rainMax} disabled={climateOff} /></label>
+      <label
+        ><span>{$ui("Rain min mm")}</span><input
+          type="number"
+          min="0"
+          bind:value={rainMin}
+          disabled={climateOff} /></label>
+      <label
+        ><span>{$ui("Rain max mm")}</span><input
+          type="number"
+          min="0"
+          bind:value={rainMax}
+          disabled={climateOff} /></label>
       <label
         ><span>{$ui("Biome")}</span>
         <select bind:value={biomeClass} disabled={climateOff}>
@@ -682,12 +822,34 @@ const HAZARD_CHIPS = $derived([
       </label>
       <label><span>{$ui("Coast min km")}</span><input type="number" min="0" bind:value={coastMin} {disabled} /></label>
       <label><span>{$ui("Coast max km")}</span><input type="number" min="0" bind:value={coastMax} {disabled} /></label>
-      <label><span>{$ui("Fresh water min km")}</span><input type="number" min="0" bind:value={freshMin} {disabled} /></label>
-      <label><span>{$ui("Fresh water max km")}</span><input type="number" min="0" bind:value={freshMax} {disabled} /></label>
+      <label
+        ><span>{$ui("Fresh water min km")}</span><input
+          type="number"
+          min="0"
+          bind:value={freshMin}
+          {disabled} /></label>
+      <label
+        ><span>{$ui("Fresh water max km")}</span><input
+          type="number"
+          min="0"
+          bind:value={freshMax}
+          {disabled} /></label>
       <label><span>{$ui("Latitude min °")}</span><input type="number" bind:value={latitudeMin} {disabled} /></label>
       <label><span>{$ui("Latitude max °")}</span><input type="number" bind:value={latitudeMax} {disabled} /></label>
-      <label><span>{$ui("Slope min %")}</span><input type="number" min="0" step="0.1" bind:value={slopeMin} {disabled} /></label>
-      <label><span>{$ui("Slope max %")}</span><input type="number" min="0" step="0.1" bind:value={slopeMax} {disabled} /></label>
+      <label
+        ><span>{$ui("Slope min %")}</span><input
+          type="number"
+          min="0"
+          step="0.1"
+          bind:value={slopeMin}
+          {disabled} /></label>
+      <label
+        ><span>{$ui("Slope max %")}</span><input
+          type="number"
+          min="0"
+          step="0.1"
+          bind:value={slopeMax}
+          {disabled} /></label>
       <label
         ><span>{$ui("Aridity min %")}</span><input
           type="number"
@@ -708,7 +870,12 @@ const HAZARD_CHIPS = $derived([
           <select bind:value={islandId} {disabled}>
             <option value="">{$ui("Any")}</option>
             {#each islandOptions as island (island.id)}
-              <option value={String(island.id)}>{$ui(island.cells === 1 ? "#{0} · {1} cell" : "#{0} · {1} cells", island.id, island.cells.toLocaleString($displayLanguage))}</option>
+              <option value={String(island.id)}
+                >{$ui(
+                  island.cells === 1 ? "#{0} · {1} cell" : "#{0} · {1} cells",
+                  island.id,
+                  island.cells.toLocaleString($displayLanguage),
+                )}</option>
             {/each}
           </select>
         </label>
@@ -756,7 +923,12 @@ const HAZARD_CHIPS = $derived([
           bind:value={stormMax}
           disabled={climateOff} /></label>
       <label
-        ><span>{$ui("Max regions")}</span><input type="number" min="1" max="12" bind:value={maxCandidates} {disabled} /></label>
+        ><span>{$ui("Max regions")}</span><input
+          type="number"
+          min="1"
+          max="12"
+          bind:value={maxCandidates}
+          {disabled} /></label>
       <label><span>{$ui("Min cells")}</span><input type="number" min="1" bind:value={minCells} {disabled} /></label>
     </div>
     <div class="find-prefer">
@@ -796,13 +968,13 @@ const HAZARD_CHIPS = $derived([
 
 {#snippet matches()}
   {#if result}
-    <p class="section-note"> {$ui(
-      result.candidateCount === 1
-        ? "{0} region · {1} matching cells"
-        : "{0} regions · {1} matching cells",
-      result.candidateCount,
-      result.matchedCells.toLocaleString($displayLanguage),
-    )} </p>
+    <p class="section-note">
+      {$ui(
+        result.candidateCount === 1 ? "{0} region · {1} matching cells" : "{0} regions · {1} matching cells",
+        result.candidateCount,
+        result.matchedCells.toLocaleString($displayLanguage),
+      )}
+    </p>
     {#if compared.length === 2}
       <div class="find-compare">
         {#each compared as candidate (candidate.id)}
@@ -822,7 +994,8 @@ const HAZARD_CHIPS = $derived([
           <li class:active={selectedId === candidate.id} class:compare={compareId === candidate.id}>
             <button type="button" class="find-candidate" onclick={() => onselect(candidate)}>
               <strong>{biomeName(candidate.means.biomeClass)}</strong>
-              <span>{$ui("{0} km² · {1}", candidate.areaKm2.toLocaleString($displayLanguage), candidate.reasons[0])}</span>
+              <span
+                >{$ui("{0} km² · {1}", candidate.areaKm2.toLocaleString($displayLanguage), candidate.reasons[0])}</span>
               <span>{statLine(candidate)}</span>
               {#if candidate.risks.length}
                 <span class="find-risks">{candidate.risks.join(" · ")}</span>
@@ -840,7 +1013,9 @@ const HAZARD_CHIPS = $derived([
               <button
                 type="button"
                 class:active={compareId === candidate.id}
-                onclick={() => toggleCompare(candidate.id)}> {$ui("Compare")} </button>
+                onclick={() => toggleCompare(candidate.id)}>
+                {$ui("Compare")}
+              </button>
               <button type="button" onclick={() => onpin(candidate)}>{$ui("Pin")}</button>
             </div>
           </li>

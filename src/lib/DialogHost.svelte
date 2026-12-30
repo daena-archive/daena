@@ -85,12 +85,16 @@ function submitPrompt() {
     <p class="dialog-message" id="draft-message">{draft.message}</p>
     <div class="dialog-actions form-actions">
       {#if draft.kind === "recent"}
-        <button type="button" class="dialog-cancel" onclick={() => resolveDialog(null)}>{$messages.dialog.cancel}</button>
-        <button type="button" class="dialog-cancel" onclick={() => resolveDialog("remove")}>{$ui("Remove from recent")}</button>
-        <button type="button" class="dialog-confirm" onclick={() => resolveDialog("locate")}>{$ui("Locate project")}</button>
+        <button type="button" class="dialog-cancel" onclick={() => resolveDialog(null)}
+          >{$messages.dialog.cancel}</button>
+        <button type="button" class="dialog-cancel" onclick={() => resolveDialog("remove")}
+          >{$ui("Remove from recent")}</button>
+        <button type="button" class="dialog-confirm" onclick={() => resolveDialog("locate")}
+          >{$ui("Locate project")}</button>
       {:else}
         <button type="button" class="dialog-cancel" onclick={() => resolveDialog(null)}>{$ui("Keep editing")}</button>
-        <button type="button" class="dialog-cancel discard" onclick={() => resolveDialog("discard")}>{draft.discardLabel}</button>
+        <button type="button" class="dialog-cancel discard" onclick={() => resolveDialog("discard")}
+          >{draft.discardLabel}</button>
         {#if draft.saveLabel}
           <button type="button" class="dialog-confirm" onclick={() => resolveDialog("save")}>{draft.saveLabel}</button>
         {/if}
@@ -111,7 +115,7 @@ function submitPrompt() {
       onclick={(event) => event.stopPropagation()}>
       <div class="dialog-heading form-heading">
         <div>
-<strong id="shared-dialog-title">{dialogState.current.title}</strong>
+          <strong id="shared-dialog-title">{dialogState.current.title}</strong>
         </div>
         <button
           type="button"
@@ -138,7 +142,8 @@ function submitPrompt() {
       {/if}
       <div class="dialog-actions form-actions">
         {#if dialogState.current.kind === "save"}
-          <button type="button" class="dialog-cancel discard" onclick={() => settle("discard")}>{$ui("Discard")}</button>
+          <button type="button" class="dialog-cancel discard" onclick={() => settle("discard")}
+            >{$ui("Discard")}</button>
         {/if}
         <button type="button" class="dialog-cancel" bind:this={cancelButton} onclick={() => settle(null)}>
           {dialogState.current.kind === "confirm" ? $ui(dialogState.current.cancelLabel) : $messages.dialog.cancel}

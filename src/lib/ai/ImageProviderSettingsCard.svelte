@@ -46,7 +46,10 @@ async function discover() {
     showMessage(
       discovery.models.length === 0
         ? $ui("ComfyUI is available, but no checkpoint models were found.")
-        : $ui(discovery.models.length === 1 ? "{0} checkpoint model available." : "{0} checkpoint models available.", discovery.models.length),
+        : $ui(
+            discovery.models.length === 1 ? "{0} checkpoint model available." : "{0} checkpoint models available.",
+            discovery.models.length,
+          ),
     );
     if (!settings.model && discovery.models.length === 1) onChange("model", discovery.models[0]);
   } catch (cause) {
@@ -86,7 +89,10 @@ async function check() {
     onchange={(event) => onChange("enabled", (event.currentTarget as HTMLInputElement).checked)} />
   <span>
     <strong>{$ui("Enable AI image generation")}</strong>
-    <small>{$ui("This setting applies to all projects on this computer. Generating images also requires AI to be on for the project.")}</small>
+    <small
+      >{$ui(
+        "This setting applies to all projects on this computer. Generating images also requires AI to be on for the project.",
+      )}</small>
     <small>{$ui("No hosted fallback is used.")}</small>
   </span>
 </label>
@@ -122,7 +128,9 @@ async function check() {
       {busy ? $ui("Checking…") : $ui("Discover models")}
     </button>
     <button type="button" class="quiet-button" disabled={busy} onclick={() => void check()}>
-      <ServerCog size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Test connection")} </button>
+      <ServerCog size={13} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Test connection")}
+    </button>
     {#if message}<span class="status-badge" class:ok={status?.available && status?.modelAvailable} role="status"
         >{$nativeErrorText(message)}</span
       >{/if}

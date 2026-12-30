@@ -504,29 +504,37 @@ const workspaceStart = $derived(
     (workspace.manuscriptStructureMode() ? !loc.manuscriptOutline.length : !loc.collectionPage.total),
 );
 const startCopy = $derived.by(() => {
-  if (loc.section === "lore") return {
-    title: $ui("Start your lore library"),
-    message: workspace.contextualNameOnly()
-      ? $ui("A name is enough to start. Add details as you write.")
-      : $ui("Create an entry for a character, place or idea in your world."),
+  if (loc.section === "lore")
+    return {
+      title: $ui("Start your lore library"),
+      message: workspace.contextualNameOnly()
+        ? $ui("A name is enough to start. Add details as you write.")
+        : $ui("Create an entry for a character, place or idea in your world."),
+    };
+  if (loc.section === "houses")
+    return {
+      title: $ui("Create a house"),
+      message: $ui("Name the house, then add members and choose a head."),
+    };
+  if (loc.section === "language")
+    return {
+      title: $ui("Start a language"),
+      message: $ui("Give it a name, then add words and describe its sounds."),
+    };
+  if (loc.section === "timeline" && loc.timelineView === "calendars")
+    return {
+      title: $ui("Create a calendar"),
+      message: $ui("Define how your world counts days, months and years."),
+    };
+  if (loc.section === "timeline" && loc.timelineView === "events")
+    return {
+      title: $ui("Add an event"),
+      message: $ui("Name a moment in your story. You can set its date later."),
+    };
+  return {
+    title: $messages.workspace.empty(collectionLabel()),
+    message: $messages.workspace.startCollection(workspace.createLabel()),
   };
-  if (loc.section === "houses") return {
-    title: $ui("Create a house"),
-    message: $ui("Name the house, then add members and choose a head."),
-  };
-  if (loc.section === "language") return {
-    title: $ui("Start a language"),
-    message: $ui("Give it a name, then add words and describe its sounds."),
-  };
-  if (loc.section === "timeline" && loc.timelineView === "calendars") return {
-    title: $ui("Create a calendar"),
-    message: $ui("Define how your world counts days, months and years."),
-  };
-  if (loc.section === "timeline" && loc.timelineView === "events") return {
-    title: $ui("Add an event"),
-    message: $ui("Name a moment in your story. You can set its date later."),
-  };
-  return { title: $messages.workspace.empty(collectionLabel()), message: $messages.workspace.startCollection(workspace.createLabel()) };
 });
 const mapCreationUnavailable = $derived.by(() => {
   if (projectDiagnostics.length) return $ui("Review the portable files before creating a map.");
@@ -944,7 +952,9 @@ function observePanel(panel: HTMLElement) {
         <p>{$messages.welcome.description}</p>
         <div class="example">
           <button type="button" aria-describedby="example-description" onclick={administration.exploreEldermere}>
-            <BookOpen size={18} /> {$messages.welcome.explore} <ArrowRight size={15} />
+            <BookOpen size={18} />
+            {$messages.welcome.explore}
+            <ArrowRight size={15} />
           </button>
           <p id="example-description">{$messages.welcome.copy}</p>
         </div>
@@ -963,7 +973,11 @@ function observePanel(panel: HTMLElement) {
         entryById={(key) => {
           const entity = entities.find((candidate) => candidate.id === key && !candidate.deleted);
           if (!entity || !enabled.includes(loc.searchResultSection(entity))) return;
-          return { entity, ...workspace.iconForEntityType(entity.entity_type), typeLabel: workspace.entityTypeLabel(entity.entity_type) };
+          return {
+            entity,
+            ...workspace.iconForEntityType(entity.entity_type),
+            typeLabel: workspace.entityTypeLabel(entity.entity_type),
+          };
         }}
         diagnostic={projectDiagnostics.length ? $nativeErrorText(projectDiagnostics[0]) : ""}
         missingExtensions={missingPlugins.length > 0}
@@ -1146,10 +1160,18 @@ function observePanel(panel: HTMLElement) {
       restoreScrollTop={loc.currentSpecializedSurfaceScrollTop()}
       bind:element={loc.specializedSurfaceElement}
       onScroll={loc.rememberSpecializedSurfaceScroll}>
-    {@const graph = loc.projectionSandboxOpen("lore")}
-    {@const loreTypes = new Set(workspace.manifestForWorkspaceSection("lore")?.schemas.flatMap((schema) => schema.entityTypes.map((type) => type.id)))}
-    {@const hasEntries = entities.some((entry) => !entry.deleted && (graph ? loreTypes.has(entry.entity_type ?? "") : entry.entity_type !== "daena.timeline:calendar"))}
-    {@const canCreateEvent = !graph && !projectDiagnostics.length && workspace.contextualTemplateLabel()}
+      {@const graph = loc.projectionSandboxOpen("lore")}
+      {@const loreTypes = new Set(
+        workspace
+          .manifestForWorkspaceSection("lore")
+          ?.schemas.flatMap((schema) => schema.entityTypes.map((type) => type.id)),
+      )}
+      {@const hasEntries = entities.some(
+        (entry) =>
+          !entry.deleted &&
+          (graph ? loreTypes.has(entry.entity_type ?? "") : entry.entity_type !== "daena.timeline:calendar"),
+      )}
+      {@const canCreateEvent = !graph && !projectDiagnostics.length && workspace.contextualTemplateLabel()}
       <section class="projection-sandbox-shell" aria-label={$ui(projection.title)}>
         <WorkspaceHeader
           title={workspace.sectionLabel()}
@@ -1157,15 +1179,21 @@ function observePanel(panel: HTMLElement) {
           nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}>
           {#snippet actions()}
             {#if hasEntries && canCreateEvent}
-              <button class="quiet-button" type="button" onclick={navigation.openContextualCreate}>{$ui("New event")}</button>
+              <button class="quiet-button" type="button" onclick={navigation.openContextualCreate}
+                >{$ui("New event")}</button>
             {/if}
           {/snippet}
         </WorkspaceHeader>
         {#if !hasEntries}
-          <EntityEmptyState workspace title={graph ? $ui("Add Lore entries to see their connections") : $ui("Add an event to start your timeline")}>
+          <EntityEmptyState
+            workspace
+            title={graph
+              ? $ui("Add Lore entries to see their connections")
+              : $ui("Add an event to start your timeline")}>
             {#snippet actions()}
               {#if canCreateEvent}
-                <button class="primary-button" type="button" onclick={navigation.openContextualCreate}>{$ui("New event")}</button>
+                <button class="primary-button" type="button" onclick={navigation.openContextualCreate}
+                  >{$ui("New event")}</button>
               {:else}
                 <button class="primary-button" type="button" onclick={() => void loc.closeProjectionView()}>
                   {graph ? $ui("Go to Library") : $ui("Go to Events")}
@@ -1174,17 +1202,17 @@ function observePanel(panel: HTMLElement) {
             {/snippet}
           </EntityEmptyState>
         {:else}
-        {#key `${projection.pluginId}:${projection.viewId}:${loc.projectionSandboxOpen("lore") ? loc.collectionRefreshEpoch : 0}`}
-          {#key shownWebviewInstance}
-            <SandboxView
-              pluginId={projection.pluginId}
-              instanceId={shownWebviewInstance}
-              holdMount={shellNavigationBusy}
-              visible={webviewVisible}
-              title={$ui(projection.title)}
-              prepareMount={webviews.prepareUnpooledMount} />
+          {#key `${projection.pluginId}:${projection.viewId}:${loc.projectionSandboxOpen("lore") ? loc.collectionRefreshEpoch : 0}`}
+            {#key shownWebviewInstance}
+              <SandboxView
+                pluginId={projection.pluginId}
+                instanceId={shownWebviewInstance}
+                holdMount={shellNavigationBusy}
+                visible={webviewVisible}
+                title={$ui(projection.title)}
+                prepareMount={webviews.prepareUnpooledMount} />
+            {/key}
           {/key}
-        {/key}
         {/if}
       </section>
     </SpecializedSurface>
@@ -1202,7 +1230,12 @@ function observePanel(panel: HTMLElement) {
             holdMount={shellNavigationBusy}
             visible={webviewVisible}
             viewId={loc.sandboxView.view?.id}
-            title={$manifestText(loc.sandboxView.plugin.id, "module", loc.sandboxView.plugin.id, loc.sandboxView.plugin.name)}
+            title={$manifestText(
+              loc.sandboxView.plugin.id,
+              "module",
+              loc.sandboxView.plugin.id,
+              loc.sandboxView.plugin.name,
+            )}
             prepareMount={webviews.prepareUnpooledMount} />
         {/key}
       {/key}
@@ -1215,7 +1248,11 @@ function observePanel(panel: HTMLElement) {
       <div class="disabled-icon">◌</div>
       <span class="overline">{$ui("WORKSPACE READY")}</span>
       <h1>{$ui("Choose a workspace to begin.")}</h1>
-      <p>{$ui("No workspace modules are enabled in this project. Enable one from Project → Extensions to start working.")}</p>
+      <p>
+        {$ui(
+          "No workspace modules are enabled in this project. Enable one from Project → Extensions to start working.",
+        )}
+      </p>
       <button class="primary-button" onclick={() => void navigation.openProjectCenterTab("extensions")}
         >{$messages.workspace.openExtensions}</button>
     </section>
@@ -1246,18 +1283,29 @@ function observePanel(panel: HTMLElement) {
         </div>
       {:else}
         {#if !workspace.contextualTemplateLabel()}
-          <button type="button" class="quiet-button" data-guide="workspace-new"
-            onclick={() => void navigation.openProjectCenterTab("extensions")}>{$messages.workspace.openExtensions}</button>
+          <button
+            type="button"
+            class="quiet-button"
+            data-guide="workspace-new"
+            onclick={() => void navigation.openProjectCenterTab("extensions")}
+            >{$messages.workspace.openExtensions}</button>
         {:else if loc.section === "houses"}
-          <button type="button" class="primary-button" onclick={(event) => {
-            event.currentTarget.focus();
-            navigation.openNewHouse();
-          }}>
+          <button
+            type="button"
+            class="primary-button"
+            onclick={(event) => {
+              event.currentTarget.focus();
+              navigation.openNewHouse();
+            }}>
             <Plus size={16} strokeWidth={1.8} aria-hidden="true" />
             {ENTITY_ACTIONS.newHouse}
           </button>
         {:else}
-          <button class="primary-button" type="button" data-guide="workspace-new" onclick={navigation.openContextualCreate}>
+          <button
+            class="primary-button"
+            type="button"
+            data-guide="workspace-new"
+            onclick={navigation.openContextualCreate}>
             <Plus size={16} strokeWidth={1.8} aria-hidden="true" />
             {$messages.workspace.newNamed(workspace.createLabel())}
           </button>
@@ -1268,13 +1316,15 @@ function observePanel(panel: HTMLElement) {
           {/if}
         {/if}
         {#if loc.section === "lore" || loc.section === "timeline"}
-          <button type="button" class="quiet-button" onclick={navigation.toggleCreateForm}>{$ui("All templates")}</button>
+          <button type="button" class="quiet-button" onclick={navigation.toggleCreateForm}
+            >{$ui("All templates")}</button>
         {/if}
       {/if}
     {/snippet}
     {#if !loc.mapSurfaceOpen}
       {#snippet workbenchPaneToggles()}
-        {@const listLabel = loc.section === "writing" && loc.writingView === "manuscripts" ? $ui("Manuscripts") : $ui("Entries")}
+        {@const listLabel =
+          loc.section === "writing" && loc.writingView === "manuscripts" ? $ui("Manuscripts") : $ui("Entries")}
         <div class="workbench-pane-toggles" role="group" aria-label={$messages.workspace.panes}>
           <button
             type="button"
@@ -1352,7 +1402,8 @@ function observePanel(panel: HTMLElement) {
             <button
               class="quiet-button"
               type="button"
-              onclick={() => void navigation.openProjectCenterTab("extensions")}>{$messages.workspace.openExtensions}</button>
+              onclick={() => void navigation.openProjectCenterTab("extensions")}
+              >{$messages.workspace.openExtensions}</button>
           {/if}
         {/snippet}
       </EntityEmptyState>
@@ -1360,980 +1411,992 @@ function observePanel(panel: HTMLElement) {
       <EntityEmptyState
         workspace
         title={startCopy.title}
-        message={workspace.contextualTemplateLabel() ? startCopy.message : $ui("No template is available for this workspace. Check Project → Extensions.")}
+        message={workspace.contextualTemplateLabel()
+          ? startCopy.message
+          : $ui("No template is available for this workspace. Check Project → Extensions.")}
         actions={workspaceHeaderActions} />
     {:else}
-    <section
-      class:map-surface-expanded={loc.mapSurfaceOpen}
-      class:language-surface={languagePaneShown}
-      class:writing-surface={loc.writingSurface}
-      class:covered={loc.layout.covered && !loc.mapSurfaceOpen}
-      class="workspace-grid"
-      style={workspace.workspaceGridStyle()}>
-      {#snippet collectionControls()}
-        <div class="collection-search">
-          <span><Search size={16} strokeWidth={1.8} aria-hidden="true" /></span><input
-            aria-label={$messages.workspace.search(collectionLabel())}
-            type="search"
-            value={loc.collectionQuery.textSearch}
-            oninput={(event) => loc.setCollectionSearch(event.currentTarget.value)}
-            onfocus={() => (searchFocused = true)}
-            onblur={() => (searchFocused = false)}
-            onkeydown={handleCollectionKey}
-            aria-describedby={searching ? `${panelId}-match` : undefined}
-            placeholder={$messages.workspace.search(collectionLabel())} /><button
-            class="filter-toggle"
-            class:active={loc.filterOpen || loc.collectionQuery.excludedTypes.length > 0}
-            aria-label={$messages.workspace.filters}
-            aria-expanded={loc.filterOpen}
-            onclick={() => (loc.filterOpen = !loc.filterOpen)}>
-            <ListFilter size={17} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-          {#if loc.filterOpen}<div class="filter-popover" role="dialog" aria-label={$messages.workspace.collectionFilters}>
-              <fieldset class="filter-section">
-                <legend>{$messages.workspace.sortBy}</legend>
-                <div class="filter-row">
-                  <label
-                    ><input
-                      class="choice-input"
-                      type="radio"
-                      name={`${panelId}-sortField`}
-                      value="name"
-                      checked={loc.collectionQuery.sortField === "name"}
-                      onchange={() => (loc.collectionQuery.sortField = "name")} /> {$messages.workspace.name}</label
-                  ><label
-                    ><input
-                      class="choice-input"
-                      type="radio"
-                      name={`${panelId}-sortField`}
-                      value="created_at"
-                      checked={loc.collectionQuery.sortField === "created_at"}
-                      onchange={() => (loc.collectionQuery.sortField = "created_at")} /> {$messages.workspace.created}</label
-                  ><label
-                    ><input
-                      class="choice-input"
-                      type="radio"
-                      name={`${panelId}-sortField`}
-                      value="updated_at"
-                      checked={loc.collectionQuery.sortField === "updated_at"}
-                      onchange={() => (loc.collectionQuery.sortField = "updated_at")} /> {$messages.workspace.updated}</label
-                  ><button
-                    class="sort-dir-toggle"
-                    aria-label={loc.collectionQuery.sortDir === "asc"
-                      ? $messages.workspace.ascending
-                      : $messages.workspace.descending}
-                    onclick={() =>
-                      (loc.collectionQuery.sortDir = loc.collectionQuery.sortDir === "asc" ? "desc" : "asc")}
-                    >{loc.collectionQuery.sortDir === "asc" ? "↑" : "↓"}</button>
-                </div>
-              </fieldset>
-              <fieldset class="filter-section">
-                <legend>{$messages.workspace.perPage}</legend>
-                <div class="filter-row">
-                  {#each [25, 50, 100] as size}<label
+      <section
+        class:map-surface-expanded={loc.mapSurfaceOpen}
+        class:language-surface={languagePaneShown}
+        class:writing-surface={loc.writingSurface}
+        class:covered={loc.layout.covered && !loc.mapSurfaceOpen}
+        class="workspace-grid"
+        style={workspace.workspaceGridStyle()}>
+        {#snippet collectionControls()}
+          <div class="collection-search">
+            <span><Search size={16} strokeWidth={1.8} aria-hidden="true" /></span><input
+              aria-label={$messages.workspace.search(collectionLabel())}
+              type="search"
+              value={loc.collectionQuery.textSearch}
+              oninput={(event) => loc.setCollectionSearch(event.currentTarget.value)}
+              onfocus={() => (searchFocused = true)}
+              onblur={() => (searchFocused = false)}
+              onkeydown={handleCollectionKey}
+              aria-describedby={searching ? `${panelId}-match` : undefined}
+              placeholder={$messages.workspace.search(collectionLabel())} /><button
+              class="filter-toggle"
+              class:active={loc.filterOpen || loc.collectionQuery.excludedTypes.length > 0}
+              aria-label={$messages.workspace.filters}
+              aria-expanded={loc.filterOpen}
+              onclick={() => (loc.filterOpen = !loc.filterOpen)}>
+              <ListFilter size={17} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+            {#if loc.filterOpen}<div
+                class="filter-popover"
+                role="dialog"
+                aria-label={$messages.workspace.collectionFilters}>
+                <fieldset class="filter-section">
+                  <legend>{$messages.workspace.sortBy}</legend>
+                  <div class="filter-row">
+                    <label
                       ><input
                         class="choice-input"
                         type="radio"
-                        name={`${panelId}-pageSize`}
-                        value={size}
-                        checked={loc.collectionQuery.pageSize === size}
-                        onchange={() => {
-                          loc.collectionQuery.pageSize = size;
-                          loc.collectionQuery.page = 0;
-                        }} />
-                      {size}</label
-                    >{/each}
-                </div>
-              </fieldset>
-              <fieldset class="filter-section">
-                <legend>{$messages.workspace.entityTypes}</legend>
-                <div class="filter-type-list">
-                  {#each workspace.sectionEntityTypes() as type}<label
+                        name={`${panelId}-sortField`}
+                        value="name"
+                        checked={loc.collectionQuery.sortField === "name"}
+                        onchange={() => (loc.collectionQuery.sortField = "name")} />
+                      {$messages.workspace.name}</label
+                    ><label
                       ><input
                         class="choice-input"
-                        type="checkbox"
-                        checked={!loc.collectionQuery.excludedTypes.includes(type)}
-                        onchange={() => toggleTypeFilter(type)} />
-                      {workspace.entityTypeLabel(type)}</label
-                    >{/each}
-                </div>
-              </fieldset>
-            </div>{/if}
-        </div>
-        <div id={`${panelId}-match`} class="search-announcement" role="status">
-          {#if activeMatch}{$ui(
-              "{0}, {1}. {2} of {3} on this page. Enter to open.",
-              activeMatch.name,
-              workspace.entityTypeLabel(activeMatch.entity_type),
-              loc.searchIndex + 1,
-              loc.collectionPage.items.length,
-            )}
-          {:else if noMatches}{$ui("No matches.")}{/if}
-        </div>
-      {/snippet}
-      {#snippet collectionRow(entity: Entity, grouped: boolean)}
-        {@const subtitle = grouped && loc.section !== "houses"
-          ? rowContext[entity.id]
-          : collectionRowSubtitle(entity)}
-        <div
-          class:flat-row={!grouped && loc.section === "lore"}
-          class:group-member={grouped}
-          class:selected={loc.selected?.id === entity.id}
-          class:search-match={activeMatch?.id === entity.id}
-          class="collection-item">
-          <button
-            type="button"
-            class="collection-item-main"
-            data-collection-id={entity.id}
-            aria-current={loc.selected?.id === entity.id ? "page" : undefined}
-            onclick={(event) => void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
-            onauxclick={(event) => {
-              if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
-            }}
-            onmousedown={(event) => {
-              if (event.button === 1) event.preventDefault();
-            }}>
-            {#if !grouped}
-              {@const rowIcon = workspace.iconForEntityType(entity.entity_type)}
-              <EntityGlyph
-                icon={rowIcon.icon}
-                iconColor={rowIcon.iconColor}
-                pluginId={rowIcon.pluginId}
-                size={16}
-                box={24} />
-            {/if}
-            <span class="item-copy">
-              <strong>{entity.name}</strong>
-              {#if subtitle}<small>{subtitle}</small>{/if}
-            </span>
-            {#if loc.section === "timeline" && loc.selected?.id === entity.id}
-              <ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
-            {/if}
-          </button>
-          <EntityRowActions
-            {focused}
-            entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
-            openTree={loc.section === "houses" && entity.entity_type === HOUSE_TYPE}
-            onOpen={() => void loc.selectEntity(entity)}
-            onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
-            onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
-            onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
-            onArchive={() => entityActions.archiveEntity(entity)}
-            onOpenTree={() => void navigation.openHouseTree(entity)}
-            contextHost=".collection-item" />
-        </div>
-      {/snippet}
-      {#snippet collectionItems()}
-        {#if !noMatches && (selectedTypeHidden || outsideResults || (loc.collectionConfirmed && workspace.collectionIsEmpty() && loc.collectionQuery.excludedTypes.length))}
-          <div class="filter-notice" role="status">
-            {#if selectedTypeHidden}{$ui("The selected type is filtered out.")}
-            {:else if outsideResults}{$ui("The open entry is outside these results.")}
-            {:else}{$ui("No entries match these filters.")}{/if}
-            <button type="button" onclick={() => loc.clearCollectionFilters()}>{$ui("Clear filters")}</button>
+                        type="radio"
+                        name={`${panelId}-sortField`}
+                        value="created_at"
+                        checked={loc.collectionQuery.sortField === "created_at"}
+                        onchange={() => (loc.collectionQuery.sortField = "created_at")} />
+                      {$messages.workspace.created}</label
+                    ><label
+                      ><input
+                        class="choice-input"
+                        type="radio"
+                        name={`${panelId}-sortField`}
+                        value="updated_at"
+                        checked={loc.collectionQuery.sortField === "updated_at"}
+                        onchange={() => (loc.collectionQuery.sortField = "updated_at")} />
+                      {$messages.workspace.updated}</label
+                    ><button
+                      class="sort-dir-toggle"
+                      aria-label={loc.collectionQuery.sortDir === "asc"
+                        ? $messages.workspace.ascending
+                        : $messages.workspace.descending}
+                      onclick={() =>
+                        (loc.collectionQuery.sortDir = loc.collectionQuery.sortDir === "asc" ? "desc" : "asc")}
+                      >{loc.collectionQuery.sortDir === "asc" ? "↑" : "↓"}</button>
+                  </div>
+                </fieldset>
+                <fieldset class="filter-section">
+                  <legend>{$messages.workspace.perPage}</legend>
+                  <div class="filter-row">
+                    {#each [25, 50, 100] as size}<label
+                        ><input
+                          class="choice-input"
+                          type="radio"
+                          name={`${panelId}-pageSize`}
+                          value={size}
+                          checked={loc.collectionQuery.pageSize === size}
+                          onchange={() => {
+                            loc.collectionQuery.pageSize = size;
+                            loc.collectionQuery.page = 0;
+                          }} />
+                        {size}</label
+                      >{/each}
+                  </div>
+                </fieldset>
+                <fieldset class="filter-section">
+                  <legend>{$messages.workspace.entityTypes}</legend>
+                  <div class="filter-type-list">
+                    {#each workspace.sectionEntityTypes() as type}<label
+                        ><input
+                          class="choice-input"
+                          type="checkbox"
+                          checked={!loc.collectionQuery.excludedTypes.includes(type)}
+                          onchange={() => toggleTypeFilter(type)} />
+                        {workspace.entityTypeLabel(type)}</label
+                      >{/each}
+                  </div>
+                </fieldset>
+              </div>{/if}
           </div>
-        {/if}
-        {#if loc.collectionError}
-          <p class="collection-error" role="alert">
-            {$nativeErrorText(loc.collectionError)}
-            <button type="button" class="quiet-button" onclick={() => loc.bumpCollectionRefresh()}>{$ui("Retry")}</button>
-          </p>
-        {/if}
-        {#if loc.collectionLoading && loc.collectionPage.items.length === 0 && !workspace.manuscriptStructureMode()}<div
-            class="collection-loading"
-            role="status">
-            {$messages.workspace.loading(collectionLabel())}
-          </div>{:else if workspace.manuscriptStructureMode() && loc.manuscriptOutlineLoading && loc.manuscriptOutline.length === 0}<div
-            class="collection-loading"
-            role="status">
-            {$messages.workspace.loading(collectionLabel())}
-          </div>{:else if noMatches}
-          <EntityEmptyState
-            title={$messages.workspace.noMatches(collectionLabel())}
-            message={$ui("Try a different name or clear the search.")}>
-            {#snippet actions()}
-              <button
-                type="button"
-                class="quiet-button"
-                onclick={() => {
-                  loc.setCollectionSearch("");
-                  loc.collectionPaneElement?.querySelector("input")?.focus();
-                }}>{$ui("Clear search")}</button>
-            {/snippet}
-          </EntityEmptyState>
-        {:else if !loc.collectionError && workspace.collectionIsEmpty() && !loc.collectionQuery.excludedTypes.length}
-          {#if loc.section !== "maps"}
-            <EntityEmptyState title={$messages.workspace.empty(collectionLabel())} />
-          {/if}
-        {:else if workspace.manuscriptStructureMode()}
-          {#if loc.manuscriptOutlineTruncated}<p class="collection-loading" role="status">
-              {$ui("Outline includes the first {0} manuscripts.", MANUSCRIPT_OUTLINE_CAP)}
-            </p>{/if}
-          {#snippet manuscriptCollectionRow(node: OutlineNode, depth: number, hasParent: boolean)}
-            {@const entity = entityFromOutlineNode(node)}
-            {@const rowIcon = workspace.iconForEntityType(entity.entity_type)}
-            {@const expanded = loc.manuscriptExpanded.has(node.id)}
-            <div
-              class:selected={loc.selected?.id === entity.id}
-              class="collection-item"
-              style={`--outline-depth: ${depth}`}>
-              {#if node.children.length > 0}<button
-                  type="button"
-                  class="outline-toggle"
-                  aria-expanded={expanded}
-                  aria-label={expanded ? $ui("Collapse {0}", entity.name) : $ui("Expand {0}", entity.name)}
-                  onclick={() => loc.toggleManuscriptOutlineNode(node.id)}
-                  >{#if expanded}<ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" />{:else}<ChevronRight
-                      size={16}
-                      strokeWidth={1.8}
-                      aria-hidden="true" />{/if}</button
-                >{:else}<span class="outline-toggle-spacer" aria-hidden="true"></span>{/if}
-              <button
-                type="button"
-                class="collection-item-main"
-                data-collection-id={entity.id}
-                aria-current={loc.selected?.id === entity.id ? "true" : undefined}
-                onclick={(event) => void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
-                onauxclick={(event) => {
-                  if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
-                }}
-                onmousedown={(event) => {
-                  if (event.button === 1) event.preventDefault();
-                }}>
+          <div id={`${panelId}-match`} class="search-announcement" role="status">
+            {#if activeMatch}{$ui(
+                "{0}, {1}. {2} of {3} on this page. Enter to open.",
+                activeMatch.name,
+                workspace.entityTypeLabel(activeMatch.entity_type),
+                loc.searchIndex + 1,
+                loc.collectionPage.items.length,
+              )}
+            {:else if noMatches}{$ui("No matches.")}{/if}
+          </div>
+        {/snippet}
+        {#snippet collectionRow(entity: Entity, grouped: boolean)}
+          {@const subtitle =
+            grouped && loc.section !== "houses" ? rowContext[entity.id] : collectionRowSubtitle(entity)}
+          <div
+            class:flat-row={!grouped && loc.section === "lore"}
+            class:group-member={grouped}
+            class:selected={loc.selected?.id === entity.id}
+            class:search-match={activeMatch?.id === entity.id}
+            class="collection-item">
+            <button
+              type="button"
+              class="collection-item-main"
+              data-collection-id={entity.id}
+              aria-current={loc.selected?.id === entity.id ? "page" : undefined}
+              onclick={(event) => void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
+              onauxclick={(event) => {
+                if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
+              }}
+              onmousedown={(event) => {
+                if (event.button === 1) event.preventDefault();
+              }}>
+              {#if !grouped}
+                {@const rowIcon = workspace.iconForEntityType(entity.entity_type)}
                 <EntityGlyph
                   icon={rowIcon.icon}
                   iconColor={rowIcon.iconColor}
                   pluginId={rowIcon.pluginId}
                   size={16}
                   box={24} />
-                <span class="item-copy">
-                  <strong>{entity.name}</strong>
-                  {#if hasParent || node.children.length}<small>{outlineRoleLabel(node, hasParent)}</small>{/if}
-                </span>
-              </button>
-              <EntityRowActions
-                {focused}
-                entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
-                onOpen={() => void loc.selectEntity(entity)}
-                onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
-                onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
-                onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
-                onArchive={() => entityActions.archiveEntity(entity)}
-                contextHost=".collection-item" />
-            </div>
-          {/snippet}
-          {#snippet manuscriptOutlineTree(nodes: OutlineNode[], depth: number, hasParent: boolean)}
-            {#each nodes as node (node.id)}
-              {@render manuscriptCollectionRow(node, depth, hasParent)}
-              {#if node.children.length > 0 && loc.manuscriptExpanded.has(node.id)}
-                {@render manuscriptOutlineTree(node.children, depth + 1, true)}
               {/if}
-            {/each}
-          {/snippet}
-          {@render manuscriptOutlineTree(manuscriptOutlinePage().items, 0, false)}
-        {:else if loc.collectionQuery.viewMode === "grouped" && !searching}
-          {@const groups = workspace.collectionResult().groups ?? []}
-          {#each groups as group (group.type)}
-            {@const expanded = loc.groupExpanded(group.type, group.count, groups.length === 1)}
-            {@const containsSelection = loc.selected && (loc.selected.entity_type ?? "__uncategorized") === group.type}
-            {@const groupIcon = workspace.iconForEntityType(group.type === "__uncategorized" ? null : group.type)}
-            <div class="collection-group">
-              <button
-                type="button"
-                class="collection-group-header"
-                aria-expanded={expanded}
-                onclick={() => loc.toggleGroup(group.type, expanded)}
-                ><span class="group-chevron"
-                  >{#if expanded}<ChevronDown
-                      size={16}
-                      strokeWidth={1.8}
-                      aria-hidden="true" />{:else}<ChevronRight
-                      size={16}
-                      strokeWidth={1.8}
-                      aria-hidden="true" />{/if}</span
-                ><EntityGlyph
-                  icon={groupIcon.icon}
-                  iconColor={groupIcon.iconColor}
-                  pluginId={groupIcon.pluginId}
-                  size={16}
-                  box={24} /><strong>{group.label}</strong>
+              <span class="item-copy">
+                <strong>{entity.name}</strong>
+                {#if subtitle}<small>{subtitle}</small>{/if}
+              </span>
+              {#if loc.section === "timeline" && loc.selected?.id === entity.id}
+                <ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
+              {/if}
+            </button>
+            <EntityRowActions
+              {focused}
+              entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
+              openTree={loc.section === "houses" && entity.entity_type === HOUSE_TYPE}
+              onOpen={() => void loc.selectEntity(entity)}
+              onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
+              onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
+              onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
+              onArchive={() => entityActions.archiveEntity(entity)}
+              onOpenTree={() => void navigation.openHouseTree(entity)}
+              contextHost=".collection-item" />
+          </div>
+        {/snippet}
+        {#snippet collectionItems()}
+          {#if !noMatches && (selectedTypeHidden || outsideResults || (loc.collectionConfirmed && workspace.collectionIsEmpty() && loc.collectionQuery.excludedTypes.length))}
+            <div class="filter-notice" role="status">
+              {#if selectedTypeHidden}{$ui("The selected type is filtered out.")}
+              {:else if outsideResults}{$ui("The open entry is outside these results.")}
+              {:else}{$ui("No entries match these filters.")}{/if}
+              <button type="button" onclick={() => loc.clearCollectionFilters()}>{$ui("Clear filters")}</button>
+            </div>
+          {/if}
+          {#if loc.collectionError}
+            <p class="collection-error" role="alert">
+              {$nativeErrorText(loc.collectionError)}
+              <button type="button" class="quiet-button" onclick={() => loc.bumpCollectionRefresh()}
+                >{$ui("Retry")}</button>
+            </p>
+          {/if}
+          {#if loc.collectionLoading && loc.collectionPage.items.length === 0 && !workspace.manuscriptStructureMode()}<div
+              class="collection-loading"
+              role="status">
+              {$messages.workspace.loading(collectionLabel())}
+            </div>{:else if workspace.manuscriptStructureMode() && loc.manuscriptOutlineLoading && loc.manuscriptOutline.length === 0}<div
+              class="collection-loading"
+              role="status">
+              {$messages.workspace.loading(collectionLabel())}
+            </div>{:else if noMatches}
+            <EntityEmptyState
+              title={$messages.workspace.noMatches(collectionLabel())}
+              message={$ui("Try a different name or clear the search.")}>
+              {#snippet actions()}
+                <button
+                  type="button"
+                  class="quiet-button"
+                  onclick={() => {
+                    loc.setCollectionSearch("");
+                    loc.collectionPaneElement?.querySelector("input")?.focus();
+                  }}>{$ui("Clear search")}</button>
+              {/snippet}
+            </EntityEmptyState>
+          {:else if !loc.collectionError && workspace.collectionIsEmpty() && !loc.collectionQuery.excludedTypes.length}
+            {#if loc.section !== "maps"}
+              <EntityEmptyState title={$messages.workspace.empty(collectionLabel())} />
+            {/if}
+          {:else if workspace.manuscriptStructureMode()}
+            {#if loc.manuscriptOutlineTruncated}<p class="collection-loading" role="status">
+                {$ui("Outline includes the first {0} manuscripts.", MANUSCRIPT_OUTLINE_CAP)}
+              </p>{/if}
+            {#snippet manuscriptCollectionRow(node: OutlineNode, depth: number, hasParent: boolean)}
+              {@const entity = entityFromOutlineNode(node)}
+              {@const rowIcon = workspace.iconForEntityType(entity.entity_type)}
+              {@const expanded = loc.manuscriptExpanded.has(node.id)}
+              <div
+                class:selected={loc.selected?.id === entity.id}
+                class="collection-item"
+                style={`--outline-depth: ${depth}`}>
+                {#if node.children.length > 0}<button
+                    type="button"
+                    class="outline-toggle"
+                    aria-expanded={expanded}
+                    aria-label={expanded ? $ui("Collapse {0}", entity.name) : $ui("Expand {0}", entity.name)}
+                    onclick={() => loc.toggleManuscriptOutlineNode(node.id)}
+                    >{#if expanded}<ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" />{:else}<ChevronRight
+                        size={16}
+                        strokeWidth={1.8}
+                        aria-hidden="true" />{/if}</button
+                  >{:else}<span class="outline-toggle-spacer" aria-hidden="true"></span>{/if}
+                <button
+                  type="button"
+                  class="collection-item-main"
+                  data-collection-id={entity.id}
+                  aria-current={loc.selected?.id === entity.id ? "true" : undefined}
+                  onclick={(event) =>
+                    void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
+                  onauxclick={(event) => {
+                    if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
+                  }}
+                  onmousedown={(event) => {
+                    if (event.button === 1) event.preventDefault();
+                  }}>
+                  <EntityGlyph
+                    icon={rowIcon.icon}
+                    iconColor={rowIcon.iconColor}
+                    pluginId={rowIcon.pluginId}
+                    size={16}
+                    box={24} />
+                  <span class="item-copy">
+                    <strong>{entity.name}</strong>
+                    {#if hasParent || node.children.length}<small>{outlineRoleLabel(node, hasParent)}</small>{/if}
+                  </span>
+                </button>
+                <EntityRowActions
+                  {focused}
+                  entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
+                  onOpen={() => void loc.selectEntity(entity)}
+                  onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
+                  onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
+                  onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
+                  onArchive={() => entityActions.archiveEntity(entity)}
+                  contextHost=".collection-item" />
+              </div>
+            {/snippet}
+            {#snippet manuscriptOutlineTree(nodes: OutlineNode[], depth: number, hasParent: boolean)}
+              {#each nodes as node (node.id)}
+                {@render manuscriptCollectionRow(node, depth, hasParent)}
+                {#if node.children.length > 0 && loc.manuscriptExpanded.has(node.id)}
+                  {@render manuscriptOutlineTree(node.children, depth + 1, true)}
+                {/if}
+              {/each}
+            {/snippet}
+            {@render manuscriptOutlineTree(manuscriptOutlinePage().items, 0, false)}
+          {:else if loc.collectionQuery.viewMode === "grouped" && !searching}
+            {@const groups = workspace.collectionResult().groups ?? []}
+            {#each groups as group (group.type)}
+              {@const expanded = loc.groupExpanded(group.type, group.count, groups.length === 1)}
+              {@const containsSelection =
+                loc.selected && (loc.selected.entity_type ?? "__uncategorized") === group.type}
+              {@const groupIcon = workspace.iconForEntityType(group.type === "__uncategorized" ? null : group.type)}
+              <div class="collection-group">
+                <button
+                  type="button"
+                  class="collection-group-header"
+                  aria-expanded={expanded}
+                  onclick={() => loc.toggleGroup(group.type, expanded)}
+                  ><span class="group-chevron"
+                    >{#if expanded}<ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" />{:else}<ChevronRight
+                        size={16}
+                        strokeWidth={1.8}
+                        aria-hidden="true" />{/if}</span
+                  ><EntityGlyph
+                    icon={groupIcon.icon}
+                    iconColor={groupIcon.iconColor}
+                    pluginId={groupIcon.pluginId}
+                    size={16}
+                    box={24} /><strong>{group.label}</strong>
                   {#if containsSelection && !expanded}<span class="group-selection">{$ui("Selected")}</span>{/if}
                   <small>{group.count}</small></button>
-              {#if expanded}
-                {#each group.entities as entity (entity.id)}
-                  {@render collectionRow(entity, true)}
-                {/each}
-              {/if}
-            </div>
-          {/each}
-        {:else}
-          {#each loc.collectionPage.items as entity (entity.id)}
-            {@render collectionRow(entity, false)}
-          {/each}
-        {/if}
-      {/snippet}
-      {#snippet collectionFooter()}
-        {@const outline = workspace.manuscriptStructureMode() ? manuscriptOutlinePage() : null}
-        {@const page = outline ?? loc.collectionPage}
-        {@const loading = outline ? loc.manuscriptOutlineLoading : loc.collectionLoading}
-        {@const range = collectionPageRange(page, loc.collectionQuery.pageSize)}
-        {#if range}
-          <nav class="collection-pagination" aria-label={$messages.workspace.collectionPages}>
-            <button
-              type="button"
-              disabled={loc.collectionQuery.page === 0 || loading}
-              onclick={() => (loc.collectionQuery.page = Math.max(0, loc.collectionQuery.page - 1))}>{$messages.workspace.previous}</button>
-            <span>{range}</span>
-            <button
-              type="button"
-              disabled={!(outline?.hasMore ?? loc.collectionPage.has_more) || loading}
-              onclick={() => (loc.collectionQuery.page += 1)}>{$messages.workspace.next}</button>
-          </nav>
-        {/if}
-      {/snippet}
-      <CollectionPane
-        count={collectionHeadingCount()}
-        label={collectionLabel()}
-        singularLabel={loc.section === "lore" ? $ui("entry") : workspace.createLabel()}
-        viewMode={loc.collectionQuery.viewMode}
-        groupedAriaLabel={loc.section === "writing" && loc.writingView === "manuscripts"
-          ? $messages.workspace.groupedByStructure
-          : $messages.workspace.groupedByType}
-        allowOverflow={workspace.collectionIsEmpty()}
-        controls={collectionControls}
-        children={collectionItems}
-        footer={collectionFooter}
-        hidden={loc.mapSurfaceOpen || !loc.layout.collection}
-        bind:element={loc.collectionPaneElement}
-        bind:listElement={loc.collectionListElement}
-        onViewModeChange={(mode) => (loc.collectionQuery.viewMode = mode)}
-        onScroll={loc.rememberCollectionScroll} />
-      {#if !loc.mapSurfaceOpen && loc.layout.collection && loc.layout.resizable}<PaneResizeHandle
-          label={$messages.workspace.resizeCollection}
-          value={loc.activePaneDimensions().collectionWidth}
-          min={collectionPaneMin}
-          max={collectionPaneMax}
-          onResize={(delta) => loc.resizeWorkbenchPane("collection", delta)}
-          onReset={() => loc.resetWorkbenchPane("collection")} />{/if}
-
-      {#if languagePaneShown}
-        {#key loc.selected?.id ?? "language"}
-          {#key shownWebviewInstance}
-            <div class="language-mount" {@attach loc.trackLanguageMount}>
-              <SandboxView
-                pluginId="daena.language"
-                instanceId={shownWebviewInstance}
-                holdMount={shellNavigationBusy}
-                visible={webviewVisible}
-                viewId="language-workspace"
-                title={$ui("Language")}
-                entityId={loc.selected?.id}
-                moduleState={webviews.languageMountState(shownWebviewInstance)}
-                pooled
-                prepareMount={webviews.beginPooledLanguageMount}
-                onmounted={webviews.languageMounted} />
-            </div>
-          {/key}
-        {/key}
-      {:else if writingWebviewShown}
-        <div class="writing-content">
-          <!-- The webview draws over the content column, so the shell's messages sit above its slot, in flow. -->
-          {#if !loc.writingFullscreen && (error || projectDiagnostics.length > 0)}
-            <div class="writing-notices">
-              {#if projectDiagnostics.length > 0}<div class="project-diagnostics" role="alert">
-                  <span>{$nativeErrorText(projectDiagnostics[0])}</span>
-                  {#if loc.canRecoverWritingDraft}
-                    <button class="quiet-button" onclick={loc.savePendingWritingCopy}
-                      >{$ui("Save draft as recovery copy")}</button>
-                  {/if}
-                  <button class="quiet-button" onclick={() => void administration.importPortableCheckpoint()}
-                    >{$ui("Review portable files")}</button>
-                </div>{/if}
-              {#if error}<div class="writing-notice" role="alert" aria-live="assertive">
-                  <span>{$nativeErrorText(error)}</span><button aria-label={$ui("Dismiss")} onclick={() => (error = "")}
-                    ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-                </div>{/if}
-            </div>
-          {/if}
-          {#if loc.writingLoadStatus === "retry"}
-            <div class="writing-notice" role="status">{$ui("Reconnecting to the Writing editor…")}</div>
-          {/if}
-          {#key shownWebviewInstance}
-            <div class="writing-mount" {@attach loc.trackWritingMount}>
-              <SandboxView
-                pluginId="daena.writing"
-                instanceId={shownWebviewInstance}
-                holdMount={shellNavigationBusy}
-                visible={webviewVisible}
-                viewId="writing-workspace"
-                title={$ui("Writing")}
-                pooled
-                prepareMount={webviews.beginPooledWritingMount}
-                onmounted={webviews.writingMounted} />
-            </div>
-          {/key}
-        </div>
-      {:else if (loc.mapSurfaceOpen || loc.workbenchPaneVisibility.content) && !loc.writingEntrySelected}
-        <!-- A manuscript or reference page never gets the shell editor: it is the webview's, or nothing (see `writingEntrySelected`). -->
-        {#snippet contentPaneBody()}
-          {#if loc.section === "maps" && loc.sandboxView?.renderer === "maps" && loc.sandboxView.view}
-            {@const mapId = loc.selected?.entity_type === "daena.maps:world-map" ? loc.selected.id : null}
-            {@const mapState = mapId ? (loc.mapSaveStates[mapId] ?? null) : null}
-            {@const mapDetail = mapConflictDetail(mapState?.detail)}
-            <div class="map-editor-shell">
-              {#if loc.mapReconcileNotice || loc.mapPickNotice}
-                <div class="map-editor-notices">
-                  {#if loc.mapReconcileNotice}<span class="map-reconcile-notice">{loc.mapReconcileNotice}</span>{/if}
-                  {#if loc.mapPickNotice}
-                    <span role="status">{loc.mapPickNotice}</span>
-                    <button type="button" class="quiet-button" onclick={() => loc.cancelMapPick()}>{$ui("Cancel · Esc")}</button>
-                  {/if}
-                </div>
-              {/if}
-              <!-- The native editor handles its own conflicts. Only a provider that
-                   actually exported a recovery copy can offer to restore it. -->
-              {#if mapState?.status === "conflict" && mapDetail.path}
-                <div class="map-conflict-banner" role="alert">
-                  <div class="map-conflict-copy">
-                    <strong>{$ui("This map changed on disk while you were editing")}</strong>
-                    <p>{$ui("Your draft was not saved over it. A recovery copy was exported so nothing is lost.")}</p>
-                    <code>{mapDetail.path}</code>
-                  </div>
-                  <div class="map-conflict-actions">
-                    <button
-                      class="primary-button"
-                      type="button"
-                      disabled={loc.mapRecoveryBusy}
-                      onclick={loc.restoreMapDraft}>{loc.mapRecoveryBusy ? $ui("Restoring…") : $ui("Restore draft")}</button
-                    ><button class="quiet-button" type="button" onclick={loc.reloadMapOriginal}>{$ui("Reload original")}</button
-                    ><button class="quiet-button" type="button" onclick={dismissMapConflict}>{$ui("Keep editing")}</button>
-                  </div>
-                </div>
-              {/if}
-              <div class="map-surface">
-                {#if loc.mapsEditorMode === "canvas"}
-                  {#key loc.mapsEditorKey}
-                    <MapCanvas
-                      {focused}
-                      session={loc.vectorSession}
-                      canvas={loc.selected?.entity_type === "daena.maps:canvas" ? loc.selected : null}
-                      onback={closeMapEditor}
-                      onfullscreen={(enabled) => (loc.editorFullscreen = enabled)}
-                      onopen={(id) => void loc.openMapEntityFromLink(id)}
-                      onchanged={(entityId) => void loc.ctx.refreshAfterEntityMutation({ entityId })}
-                      onrepair={(linkId, mapId) => void loc.repairMapLink(linkId, mapId)}
-                      onsaved={async (canvas, maps) => {
-                        for (const item of [...maps, canvas]) entityActions.cacheCreatedMap(item);
-                        loc.bumpCollectionRefresh();
-                        loc.selected = canvas;
-                        await loc.loadSelectedState(canvas);
-                      }} />
-                  {/key}
-                {:else if loc.mapsEditorMode === "physical"}
-                  {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
-                    <PhysicalMapEditor
-                      {focused}
-                      session={loc.vectorSession}
-                      registerDraft={(read) => {
-                        loc.physicalDraft = read;
-                        return () => {
-                          if (loc.physicalDraft === read) loc.physicalDraft = null;
-                        };
-                      }}
-                      mapId={loc.mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
-                      onstate={(status, detail) => {
-                        if (!mapId) return;
-                        loc.mapSaveStates[mapId] = { status, detail };
-                      }}
-                      oncreated={async (map) => {
-                        entityActions.cacheCreatedMap(map);
-                        loc.selected = map;
-                        loc.mapsEditorKey = map.id;
-                        loc.mapsEditorMode = "vector";
-                        await loc.loadSelectedState(map);
-                      }}
-                      oncancel={closeMapEditor} />
-                  {/key}
-                {:else if loc.mapsEditorMode === "vector"}
-                  {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
-                    <NativeVectorMapEditor
-                      {focused}
-                      session={loc.vectorSession}
-                      mapName={loc.selected?.name}
-                      mapId={loc.mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
-                      picking={Boolean(loc.mapPickPending)}
-                      start={loc.mapsEditorKey.startsWith("draft-") ? loc.mapsVectorStart : "geojson"}
-                      focusLinkId={loc.mapFocusLinkId ?? undefined}
-                      focusFeatureId={loc.mapFocusFeatureId ?? undefined}
-                      oncancelpick={() => loc.cancelMapPick()}
-                      onrepair={(id) => void loc.repairMapLink(id)}
-                      onpick={(anchor) => void loc.applyMapPick(anchor)}
-                      onopen={(entityId) => void loc.openMapEntityFromLink(entityId)}
-                      onstate={(status, detail) => {
-                        if (status === "fullscreen") {
-                          loc.editorFullscreen =
-                            typeof detail === "object" &&
-                            detail !== null &&
-                            "enabled" in detail &&
-                            detail.enabled === true;
-                          return;
-                        }
-                        if (status === "back") {
-                          void loc.leavePluginView();
-                          return;
-                        }
-                        if (!mapId) return;
-                        loc.mapSaveStates[mapId] = { status, detail };
-                      }}
-                      oncreated={async (map) => {
-                        entityActions.cacheCreatedMap(map);
-                        loc.selected = map;
-                        loc.mapsEditorKey = map.id;
-                        loc.mapsEditorMode = "vector";
-                        await loc.loadSelectedState(map);
-                      }}
-                      oncancel={() => {
-                        void loc.leavePluginView();
-                      }} />
-                  {/key}
+                {#if expanded}
+                  {#each group.entities as entity (entity.id)}
+                    {@render collectionRow(entity, true)}
+                  {/each}
                 {/if}
               </div>
-            </div>
+            {/each}
           {:else}
-            <div class="editor-header entry-heading">
-              <div class="editor-title entry-title">
-                {#if loc.selected}<span class="panel-kicker">{workspace.entityTypeLabel(loc.selected.entity_type)}</span>{/if}
-                <div class="editor-title-row">
-                  <h2
-                    ondblclick={() => {
-                      if (loc.selected) void entityActions.openEntityEditDialog();
-                    }}
-                    title={loc.selected?.name}
-                    style={loc.selected ? "cursor:text" : undefined}>
-                    {loc.selected?.name ?? (loc.section === "maps" ? $ui("Choose a map") : $messages.workspace.chooseEntry)}
-                  </h2>
-                  {#if loc.selected}
-                    {#if loc.section === "houses" && loc.selected.entity_type === HOUSE_TYPE}
-                      {@const houseEntity = loc.selected}
-                      <button
-                        class="quiet-button editor-title-icon"
-                        type="button"
-                        aria-label={$ui("{0} for {1}", ENTITY_ACTIONS.openTree, houseEntity.name)}
-                        title={ENTITY_ACTIONS.openTree}
-                        onclick={() => void navigation.openHouseTree(houseEntity)}
-                        ><TreePine size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+            {#each loc.collectionPage.items as entity (entity.id)}
+              {@render collectionRow(entity, false)}
+            {/each}
+          {/if}
+        {/snippet}
+        {#snippet collectionFooter()}
+          {@const outline = workspace.manuscriptStructureMode() ? manuscriptOutlinePage() : null}
+          {@const page = outline ?? loc.collectionPage}
+          {@const loading = outline ? loc.manuscriptOutlineLoading : loc.collectionLoading}
+          {@const range = collectionPageRange(page, loc.collectionQuery.pageSize)}
+          {#if range}
+            <nav class="collection-pagination" aria-label={$messages.workspace.collectionPages}>
+              <button
+                type="button"
+                disabled={loc.collectionQuery.page === 0 || loading}
+                onclick={() => (loc.collectionQuery.page = Math.max(0, loc.collectionQuery.page - 1))}
+                >{$messages.workspace.previous}</button>
+              <span>{range}</span>
+              <button
+                type="button"
+                disabled={!(outline?.hasMore ?? loc.collectionPage.has_more) || loading}
+                onclick={() => (loc.collectionQuery.page += 1)}>{$messages.workspace.next}</button>
+            </nav>
+          {/if}
+        {/snippet}
+        <CollectionPane
+          count={collectionHeadingCount()}
+          label={collectionLabel()}
+          singularLabel={loc.section === "lore" ? $ui("entry") : workspace.createLabel()}
+          viewMode={loc.collectionQuery.viewMode}
+          groupedAriaLabel={loc.section === "writing" && loc.writingView === "manuscripts"
+            ? $messages.workspace.groupedByStructure
+            : $messages.workspace.groupedByType}
+          allowOverflow={workspace.collectionIsEmpty()}
+          controls={collectionControls}
+          children={collectionItems}
+          footer={collectionFooter}
+          hidden={loc.mapSurfaceOpen || !loc.layout.collection}
+          bind:element={loc.collectionPaneElement}
+          bind:listElement={loc.collectionListElement}
+          onViewModeChange={(mode) => (loc.collectionQuery.viewMode = mode)}
+          onScroll={loc.rememberCollectionScroll} />
+        {#if !loc.mapSurfaceOpen && loc.layout.collection && loc.layout.resizable}<PaneResizeHandle
+            label={$messages.workspace.resizeCollection}
+            value={loc.activePaneDimensions().collectionWidth}
+            min={collectionPaneMin}
+            max={collectionPaneMax}
+            onResize={(delta) => loc.resizeWorkbenchPane("collection", delta)}
+            onReset={() => loc.resetWorkbenchPane("collection")} />{/if}
+
+        {#if languagePaneShown}
+          {#key loc.selected?.id ?? "language"}
+            {#key shownWebviewInstance}
+              <div class="language-mount" {@attach loc.trackLanguageMount}>
+                <SandboxView
+                  pluginId="daena.language"
+                  instanceId={shownWebviewInstance}
+                  holdMount={shellNavigationBusy}
+                  visible={webviewVisible}
+                  viewId="language-workspace"
+                  title={$ui("Language")}
+                  entityId={loc.selected?.id}
+                  moduleState={webviews.languageMountState(shownWebviewInstance)}
+                  pooled
+                  prepareMount={webviews.beginPooledLanguageMount}
+                  onmounted={webviews.languageMounted} />
+              </div>
+            {/key}
+          {/key}
+        {:else if writingWebviewShown}
+          <div class="writing-content">
+            <!-- The webview draws over the content column, so the shell's messages sit above its slot, in flow. -->
+            {#if !loc.writingFullscreen && (error || projectDiagnostics.length > 0)}
+              <div class="writing-notices">
+                {#if projectDiagnostics.length > 0}<div class="project-diagnostics" role="alert">
+                    <span>{$nativeErrorText(projectDiagnostics[0])}</span>
+                    {#if loc.canRecoverWritingDraft}
+                      <button class="quiet-button" onclick={loc.savePendingWritingCopy}
+                        >{$ui("Save draft as recovery copy")}</button>
                     {/if}
-                  {/if}
-                </div>
-                {#if loc.selected && loc.section === "maps"}
-                  <button class="primary-button open-map" type="button" onclick={() => void loc.openSelectedMapEditor()}>
-                    {loc.selected.entity_type === "daena.maps:canvas" ? $ui("Open canvas") : $ui("Open map editor")}
-                  </button>
-                {/if}
-              </div>
-              <div class="editor-header-controls">
-                {#if loc.selected}
-                  <div class="document-actions">
-                    <DocumentMode
-                      mode={loc.documentMode}
-                      disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
-                      onChange={(mode) => void loc.setDocumentMode(mode)} />
-                    <div class="entry-tools">
-                      {#if workspace.workbenchSupportsInspector() && !loc.editorFullscreen}
-                        <DetailsToggle
-                          bind:element={detailsButton}
-                          open={loc.layout.inspector}
-                          onToggle={() => void showPanel("inspector")} />
-                      {/if}
-                      <EntryActions name={loc.selected.name} onEdit={() => void entityActions.openEntityEditDialog()}>
-                        <EntityArchiveAction
-                          entityName={loc.selected.name}
-                          busy={loc.entityMutation.busy}
-                          disabled={loc.selectedLoading || projectDiagnostics.length > 0}
-                          dangerClass="archive-command"
-                          onArchive={() => entityActions.archiveSelected()} />
-                      </EntryActions>
-                    </div>
+                    <button class="quiet-button" onclick={() => void administration.importPortableCheckpoint()}
+                      >{$ui("Review portable files")}</button>
                   </div>{/if}
-                <StatusSummary
-                  visible={Boolean(loc.selected)}
-                  loading={loc.selectedLoading}
-                  loadError={loc.selectedLoadError}
-                  saving={loc.isSaving}
-                  validationError={loc.saveValidation}
-                  saveError={loc.saveError}
-                  dirty={loc.hasUnsavedChanges}
-                  savedAt={loc.savedAt}
-                  onRetryLoad={() => void loc.reloadSelectedFromDisk()}
-                  onRetrySave={() => void loc.flushAutoSave()} />
+                {#if error}<div class="writing-notice" role="alert" aria-live="assertive">
+                    <span>{$nativeErrorText(error)}</span><button
+                      aria-label={$ui("Dismiss")}
+                      onclick={() => (error = "")}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+                  </div>{/if}
               </div>
-            </div>
-            {#if loc.selected}
-              {#if loc.selectedLoading}
-                <WorkbenchState
-                  kind="loading"
-                  title={$ui("Loading entry")}
-                  message={$ui("Reading the document, details, relationships, and assets.")} />
-              {:else if loc.selectedLoadError}
-                {#snippet retrySelectedLoad()}<button
-                    class="quiet-button"
-                    type="button"
-                    onclick={() => void loc.reloadSelectedFromDisk()}>{$messages.inspector.retry}</button
-                  >{/snippet}
-                <WorkbenchState
-                  kind="error"
-                  title={$ui("Entry unavailable")}
-                  message={$nativeErrorText(loc.selectedLoadError)}
-                  actions={retrySelectedLoad} />
-              {:else}
-                {@const activeConflict = loc.documentConflict}
-                {#if activeConflict}
-                  {#snippet conflictResolutionActions()}<div class="conflict-workbench-actions">
-                      {#if !activeConflict.diagnostics.length}<details class="conflict-compare">
-                          <summary>{$ui("Compare with the saved document and details")}</summary>
-                          <pre>{loc.conflictDiskBody}</pre>
-                          {#each loc.conflictPreview?.fields ?? [] as field (field.key)}
-                            <strong>{field.label}</strong>
-                            <pre>{field.value}</pre>
-                          {/each}
-                        </details>{/if}
-                      <div class="conflict-actions">
-                        <button class="quiet-button" type="button" onclick={loc.reloadConflict}>{$ui("Reload disk")}</button
-                        ><button
-                          class="quiet-button"
-                          type="button"
-                          onclick={loc.overwriteConflict}
-                          disabled={activeConflict.diagnostics.length > 0}>{$ui("Overwrite as new revision")}</button
-                        ><button class="quiet-button" type="button" onclick={loc.saveConflictRecoveryCopy}
-                          >{$ui("Save recovery copy")}</button>
-                      </div>
-                    </div>{/snippet}
-                  <WorkbenchState
-                    kind="conflict"
-                    compact
-                    title={activeConflict.diagnostics.length
-                      ? $ui("Canonical source needs attention")
-                      : $ui("This entry changed elsewhere")}
-                    message={activeConflict.diagnostics.length
-                      ? $nativeErrorText(activeConflict.diagnostics[0])
-                      : loc.conflictChanged
-                        ? $ui("The saved entry changed again. Review the updated document and details before overwriting.")
-                        : $ui("Your unsaved document and details are preserved. Choose how to reconcile them before saving.")}
-                    actions={conflictResolutionActions} />
+            {/if}
+            {#if loc.writingLoadStatus === "retry"}
+              <div class="writing-notice" role="status">{$ui("Reconnecting to the Writing editor…")}</div>
+            {/if}
+            {#key shownWebviewInstance}
+              <div class="writing-mount" {@attach loc.trackWritingMount}>
+                <SandboxView
+                  pluginId="daena.writing"
+                  instanceId={shownWebviewInstance}
+                  holdMount={shellNavigationBusy}
+                  visible={webviewVisible}
+                  viewId="writing-workspace"
+                  title={$ui("Writing")}
+                  pooled
+                  prepareMount={webviews.beginPooledWritingMount}
+                  onmounted={webviews.writingMounted} />
+              </div>
+            {/key}
+          </div>
+        {:else if (loc.mapSurfaceOpen || loc.workbenchPaneVisibility.content) && !loc.writingEntrySelected}
+          <!-- A manuscript or reference page never gets the shell editor: it is the webview's, or nothing (see `writingEntrySelected`). -->
+          {#snippet contentPaneBody()}
+            {#if loc.section === "maps" && loc.sandboxView?.renderer === "maps" && loc.sandboxView.view}
+              {@const mapId = loc.selected?.entity_type === "daena.maps:world-map" ? loc.selected.id : null}
+              {@const mapState = mapId ? (loc.mapSaveStates[mapId] ?? null) : null}
+              {@const mapDetail = mapConflictDetail(mapState?.detail)}
+              <div class="map-editor-shell">
+                {#if loc.mapReconcileNotice || loc.mapPickNotice}
+                  <div class="map-editor-notices">
+                    {#if loc.mapReconcileNotice}<span class="map-reconcile-notice">{loc.mapReconcileNotice}</span>{/if}
+                    {#if loc.mapPickNotice}
+                      <span role="status">{loc.mapPickNotice}</span>
+                      <button type="button" class="quiet-button" onclick={() => loc.cancelMapPick()}
+                        >{$ui("Cancel · Esc")}</button>
+                    {/if}
+                  </div>
                 {/if}
-                {#if loc.aiRewriteOpen}
-                  <div class="ai-rewrite-modal-backdrop">
-                    <div
-                      class="ai-rewrite-panel"
-                      role="dialog"
-                      aria-modal="true"
-                      aria-labelledby={`${panelId}-ai-rewrite-title`}
-                      tabindex="-1"
-                      onkeydown={(event) => {
-                        if (event.key === "Escape" && !event.defaultPrevented) loc.dismissAiRewrite();
-                      }}>
-                      <div class="ai-rewrite-heading">
-                        <div>
-                          <span class="panel-kicker">{aiProvider.name || $ui("AI provider")}</span><strong
-                            id={`${panelId}-ai-rewrite-title`}
-                            >{loc.aiCancelPending
-                              ? $ui("Cancelling request…")
-                              : loc.aiBusy
-                                ? loc.aiMode === "generate"
-                                  ? $ui("Generating text…")
-                                  : $ui("Rewriting selection…")
-                                : loc.aiReviewing
-                                  ? loc.aiMode === "generate"
-                                    ? $ui("Review generated text")
-                                    : $ui("Review rewrite")
-                                  : loc.aiMode === "generate"
-                                    ? $ui("Generate text")
-                                    : $ui("Rewrite selection")}</strong>
-                        </div>
-                      </div>
-                      {#if !loc.aiBusy}<label class="ai-instruction"
-                          >{$ui("Instruction")}<textarea
-                            rows="2"
-                            bind:value={loc.aiInstruction}
-                            disabled={loc.aiBusy}
-                            placeholder={$ui(
-                              "Tell {0} {1}",
-                              aiProvider.name || $ui("the AI provider"),
-                              loc.aiMode === "generate"
-                                ? $ui("what to write at the cursor")
-                                : $ui("how to rewrite the selection"),
-                            )}
-                          ></textarea
-                          ></label
-                        >{/if}
-                      <AiProposalPreview
-                        original={loc.aiSourceSelectionPlain}
-                        reviewing={loc.aiReviewing}
-                        bind:proposal={loc.aiPreviewOutput}
-                        streamText={loc.aiStreamText}
-                        progressMessage={loc.aiProgressMessage}
-                        busy={loc.aiBusy}
-                        cancelling={loc.aiCancelPending}
-                        onCancel={() => void loc.cancelAiRewrite()}
-                        onDiscard={loc.closeAiRewrite}
-                        onAccept={() => void loc.acceptAiRewrite()} />
-                      {#if !loc.aiBusy && loc.aiReviewing}
-                        {#if loc.aiPartial}<p role="status">{$ui("Partial draft · The request reached its time limit.")}</p>{/if}
-                        {#if loc.aiEvidence}<AiEvidenceInspector
-                            evidence={loc.aiEvidence}
-                            reader={loc.ctx.project} />{/if}
-                      {/if}
-                      {#if loc.aiReviewError}<p role="alert">{$ui(loc.aiReviewError)}</p>{/if}
-                      {#if !loc.aiBusy && loc.aiUsage}<p class="muted-note">
-                          {$ui(
-                            "Provider usage: {0} input + {1} output tokens.",
-                            loc.aiUsage.inputTokens,
-                            loc.aiUsage.outputTokens,
-                          )}
-                        </p>{/if}
-                      {#if !loc.aiBusy && loc.aiReviewing}<div class="ai-rewrite-actions">
-                          <button
-                            class="primary-button"
-                            type="button"
-                            disabled={loc.aiTextAccepting || !!validateAiProposal(loc.aiPreviewOutput)}
-                            onclick={() => void loc.acceptAiRewrite()}>{$ui("Accept proposal")}</button>
-                          <button
-                            class="quiet-button ai-retry-button"
-                            type="button"
-                            disabled={loc.aiTextAccepting}
-                            onclick={() => void loc.startAiRewrite()}>{$messages.inspector.retry}</button>
-                          <button class="quiet-button ai-discard-button" type="button" onclick={loc.closeAiRewrite}
-                            >{$ui("Discard")}</button>
-                        </div>
-                      {:else if !loc.aiBusy}<div class="ai-rewrite-actions">
-                          <button
-                            class="primary-button"
-                            type="button"
-                            disabled={(loc.aiMode === "rewrite" && !loc.aiSourceSelection.trim()) ||
-                              !loc.aiInstruction.trim()}
-                            onclick={() => void loc.startAiRewrite()}
-                            >{loc.aiMode === "generate" ? $ui("Generate text") : $ui("Generate rewrite")}</button>
-                          <button class="quiet-button" type="button" onclick={loc.closeAiRewrite}>{$ui("Cancel")}</button>
-                        </div>{/if}
+                <!-- The native editor handles its own conflicts. Only a provider that
+                   actually exported a recovery copy can offer to restore it. -->
+                {#if mapState?.status === "conflict" && mapDetail.path}
+                  <div class="map-conflict-banner" role="alert">
+                    <div class="map-conflict-copy">
+                      <strong>{$ui("This map changed on disk while you were editing")}</strong>
+                      <p>{$ui("Your draft was not saved over it. A recovery copy was exported so nothing is lost.")}</p>
+                      <code>{mapDetail.path}</code>
+                    </div>
+                    <div class="map-conflict-actions">
+                      <button
+                        class="primary-button"
+                        type="button"
+                        disabled={loc.mapRecoveryBusy}
+                        onclick={loc.restoreMapDraft}
+                        >{loc.mapRecoveryBusy ? $ui("Restoring…") : $ui("Restore draft")}</button
+                      ><button class="quiet-button" type="button" onclick={loc.reloadMapOriginal}
+                        >{$ui("Reload original")}</button
+                      ><button class="quiet-button" type="button" onclick={dismissMapConflict}
+                        >{$ui("Keep editing")}</button>
                     </div>
                   </div>
                 {/if}
-                {#if loc.documentMode === "read" && !activeConflict && !loc.documentBody.trim()}
-                  <EmptyArticle
-                    editable={!loc.archivingEntityId && !projectDiagnostics.length && !loc.aiBusy && !loc.aiRewriteOpen}
-                    onEdit={async () => {
-                      await loc.setDocumentMode("edit");
-                      await tick();
-                      loc.editorRef?.focusEditor();
-                    }} />
-                {:else if loc.documentMode === "read"}
-                  <MarkdownArticle
-                    markdown={loc.documentBody}
-                    entities={loc.referenceEntities}
-                    onOpenEntity={(id, intent) => {
-                      const target = entities.find((entity) => entity.id === id && !entity.deleted);
-                      if (target) void navigation.openEntityWithIntent(target, intent ?? "current");
-                      else if (loc.archivedReferences.some((entry) => entry.id === id))
-                        void navigation.openProjectCenterTab("archive");
-                    }} />
+                <div class="map-surface">
+                  {#if loc.mapsEditorMode === "canvas"}
+                    {#key loc.mapsEditorKey}
+                      <MapCanvas
+                        {focused}
+                        session={loc.vectorSession}
+                        canvas={loc.selected?.entity_type === "daena.maps:canvas" ? loc.selected : null}
+                        onback={closeMapEditor}
+                        onfullscreen={(enabled) => (loc.editorFullscreen = enabled)}
+                        onopen={(id) => void loc.openMapEntityFromLink(id)}
+                        onchanged={(entityId) => void loc.ctx.refreshAfterEntityMutation({ entityId })}
+                        onrepair={(linkId, mapId) => void loc.repairMapLink(linkId, mapId)}
+                        onsaved={async (canvas, maps) => {
+                          for (const item of [...maps, canvas]) entityActions.cacheCreatedMap(item);
+                          loc.bumpCollectionRefresh();
+                          loc.selected = canvas;
+                          await loc.loadSelectedState(canvas);
+                        }} />
+                    {/key}
+                  {:else if loc.mapsEditorMode === "physical"}
+                    {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
+                      <PhysicalMapEditor
+                        {focused}
+                        session={loc.vectorSession}
+                        registerDraft={(read) => {
+                          loc.physicalDraft = read;
+                          return () => {
+                            if (loc.physicalDraft === read) loc.physicalDraft = null;
+                          };
+                        }}
+                        mapId={loc.mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
+                        onstate={(status, detail) => {
+                          if (!mapId) return;
+                          loc.mapSaveStates[mapId] = { status, detail };
+                        }}
+                        oncreated={async (map) => {
+                          entityActions.cacheCreatedMap(map);
+                          loc.selected = map;
+                          loc.mapsEditorKey = map.id;
+                          loc.mapsEditorMode = "vector";
+                          await loc.loadSelectedState(map);
+                        }}
+                        oncancel={closeMapEditor} />
+                    {/key}
+                  {:else if loc.mapsEditorMode === "vector"}
+                    {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
+                      <NativeVectorMapEditor
+                        {focused}
+                        session={loc.vectorSession}
+                        mapName={loc.selected?.name}
+                        mapId={loc.mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
+                        picking={Boolean(loc.mapPickPending)}
+                        start={loc.mapsEditorKey.startsWith("draft-") ? loc.mapsVectorStart : "geojson"}
+                        focusLinkId={loc.mapFocusLinkId ?? undefined}
+                        focusFeatureId={loc.mapFocusFeatureId ?? undefined}
+                        oncancelpick={() => loc.cancelMapPick()}
+                        onrepair={(id) => void loc.repairMapLink(id)}
+                        onpick={(anchor) => void loc.applyMapPick(anchor)}
+                        onopen={(entityId) => void loc.openMapEntityFromLink(entityId)}
+                        onstate={(status, detail) => {
+                          if (status === "fullscreen") {
+                            loc.editorFullscreen =
+                              typeof detail === "object" &&
+                              detail !== null &&
+                              "enabled" in detail &&
+                              detail.enabled === true;
+                            return;
+                          }
+                          if (status === "back") {
+                            void loc.leavePluginView();
+                            return;
+                          }
+                          if (!mapId) return;
+                          loc.mapSaveStates[mapId] = { status, detail };
+                        }}
+                        oncreated={async (map) => {
+                          entityActions.cacheCreatedMap(map);
+                          loc.selected = map;
+                          loc.mapsEditorKey = map.id;
+                          loc.mapsEditorMode = "vector";
+                          await loc.loadSelectedState(map);
+                        }}
+                        oncancel={() => {
+                          void loc.leavePluginView();
+                        }} />
+                    {/key}
+                  {/if}
+                </div>
+              </div>
+            {:else}
+              <div class="editor-header entry-heading">
+                <div class="editor-title entry-title">
+                  {#if loc.selected}<span class="panel-kicker"
+                      >{workspace.entityTypeLabel(loc.selected.entity_type)}</span
+                    >{/if}
+                  <div class="editor-title-row">
+                    <h2
+                      ondblclick={() => {
+                        if (loc.selected) void entityActions.openEntityEditDialog();
+                      }}
+                      title={loc.selected?.name}
+                      style={loc.selected ? "cursor:text" : undefined}>
+                      {loc.selected?.name ??
+                        (loc.section === "maps" ? $ui("Choose a map") : $messages.workspace.chooseEntry)}
+                    </h2>
+                    {#if loc.selected}
+                      {#if loc.section === "houses" && loc.selected.entity_type === HOUSE_TYPE}
+                        {@const houseEntity = loc.selected}
+                        <button
+                          class="quiet-button editor-title-icon"
+                          type="button"
+                          aria-label={$ui("{0} for {1}", ENTITY_ACTIONS.openTree, houseEntity.name)}
+                          title={ENTITY_ACTIONS.openTree}
+                          onclick={() => void navigation.openHouseTree(houseEntity)}
+                          ><TreePine size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+                      {/if}
+                    {/if}
+                  </div>
+                  {#if loc.selected && loc.section === "maps"}
+                    <button
+                      class="primary-button open-map"
+                      type="button"
+                      onclick={() => void loc.openSelectedMapEditor()}>
+                      {loc.selected.entity_type === "daena.maps:canvas" ? $ui("Open canvas") : $ui("Open map editor")}
+                    </button>
+                  {/if}
+                </div>
+                <div class="editor-header-controls">
+                  {#if loc.selected}
+                    <div class="document-actions">
+                      <DocumentMode
+                        mode={loc.documentMode}
+                        disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
+                        onChange={(mode) => void loc.setDocumentMode(mode)} />
+                      <div class="entry-tools">
+                        {#if workspace.workbenchSupportsInspector() && !loc.editorFullscreen}
+                          <DetailsToggle
+                            bind:element={detailsButton}
+                            open={loc.layout.inspector}
+                            onToggle={() => void showPanel("inspector")} />
+                        {/if}
+                        <EntryActions name={loc.selected.name} onEdit={() => void entityActions.openEntityEditDialog()}>
+                          <EntityArchiveAction
+                            entityName={loc.selected.name}
+                            busy={loc.entityMutation.busy}
+                            disabled={loc.selectedLoading || projectDiagnostics.length > 0}
+                            dangerClass="archive-command"
+                            onArchive={() => entityActions.archiveSelected()} />
+                        </EntryActions>
+                      </div>
+                    </div>{/if}
+                  <StatusSummary
+                    visible={Boolean(loc.selected)}
+                    loading={loc.selectedLoading}
+                    loadError={loc.selectedLoadError}
+                    saving={loc.isSaving}
+                    validationError={loc.saveValidation}
+                    saveError={loc.saveError}
+                    dirty={loc.hasUnsavedChanges}
+                    savedAt={loc.savedAt}
+                    onRetryLoad={() => void loc.reloadSelectedFromDisk()}
+                    onRetrySave={() => void loc.flushAutoSave()} />
+                </div>
+              </div>
+              {#if loc.selected}
+                {#if loc.selectedLoading}
+                  <WorkbenchState
+                    kind="loading"
+                    title={$ui("Loading entry")}
+                    message={$ui("Reading the document, details, relationships, and assets.")} />
+                {:else if loc.selectedLoadError}
+                  {#snippet retrySelectedLoad()}<button
+                      class="quiet-button"
+                      type="button"
+                      onclick={() => void loc.reloadSelectedFromDisk()}>{$messages.inspector.retry}</button
+                    >{/snippet}
+                  <WorkbenchState
+                    kind="error"
+                    title={$ui("Entry unavailable")}
+                    message={$nativeErrorText(loc.selectedLoadError)}
+                    actions={retrySelectedLoad} />
                 {:else}
-                  {#key loc.selected?.id}
-                    <RichTextEditor
-                      embedded
-                      bind:this={loc.editorRef}
-                      value={loc.documentBody}
-                      {entities}
-                      referenceLabels={loc.archivedReferences}
-                      searchEntities={inspector.searchEntitiesPaged()}
-                      entityId={loc.selected?.id ?? null}
-                      defaultNamespace={primarySchemaNamespace(workspace.activeManifest()?.schemas, {
-                        entityType: loc.selected?.entity_type,
-                        fallback: workspace.activeModuleId(),
-                      })}
-                      editable={loc.archivingEntityId === null &&
-                        !loc.selectedLoading &&
-                        !loc.selectedLoadError &&
-                        projectDiagnostics.length === 0 &&
+                  {@const activeConflict = loc.documentConflict}
+                  {#if activeConflict}
+                    {#snippet conflictResolutionActions()}<div class="conflict-workbench-actions">
+                        {#if !activeConflict.diagnostics.length}<details class="conflict-compare">
+                            <summary>{$ui("Compare with the saved document and details")}</summary>
+                            <pre>{loc.conflictDiskBody}</pre>
+                            {#each loc.conflictPreview?.fields ?? [] as field (field.key)}
+                              <strong>{field.label}</strong>
+                              <pre>{field.value}</pre>
+                            {/each}
+                          </details>{/if}
+                        <div class="conflict-actions">
+                          <button class="quiet-button" type="button" onclick={loc.reloadConflict}
+                            >{$ui("Reload disk")}</button
+                          ><button
+                            class="quiet-button"
+                            type="button"
+                            onclick={loc.overwriteConflict}
+                            disabled={activeConflict.diagnostics.length > 0}>{$ui("Overwrite as new revision")}</button
+                          ><button class="quiet-button" type="button" onclick={loc.saveConflictRecoveryCopy}
+                            >{$ui("Save recovery copy")}</button>
+                        </div>
+                      </div>{/snippet}
+                    <WorkbenchState
+                      kind="conflict"
+                      compact
+                      title={activeConflict.diagnostics.length
+                        ? $ui("Canonical source needs attention")
+                        : $ui("This entry changed elsewhere")}
+                      message={activeConflict.diagnostics.length
+                        ? $nativeErrorText(activeConflict.diagnostics[0])
+                        : loc.conflictChanged
+                          ? $ui(
+                              "The saved entry changed again. Review the updated document and details before overwriting.",
+                            )
+                          : $ui(
+                              "Your unsaved document and details are preserved. Choose how to reconcile them before saving.",
+                            )}
+                      actions={conflictResolutionActions} />
+                  {/if}
+                  {#if loc.aiRewriteOpen}
+                    <div class="ai-rewrite-modal-backdrop">
+                      <div
+                        class="ai-rewrite-panel"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby={`${panelId}-ai-rewrite-title`}
+                        tabindex="-1"
+                        onkeydown={(event) => {
+                          if (event.key === "Escape" && !event.defaultPrevented) loc.dismissAiRewrite();
+                        }}>
+                        <div class="ai-rewrite-heading">
+                          <div>
+                            <span class="panel-kicker">{aiProvider.name || $ui("AI provider")}</span><strong
+                              id={`${panelId}-ai-rewrite-title`}
+                              >{loc.aiCancelPending
+                                ? $ui("Cancelling request…")
+                                : loc.aiBusy
+                                  ? loc.aiMode === "generate"
+                                    ? $ui("Generating text…")
+                                    : $ui("Rewriting selection…")
+                                  : loc.aiReviewing
+                                    ? loc.aiMode === "generate"
+                                      ? $ui("Review generated text")
+                                      : $ui("Review rewrite")
+                                    : loc.aiMode === "generate"
+                                      ? $ui("Generate text")
+                                      : $ui("Rewrite selection")}</strong>
+                          </div>
+                        </div>
+                        {#if !loc.aiBusy}<label class="ai-instruction"
+                            >{$ui("Instruction")}<textarea
+                              rows="2"
+                              bind:value={loc.aiInstruction}
+                              disabled={loc.aiBusy}
+                              placeholder={$ui(
+                                "Tell {0} {1}",
+                                aiProvider.name || $ui("the AI provider"),
+                                loc.aiMode === "generate"
+                                  ? $ui("what to write at the cursor")
+                                  : $ui("how to rewrite the selection"),
+                              )}></textarea
+                            ></label
+                          >{/if}
+                        <AiProposalPreview
+                          original={loc.aiSourceSelectionPlain}
+                          reviewing={loc.aiReviewing}
+                          bind:proposal={loc.aiPreviewOutput}
+                          streamText={loc.aiStreamText}
+                          progressMessage={loc.aiProgressMessage}
+                          busy={loc.aiBusy}
+                          cancelling={loc.aiCancelPending}
+                          onCancel={() => void loc.cancelAiRewrite()}
+                          onDiscard={loc.closeAiRewrite}
+                          onAccept={() => void loc.acceptAiRewrite()} />
+                        {#if !loc.aiBusy && loc.aiReviewing}
+                          {#if loc.aiPartial}<p role="status">
+                              {$ui("Partial draft · The request reached its time limit.")}
+                            </p>{/if}
+                          {#if loc.aiEvidence}<AiEvidenceInspector
+                              evidence={loc.aiEvidence}
+                              reader={loc.ctx.project} />{/if}
+                        {/if}
+                        {#if loc.aiReviewError}<p role="alert">{$ui(loc.aiReviewError)}</p>{/if}
+                        {#if !loc.aiBusy && loc.aiUsage}<p class="muted-note">
+                            {$ui(
+                              "Provider usage: {0} input + {1} output tokens.",
+                              loc.aiUsage.inputTokens,
+                              loc.aiUsage.outputTokens,
+                            )}
+                          </p>{/if}
+                        {#if !loc.aiBusy && loc.aiReviewing}<div class="ai-rewrite-actions">
+                            <button
+                              class="primary-button"
+                              type="button"
+                              disabled={loc.aiTextAccepting || !!validateAiProposal(loc.aiPreviewOutput)}
+                              onclick={() => void loc.acceptAiRewrite()}>{$ui("Accept proposal")}</button>
+                            <button
+                              class="quiet-button ai-retry-button"
+                              type="button"
+                              disabled={loc.aiTextAccepting}
+                              onclick={() => void loc.startAiRewrite()}>{$messages.inspector.retry}</button>
+                            <button class="quiet-button ai-discard-button" type="button" onclick={loc.closeAiRewrite}
+                              >{$ui("Discard")}</button>
+                          </div>
+                        {:else if !loc.aiBusy}<div class="ai-rewrite-actions">
+                            <button
+                              class="primary-button"
+                              type="button"
+                              disabled={(loc.aiMode === "rewrite" && !loc.aiSourceSelection.trim()) ||
+                                !loc.aiInstruction.trim()}
+                              onclick={() => void loc.startAiRewrite()}
+                              >{loc.aiMode === "generate" ? $ui("Generate text") : $ui("Generate rewrite")}</button>
+                            <button class="quiet-button" type="button" onclick={loc.closeAiRewrite}
+                              >{$ui("Cancel")}</button>
+                          </div>{/if}
+                      </div>
+                    </div>
+                  {/if}
+                  {#if loc.documentMode === "read" && !activeConflict && !loc.documentBody.trim()}
+                    <EmptyArticle
+                      editable={!loc.archivingEntityId &&
+                        !projectDiagnostics.length &&
                         !loc.aiBusy &&
                         !loc.aiRewriteOpen}
-                      fullscreen={loc.editorFullscreen}
-                      aiEnabled={projectInfo?.aiEnabled ?? false}
-                      aiTemplates={aiPromptTemplates.filter((template) => template.kind === "editor")}
-                      onChange={loc.updateDocumentBody}
-                      onSelectionChange={loc.setAiSelection}
-                      onAiRequest={loc.openAiAction}
-                      onSaveRequest={() => void loc.flushAutoSave()}
-                      onFullscreenChange={loc.setEditorFullscreen}
-                      placeholder={loc.section === "writing" && loc.selected?.entity_type?.startsWith("daena.writing:")
-                        ? $ui("Write this {0}…", workspace.entityTypeLabel(loc.selected.entity_type))
-                        : loc.section === "maps"
-                          ? $ui("Describe this map and the world it contains…")
-                          : $messages.workspace.writeEntry} />
-                  {/key}
+                      onEdit={async () => {
+                        await loc.setDocumentMode("edit");
+                        await tick();
+                        loc.editorRef?.focusEditor();
+                      }} />
+                  {:else if loc.documentMode === "read"}
+                    <MarkdownArticle
+                      markdown={loc.documentBody}
+                      entities={loc.referenceEntities}
+                      onOpenEntity={(id, intent) => {
+                        const target = entities.find((entity) => entity.id === id && !entity.deleted);
+                        if (target) void navigation.openEntityWithIntent(target, intent ?? "current");
+                        else if (loc.archivedReferences.some((entry) => entry.id === id))
+                          void navigation.openProjectCenterTab("archive");
+                      }} />
+                  {:else}
+                    {#key loc.selected?.id}
+                      <RichTextEditor
+                        embedded
+                        bind:this={loc.editorRef}
+                        value={loc.documentBody}
+                        {entities}
+                        referenceLabels={loc.archivedReferences}
+                        searchEntities={inspector.searchEntitiesPaged()}
+                        entityId={loc.selected?.id ?? null}
+                        defaultNamespace={primarySchemaNamespace(workspace.activeManifest()?.schemas, {
+                          entityType: loc.selected?.entity_type,
+                          fallback: workspace.activeModuleId(),
+                        })}
+                        editable={loc.archivingEntityId === null &&
+                          !loc.selectedLoading &&
+                          !loc.selectedLoadError &&
+                          projectDiagnostics.length === 0 &&
+                          !loc.aiBusy &&
+                          !loc.aiRewriteOpen}
+                        fullscreen={loc.editorFullscreen}
+                        aiEnabled={projectInfo?.aiEnabled ?? false}
+                        aiTemplates={aiPromptTemplates.filter((template) => template.kind === "editor")}
+                        onChange={loc.updateDocumentBody}
+                        onSelectionChange={loc.setAiSelection}
+                        onAiRequest={loc.openAiAction}
+                        onSaveRequest={() => void loc.flushAutoSave()}
+                        onFullscreenChange={loc.setEditorFullscreen}
+                        placeholder={loc.section === "writing" &&
+                        loc.selected?.entity_type?.startsWith("daena.writing:")
+                          ? $ui("Write this {0}…", workspace.entityTypeLabel(loc.selected.entity_type))
+                          : loc.section === "maps"
+                            ? $ui("Describe this map and the world it contains…")
+                            : $messages.workspace.writeEntry} />
+                    {/key}
+                  {/if}
+                  {#if loc.entityMutation.phase !== "idle"}
+                    <div class="editor-footer">
+                      <MutationStatus
+                        snapshot={loc.entityMutation.snapshot}
+                        onRetry={() => void entityActions.archiveSelected()}
+                        onReload={() => void entityActions.reloadEntityEditFromServer()}
+                        onReviewDraft={() => loc.entityMutation.reset()} />
+                    </div>
+                  {/if}
                 {/if}
-                {#if loc.entityMutation.phase !== "idle"}
-                  <div class="editor-footer">
-                    <MutationStatus
-                      snapshot={loc.entityMutation.snapshot}
-                      onRetry={() => void entityActions.archiveSelected()}
-                      onReload={() => void entityActions.reloadEntityEditFromServer()}
-                      onReviewDraft={() => loc.entityMutation.reset()} />
-                  </div>
-                {/if}
+              {:else}
+                <WorkbenchState
+                  kind="empty"
+                  message={loc.section === "maps"
+                    ? $ui("Select a map from the list to open it and read its notes.")
+                    : $ui("Select an entry from the list to open it.")} />
               {/if}
-            {:else}
-              <WorkbenchState
-                kind="empty"
-                message={loc.section === "maps"
-                  ? $ui("Select a map from the list to open it and read its notes.")
-                  : $ui("Select an entry from the list to open it.")} />
             {/if}
-          {/if}
-        {/snippet}
-        <ContentPane
-          fullscreen={loc.editorFullscreen}
-          mapEditorActive={loc.section === "maps" &&
-            loc.sandboxView?.renderer === "maps" &&
-            Boolean(loc.sandboxView.view)}
-          bind:element={loc.contentPaneElement}
-          children={contentPaneBody} />
-      {/if}
+          {/snippet}
+          <ContentPane
+            fullscreen={loc.editorFullscreen}
+            mapEditorActive={loc.section === "maps" &&
+              loc.sandboxView?.renderer === "maps" &&
+              Boolean(loc.sandboxView.view)}
+            bind:element={loc.contentPaneElement}
+            children={contentPaneBody} />
+        {/if}
 
-      {#if !loc.mapSurfaceOpen && loc.layout.resizable && loc.layout.inspector && workspace.workbenchSupportsInspector()}<PaneResizeHandle
-          label={$messages.workspace.resizeInspector}
-          value={loc.activePaneDimensions().inspectorWidth}
-          min={inspectorPaneMin}
-          max={inspectorPaneMax}
-          direction={-1}
-          onResize={(delta) => loc.resizeWorkbenchPane("inspector", delta)}
-          onReset={() => loc.resetWorkbenchPane("inspector")} />{/if}
+        {#if !loc.mapSurfaceOpen && loc.layout.resizable && loc.layout.inspector && workspace.workbenchSupportsInspector()}<PaneResizeHandle
+            label={$messages.workspace.resizeInspector}
+            value={loc.activePaneDimensions().inspectorWidth}
+            min={inspectorPaneMin}
+            max={inspectorPaneMax}
+            direction={-1}
+            onResize={(delta) => loc.resizeWorkbenchPane("inspector", delta)}
+            onReset={() => loc.resetWorkbenchPane("inspector")} />{/if}
 
-      {#if (loc.layout.inspector || loc.fieldsDialogOpen) && workspace.workbenchSupportsInspector() && loc.selected}
-        {@const inspectedEntity = loc.selected}
-        {#snippet inspectorBody()}
-          <InspectorOverview
-            typeLabel={workspace.entityTypeLabel(inspectedEntity.entity_type)}
-            entityName={inspectedEntity.name}
-            chips={inspector.entityFieldsTabs()}
-            aiEnabled={Boolean(projectInfo?.aiEnabled && inspector.emptyInspectorDefinitions().length)}
-            aiBusy={loc.aiFieldFillBusy}
-            onFillAi={() => void loc.fillAiFields()}
-            onOpenTab={inspector.openFieldsDialog}
-            notice={fieldsNotice}
-            details={inspectorDetails} />
-        {/snippet}
-        {#snippet fieldsNotice()}
-          {#if loc.aiFieldFillOpen}<section class="inspector-ai-fill">
-              <div class="inspector-ai-fill-heading">
-                <strong>{loc.aiFieldFillBusy ? $ui("Finding field suggestions…") : $ui("Review field suggestions")}</strong
-                ><button
-                  disabled={loc.aiFieldAccepting}
-                  class="quiet-button"
-                  type="button"
-                  onclick={loc.closeAiFieldFill}>{loc.aiFieldFillBusy ? $ui("Cancel") : $ui("Close")}</button>
-              </div>
-              {#if !loc.aiFieldFillBusy && loc.aiFieldEvidence && Object.keys(loc.aiFieldSuggestions).length}
-                <AiEvidenceInspector evidence={loc.aiFieldEvidence} reader={loc.ctx.project} />
-              {/if}
-              {#if loc.aiFieldFillBusy}<p>{$ui("Using this entry and related project context.")}</p>{:else if loc.aiFieldError}<p
-                  role="alert">
-                  {$ui(loc.aiFieldError)}
-                </p>{:else if Object.keys(loc.aiFieldSuggestions).length === 0}<p>
-                  {$ui("No suggestions are available.")}
-                </p>{:else}{#each Object.entries(loc.aiFieldSuggestions) as [key, suggestion]}{@const definition =
-                    workspace.definitions().find((candidate) => candidate.key === key)}
-                  <div class="inspector-ai-suggestion">
-                    <div class="inspector-ai-suggestion-heading">
-                      <strong>{definition?.label ?? key}</strong><button
-                        disabled={loc.aiFieldAccepting}
-                        type="button"
-                        class={`inspector-ai-confidence confidence-${suggestionConfidenceTone(suggestion.confidence)}`}
-                        aria-label={$ui(
-                          "{0} confidence{1}",
-                          suggestionConfidenceLabel(suggestion.confidence),
-                          suggestion.rationale ? $ui(". Show reasoning") : "",
-                        )}
-                        >{suggestionConfidenceLabel(suggestion.confidence)}{#if suggestion.rationale}<span
-                            class="inspector-ai-reasoning"
-                            role="tooltip">{suggestion.rationale}</span
-                          >{/if}</button>
-                    </div>
-                    <span>{inspector.suggestionDisplayValue(key, suggestion)}</span>
-                    <div>
-                      <button
-                        disabled={loc.aiFieldAccepting}
-                        class="quiet-button"
-                        type="button"
-                        onclick={() => loc.acceptAiFieldSuggestion(key)}>{$ui("Accept")}</button
-                      ><button
-                        disabled={loc.aiFieldAccepting}
-                        class="quiet-button"
-                        type="button"
-                        onclick={() => loc.discardAiFieldSuggestion(key)}>{$ui("Discard")}</button>
-                    </div>
-                  </div>{/each}{/if}
-              {#if !loc.aiFieldFillBusy}<div class="inspector-ai-fill-actions">
-                  {#if Object.keys(loc.aiFieldSuggestions).length > 0}<button
-                      disabled={loc.aiFieldAccepting}
-                      class="primary-button"
-                      type="button"
-                      onclick={() => void loc.acceptAllAiFieldSuggestions()}>{$ui("Accept all")}</button
-                    >{/if}<button
+        {#if (loc.layout.inspector || loc.fieldsDialogOpen) && workspace.workbenchSupportsInspector() && loc.selected}
+          {@const inspectedEntity = loc.selected}
+          {#snippet inspectorBody()}
+            <InspectorOverview
+              typeLabel={workspace.entityTypeLabel(inspectedEntity.entity_type)}
+              entityName={inspectedEntity.name}
+              chips={inspector.entityFieldsTabs()}
+              aiEnabled={Boolean(projectInfo?.aiEnabled && inspector.emptyInspectorDefinitions().length)}
+              aiBusy={loc.aiFieldFillBusy}
+              onFillAi={() => void loc.fillAiFields()}
+              onOpenTab={inspector.openFieldsDialog}
+              notice={fieldsNotice}
+              details={inspectorDetails} />
+          {/snippet}
+          {#snippet fieldsNotice()}
+            {#if loc.aiFieldFillOpen}<section class="inspector-ai-fill">
+                <div class="inspector-ai-fill-heading">
+                  <strong
+                    >{loc.aiFieldFillBusy ? $ui("Finding field suggestions…") : $ui("Review field suggestions")}</strong
+                  ><button
                     disabled={loc.aiFieldAccepting}
                     class="quiet-button"
                     type="button"
-                    onclick={() => void loc.fillAiFields()}>{$messages.inspector.retry}</button>
-                </div>{/if}
-            </section>{/if}
-        {/snippet}
-        {#snippet inspectorDetails()}
-          {#if inspector.hasDetailsSection()}
-            <InspectorSection
-              title={$messages.inspector.details}
-              count={inspector.propertyDefinitions().length + inspector.chronologyDateDefinitions().length}>
-              {#if reversedDateRange(loc.fields.birth, loc.fields.death)}<p class="chronology-warning" role="alert">
-                  {$ui("Death is earlier than birth. Check these dates unless this is intentional.")}
-                </p>{/if}
-              {#if inspector.hasChronologySection()}
-                <section class="inspector-section inspector-section-plain">
-                  <h3>{$ui("Chronology")}</h3>
-                  {#if inspector.eraRelationshipDefinition()}
-                    {@const eraField = inspector.eraRelationshipDefinition()!}
-                    <div class="property-field">
-                      <span>{inspector.fieldLabel(eraField)}</span>
-                      <RelationshipPicker
-                        field={eraField}
-                        search={inspector.searchEntitiesPaged(eraField)}
-                        resolveSelected={inspector.resolveSelectedEntities}
-                        selectedIds={inspector.selectedRelationshipIds(eraField)}
-                        placeholder={$ui("Search eras…")}
-                        onChange={(ids) => void loc.updateRelationshipField(eraField, ids)} />
-                    </div>
-                  {/if}
-                  {#each loc.inspectorChronologyWarnings as warning}
-                    <p class="chronology-warning" role="status">{$ui(warning)}</p>
-                  {/each}
-                  {#each inspector.chronologyDateDefinitions() as definition}
-                    <InspectorDateField
-                      label={inspector.fieldLabel(definition)}
-                      fieldKey={definition.key}
-                      value={loc.fields[definition.key]}
-                      editorOpen={Boolean(loc.dateEditorOpen[definition.key])}
-                      editorKey={`${loc.selected?.id ?? ""}:${definition.key}`}
-                      calendar={inspector.definitionForDateField(definition.key)}
-                      calendars={inspector.worldCalendars() as any}
-                      selectedCalendarId={inspector.selectedCalendarId(definition.key)}
-                      required={Boolean(definition.required)}
-                      onChange={(next) => loc.updateInspectorDateField(definition.key, next)}
-                      onClear={() => loc.clearDateField(definition.key)}
-                      onSelectCalendar={(id) => loc.setDateCalendar(definition.key, id)}
-                      onOpen={() => loc.openDateEditor(definition.key)} />
-                  {/each}
-                </section>
-              {/if}
-              {#if inspector.propertyDefinitions().length > 0}
-                <section class="inspector-section inspector-section-plain">
-                  <h3>{$messages.inspector.properties}</h3>
-                  {#each inspector.propertyDefinitions() as definition}{#if definition.type === "date"}<InspectorDateField
+                    onclick={loc.closeAiFieldFill}>{loc.aiFieldFillBusy ? $ui("Cancel") : $ui("Close")}</button>
+                </div>
+                {#if !loc.aiFieldFillBusy && loc.aiFieldEvidence && Object.keys(loc.aiFieldSuggestions).length}
+                  <AiEvidenceInspector evidence={loc.aiFieldEvidence} reader={loc.ctx.project} />
+                {/if}
+                {#if loc.aiFieldFillBusy}<p>
+                    {$ui("Using this entry and related project context.")}
+                  </p>{:else if loc.aiFieldError}<p role="alert">
+                    {$ui(loc.aiFieldError)}
+                  </p>{:else if Object.keys(loc.aiFieldSuggestions).length === 0}<p>
+                    {$ui("No suggestions are available.")}
+                  </p>{:else}{#each Object.entries(loc.aiFieldSuggestions) as [key, suggestion]}{@const definition =
+                      workspace.definitions().find((candidate) => candidate.key === key)}
+                    <div class="inspector-ai-suggestion">
+                      <div class="inspector-ai-suggestion-heading">
+                        <strong>{definition?.label ?? key}</strong><button
+                          disabled={loc.aiFieldAccepting}
+                          type="button"
+                          class={`inspector-ai-confidence confidence-${suggestionConfidenceTone(suggestion.confidence)}`}
+                          aria-label={$ui(
+                            "{0} confidence{1}",
+                            suggestionConfidenceLabel(suggestion.confidence),
+                            suggestion.rationale ? $ui(". Show reasoning") : "",
+                          )}
+                          >{suggestionConfidenceLabel(suggestion.confidence)}{#if suggestion.rationale}<span
+                              class="inspector-ai-reasoning"
+                              role="tooltip">{suggestion.rationale}</span
+                            >{/if}</button>
+                      </div>
+                      <span>{inspector.suggestionDisplayValue(key, suggestion)}</span>
+                      <div>
+                        <button
+                          disabled={loc.aiFieldAccepting}
+                          class="quiet-button"
+                          type="button"
+                          onclick={() => loc.acceptAiFieldSuggestion(key)}>{$ui("Accept")}</button
+                        ><button
+                          disabled={loc.aiFieldAccepting}
+                          class="quiet-button"
+                          type="button"
+                          onclick={() => loc.discardAiFieldSuggestion(key)}>{$ui("Discard")}</button>
+                      </div>
+                    </div>{/each}{/if}
+                {#if !loc.aiFieldFillBusy}<div class="inspector-ai-fill-actions">
+                    {#if Object.keys(loc.aiFieldSuggestions).length > 0}<button
+                        disabled={loc.aiFieldAccepting}
+                        class="primary-button"
+                        type="button"
+                        onclick={() => void loc.acceptAllAiFieldSuggestions()}>{$ui("Accept all")}</button
+                      >{/if}<button
+                      disabled={loc.aiFieldAccepting}
+                      class="quiet-button"
+                      type="button"
+                      onclick={() => void loc.fillAiFields()}>{$messages.inspector.retry}</button>
+                  </div>{/if}
+              </section>{/if}
+          {/snippet}
+          {#snippet inspectorDetails()}
+            {#if inspector.hasDetailsSection()}
+              <InspectorSection
+                title={$messages.inspector.details}
+                count={inspector.propertyDefinitions().length + inspector.chronologyDateDefinitions().length}>
+                {#if reversedDateRange(loc.fields.birth, loc.fields.death)}<p class="chronology-warning" role="alert">
+                    {$ui("Death is earlier than birth. Check these dates unless this is intentional.")}
+                  </p>{/if}
+                {#if inspector.hasChronologySection()}
+                  <section class="inspector-section inspector-section-plain">
+                    <h3>{$ui("Chronology")}</h3>
+                    {#if inspector.eraRelationshipDefinition()}
+                      {@const eraField = inspector.eraRelationshipDefinition()!}
+                      <div class="property-field">
+                        <span>{inspector.fieldLabel(eraField)}</span>
+                        <RelationshipPicker
+                          field={eraField}
+                          search={inspector.searchEntitiesPaged(eraField)}
+                          resolveSelected={inspector.resolveSelectedEntities}
+                          selectedIds={inspector.selectedRelationshipIds(eraField)}
+                          placeholder={$ui("Search eras…")}
+                          onChange={(ids) => void loc.updateRelationshipField(eraField, ids)} />
+                      </div>
+                    {/if}
+                    {#each loc.inspectorChronologyWarnings as warning}
+                      <p class="chronology-warning" role="status">{$ui(warning)}</p>
+                    {/each}
+                    {#each inspector.chronologyDateDefinitions() as definition}
+                      <InspectorDateField
                         label={inspector.fieldLabel(definition)}
                         fieldKey={definition.key}
                         value={loc.fields[definition.key]}
@@ -2346,101 +2409,148 @@ function observePanel(panel: HTMLElement) {
                         onChange={(next) => loc.updateInspectorDateField(definition.key, next)}
                         onClear={() => loc.clearDateField(definition.key)}
                         onSelectCalendar={(id) => loc.setDateCalendar(definition.key, id)}
-                        onOpen={() => loc.openDateEditor(definition.key)} />{:else}<label class="property-field">
-                        <span
-                          >{inspector.fieldLabel(definition)}{#if definition.required}<b>*</b>{/if}</span
-                        >{#if definition.type === "boolean"}<input
-                            type="checkbox"
-                            aria-required={Boolean(definition.required)}
-                            checked={fieldInputValue(definition, loc.fields[definition.key]) === true}
-                            onchange={(event) =>
-                              loc.updateField(definition, event)} />{:else if definition.type === "number"}
-                          {@const population = loc.selected?.entity_type === "daena.lore:place" && definition.key === "population"}
-                          <input
-                            type="number"
-                            min={population ? 0 : undefined}
-                            aria-invalid={population && !!loc.populationProblem}
-                            aria-required={Boolean(definition.required)}
-                            value={fieldInputValue(definition, loc.fields[definition.key])}
-                            placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
-                            oninput={population ? (event) => loc.updateField(definition, event) : undefined}
-                            onchange={population ? undefined : (event) => loc.updateField(definition, event)} />
-                          {#if population && loc.populationProblem}
-                            <small role="alert">{$ui(loc.populationProblem)}</small>
-                          {/if}
-                        {:else if definition.type === "enum" && definition.options?.length}<select
-                            aria-required={Boolean(definition.required)}
-                            multiple={definition.multiple ?? false}
-                            value={definition.multiple
-                              ? Array.isArray(loc.fields[definition.key])
-                                ? loc.fields[definition.key]
-                                : []
-                              : String(loc.fields[definition.key] ?? "")}
-                            onchange={(event) => loc.updateField(definition, event)}
-                            >{#each definition.options ?? [] as option}<option value={option}>{$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + option, option)}</option
-                              >{/each}</select
-                          >{:else if (definition as any).type === "oneof"}<select
-                            aria-required={Boolean(definition.required)}
-                            value={String(loc.fields[definition.key] ?? "")}
-                            onchange={(event) => loc.updateField(definition, event)}
-                            ><option value="">{$messages.inspector.chooseField(inspector.fieldLabel(definition))}</option
-                            >{#each definition.options ?? [] as option}<option value={option}>{$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + option, option)}</option>{/each}
-                            {#each (definition as any).oneOf ?? [] as variant}
-                              {#each variant.options ?? [] as opt}<option value={opt}>{$manifestText(workspace.activeManifest()?.id, "variant", definition.key, variant.label)}: {$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + opt, opt)}</option
+                        onOpen={() => loc.openDateEditor(definition.key)} />
+                    {/each}
+                  </section>
+                {/if}
+                {#if inspector.propertyDefinitions().length > 0}
+                  <section class="inspector-section inspector-section-plain">
+                    <h3>{$messages.inspector.properties}</h3>
+                    {#each inspector.propertyDefinitions() as definition}{#if definition.type === "date"}<InspectorDateField
+                          label={inspector.fieldLabel(definition)}
+                          fieldKey={definition.key}
+                          value={loc.fields[definition.key]}
+                          editorOpen={Boolean(loc.dateEditorOpen[definition.key])}
+                          editorKey={`${loc.selected?.id ?? ""}:${definition.key}`}
+                          calendar={inspector.definitionForDateField(definition.key)}
+                          calendars={inspector.worldCalendars() as any}
+                          selectedCalendarId={inspector.selectedCalendarId(definition.key)}
+                          required={Boolean(definition.required)}
+                          onChange={(next) => loc.updateInspectorDateField(definition.key, next)}
+                          onClear={() => loc.clearDateField(definition.key)}
+                          onSelectCalendar={(id) => loc.setDateCalendar(definition.key, id)}
+                          onOpen={() => loc.openDateEditor(definition.key)} />{:else}<label class="property-field">
+                          <span
+                            >{inspector.fieldLabel(definition)}{#if definition.required}<b>*</b>{/if}</span
+                          >{#if definition.type === "boolean"}<input
+                              type="checkbox"
+                              aria-required={Boolean(definition.required)}
+                              checked={fieldInputValue(definition, loc.fields[definition.key]) === true}
+                              onchange={(event) =>
+                                loc.updateField(definition, event)} />{:else if definition.type === "number"}
+                            {@const population =
+                              loc.selected?.entity_type === "daena.lore:place" && definition.key === "population"}
+                            <input
+                              type="number"
+                              min={population ? 0 : undefined}
+                              aria-invalid={population && !!loc.populationProblem}
+                              aria-required={Boolean(definition.required)}
+                              value={fieldInputValue(definition, loc.fields[definition.key])}
+                              placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
+                              oninput={population ? (event) => loc.updateField(definition, event) : undefined}
+                              onchange={population ? undefined : (event) => loc.updateField(definition, event)} />
+                            {#if population && loc.populationProblem}
+                              <small role="alert">{$ui(loc.populationProblem)}</small>
+                            {/if}
+                          {:else if definition.type === "enum" && definition.options?.length}<select
+                              aria-required={Boolean(definition.required)}
+                              multiple={definition.multiple ?? false}
+                              value={definition.multiple
+                                ? Array.isArray(loc.fields[definition.key])
+                                  ? loc.fields[definition.key]
+                                  : []
+                                : String(loc.fields[definition.key] ?? "")}
+                              onchange={(event) => loc.updateField(definition, event)}
+                              >{#each definition.options ?? [] as option}<option value={option}
+                                  >{$manifestText(
+                                    workspace.activeManifest()?.id,
+                                    "option",
+                                    definition.key + "/" + option,
+                                    option,
+                                  )}</option
+                                >{/each}</select
+                            >{:else if (definition as any).type === "oneof"}<select
+                              aria-required={Boolean(definition.required)}
+                              value={String(loc.fields[definition.key] ?? "")}
+                              onchange={(event) => loc.updateField(definition, event)}
+                              ><option value=""
+                                >{$messages.inspector.chooseField(inspector.fieldLabel(definition))}</option
+                              >{#each definition.options ?? [] as option}<option value={option}
+                                  >{$manifestText(
+                                    workspace.activeManifest()?.id,
+                                    "option",
+                                    definition.key + "/" + option,
+                                    option,
+                                  )}</option
                                 >{/each}
-                            {/each}</select
-                          >{:else}<input
-                            type="text"
-                            aria-required={Boolean(definition.required)}
-                            value={fieldInputValue(definition, loc.fields[definition.key])}
-                            placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
-                            oninput={(event) => loc.updateField(definition, event)} />{/if}
-                      </label>{/if}{/each}
-                </section>
-              {/if}
-              {#if inspector.hasCalendarEditorSection()}
-                <section class="inspector-section inspector-section-plain">
-                  <CalendarEditor
-                    bind:this={loc.calendarEditor}
-                    askLeave={(canSave) => draftLeaveDialog({
-                      title: $ui("Unsaved changes · {0}", $ui("Configure calendar")),
-                      message: $ui("Discarding restores the saved calendar configuration."),
-                      discardLabel: $ui("Discard changes"),
-                      saveLabel: canSave ? $ui("Save") : undefined,
-                    })}
-                    context={workspace.contextFor("timeline")}
-                    entityId={inspectedEntity.id as UUID}
-                    onsaved={(definition) => {
-                      if (loc.selected) {
-                        calendarCache.setDefinition(loc.selected.id, definition);
-                        inspector.syncCalendarCacheState();
-                      }
-                    }}
-                    onOpenEra={(eraId) => {
-                      const entity = entities.find((candidate) => candidate.id === eraId);
-                      if (entity) void loc.selectEntity(entity);
-                    }}
-                    onEraCreated={(created) => {
-                      void entityActions.refreshAfterEntityMutation({ entityId: created.id }).then(() =>
-                        loc.selectEntity({
-                          id: created.id,
-                          name: created.name,
-                          entity_type: created.type,
-                          deleted: created.deleted,
-                          created_at: created.createdAt,
-                          updated_at: created.updatedAt,
-                          revision: created.revision,
-                        }),
-                      );
-                    }} />
-                </section>
-              {/if}
-            </InspectorSection>
-          {/if}
-        {/snippet}
-        {#snippet fieldsRelationships()}
-          <div class="fields-tab">
-            {#snippet inspectorRelationshipField(definition: FieldDefinition)}<section
+                              {#each (definition as any).oneOf ?? [] as variant}
+                                {#each variant.options ?? [] as opt}<option value={opt}
+                                    >{$manifestText(
+                                      workspace.activeManifest()?.id,
+                                      "variant",
+                                      definition.key,
+                                      variant.label,
+                                    )}: {$manifestText(
+                                      workspace.activeManifest()?.id,
+                                      "option",
+                                      definition.key + "/" + opt,
+                                      opt,
+                                    )}</option
+                                  >{/each}
+                              {/each}</select
+                            >{:else}<input
+                              type="text"
+                              aria-required={Boolean(definition.required)}
+                              value={fieldInputValue(definition, loc.fields[definition.key])}
+                              placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
+                              oninput={(event) => loc.updateField(definition, event)} />{/if}
+                        </label>{/if}{/each}
+                  </section>
+                {/if}
+                {#if inspector.hasCalendarEditorSection()}
+                  <section class="inspector-section inspector-section-plain">
+                    <CalendarEditor
+                      bind:this={loc.calendarEditor}
+                      askLeave={(canSave) =>
+                        draftLeaveDialog({
+                          title: $ui("Unsaved changes · {0}", $ui("Configure calendar")),
+                          message: $ui("Discarding restores the saved calendar configuration."),
+                          discardLabel: $ui("Discard changes"),
+                          saveLabel: canSave ? $ui("Save") : undefined,
+                        })}
+                      context={workspace.contextFor("timeline")}
+                      entityId={inspectedEntity.id as UUID}
+                      onsaved={(definition) => {
+                        if (loc.selected) {
+                          calendarCache.setDefinition(loc.selected.id, definition);
+                          inspector.syncCalendarCacheState();
+                        }
+                      }}
+                      onOpenEra={(eraId) => {
+                        const entity = entities.find((candidate) => candidate.id === eraId);
+                        if (entity) void loc.selectEntity(entity);
+                      }}
+                      onEraCreated={(created) => {
+                        void entityActions.refreshAfterEntityMutation({ entityId: created.id }).then(() =>
+                          loc.selectEntity({
+                            id: created.id,
+                            name: created.name,
+                            entity_type: created.type,
+                            deleted: created.deleted,
+                            created_at: created.createdAt,
+                            updated_at: created.updatedAt,
+                            revision: created.revision,
+                          }),
+                        );
+                      }} />
+                  </section>
+                {/if}
+              </InspectorSection>
+            {/if}
+          {/snippet}
+          {#snippet fieldsRelationships()}
+            <div class="fields-tab">
+              {#snippet inspectorRelationshipField(definition: FieldDefinition)}<section
                   class="inspector-section inspector-section-plain relationship-field-section">
                   <RelationshipPicker
                     field={definition}
@@ -2462,33 +2572,54 @@ function observePanel(panel: HTMLElement) {
                             {@const relDefinition = inspector.definitionForRelationship(relationship) ?? definition}
                             {@const summary = inspector.relationshipMetadataSummary(relationship, relDefinition)}
                             {@const otherId = inspector.relationshipOtherId(definition, relationship)}
-                            {@const type = loc.referenceEntities.find((entry) => entry.id === otherId)?.entity_type ?? null}
+                            {@const type =
+                              loc.referenceEntities.find((entry) => entry.id === otherId)?.entity_type ?? null}
                             {@const glyph = workspace.iconForEntityType(type)}
                             <div class="relationship-detail-row">
                               <button
                                 type="button"
                                 class="relationship-detail-copy related-item-trigger"
                                 data-entity-id={inspector.relationshipOtherId(definition, relationship)}
-                                aria-label={$ui("Preview {0}", inspector.relationshipTargetName(relationship, definition))}>
-                                <EntityGlyph icon={glyph.icon} iconColor={glyph.iconColor} pluginId={glyph.pluginId} size={18} box={24} />
+                                aria-label={$ui(
+                                  "Preview {0}",
+                                  inspector.relationshipTargetName(relationship, definition),
+                                )}>
+                                <EntityGlyph
+                                  icon={glyph.icon}
+                                  iconColor={glyph.iconColor}
+                                  pluginId={glyph.pluginId}
+                                  size={18}
+                                  box={24} />
                                 <strong>{inspector.relationshipRowTitle(relationship, definition)}</strong>
-                                <small>{workspace.entityTypeLabel(type)}{#if summary} · {summary}{/if}</small>
+                                <small
+                                  >{workspace.entityTypeLabel(type)}{#if summary}
+                                    · {summary}{/if}</small>
                               </button>
                               <div class="relationship-detail-actions">
                                 {#if relDefinition.metadataFields?.length}
                                   <button
-                                    class="relationship-details-button" disabled={busy}
+                                    class="relationship-details-button"
+                                    disabled={busy}
                                     type="button"
-                                    aria-label={$ui("Edit details for {0} to {1}", inspector.fieldLabel(definition), inspector.relationshipTargetName(relationship, definition))}
+                                    aria-label={$ui(
+                                      "Edit details for {0} to {1}",
+                                      inspector.fieldLabel(definition),
+                                      inspector.relationshipTargetName(relationship, definition),
+                                    )}
                                     onclick={(event) => {
                                       event.currentTarget.focus();
                                       inspector.openRelationshipMetadata(relationship);
                                     }}>{$ui("Edit details")}</button>
                                 {/if}
                                 <button
-                                  class="relationship-remove-button" disabled={busy}
+                                  class="relationship-remove-button"
+                                  disabled={busy}
                                   type="button"
-                                  aria-label={$ui("Unlink {0} from {1}", inspector.relationshipTargetName(relationship, definition), inspector.fieldLabel(definition))}
+                                  aria-label={$ui(
+                                    "Unlink {0} from {1}",
+                                    inspector.relationshipTargetName(relationship, definition),
+                                    inspector.fieldLabel(definition),
+                                  )}
                                   onclick={() => void inspector.confirmRemoveRelationship(definition, relationship)}
                                   >{$ui("Unlink")}</button>
                               </div>
@@ -2514,179 +2645,187 @@ function observePanel(panel: HTMLElement) {
                     )}{/each}
                 </InspectorSection>
               {/each}
-          </div>
-        {/snippet}
-        {#snippet fieldsProfile()}
-          <div class="fields-tab">
-            {#if loc.selected && inspector.canEditLoreProfile(loc.selected.entity_type) && projectInfo?.root}
-              <ProfileEditor
-                search={inspector.searchEntitiesPaged()}
-                projectId={projectInfo.root}
-                entityId={loc.selected.id}
-                entityName={loc.selected.name}
-                entityType={loc.selected.entity_type}
-                entityTypeOptions={inspector.loreProfileEntityTypeOptions()}
-                bind:open={loc.profileEditorOpen} />
-            {/if}
-            {#if loc.selected && inspector.isTimelineEventEntity(loc.selected.entity_type) && projectInfo?.root}
-              <section class="inspector-section inspector-section-plain">
-                <h3>{$ui("Profile Changes")}</h3>
-                <ProfileEventChanges
-                  bind:this={profileChanges}
-                  projectId={projectInfo.root}
-                  eventId={loc.selected.id}
-                  eventDate={loc.fields.startsAt}
-                  ownerTypes={inspector.loreProfileOwnerTypes()}
-                  search={inspector.searchEntitiesPaged()} />
-              </section>
-            {/if}
-          </div>
-        {/snippet}
-        {#snippet fieldsAssets()}
-          <div class="fields-tab">
-            <section class="inspector-section inspector-section-plain">
-              <div class="section-title">
-                <h3>{$messages.inspector.attachedFiles}</h3>
-                <span>{loc.assets.length}</span>
-              </div>
-              <button class="drop-zone" type="button" onclick={loc.attachAsset}
-                ><span><Plus size={16} strokeWidth={1.8} aria-hidden="true" /></span><strong
-                  >{$messages.inspector.attachFile}</strong
-                ><small>{$messages.inspector.copiedToProject}</small></button
-              >{#each loc.assets as asset (asset.id)}<button
-                  type="button"
-                  class:asset-main={asset.role === "profile"}
-                  class="asset-row asset-row-button"
-                  onclick={() => loc.openAssetDialog(asset)}
-                  disabled={loc.assetBusyId === asset.id}
-                  aria-label={$ui("Edit {0}", asset.filename)}>
-                  <span class="asset-icon" aria-hidden="true">{asset.role === "profile" ? "◆" : "□"}</span>
-                  <div class="asset-details">
-                    <strong>{asset.filename}</strong><small
-                      >{$ui(
-                        "{0} KB · {1} · {2}",
-                        Math.max(1, Math.round(asset.size / 1024)),
-                        asset.reference_scope === "project" ? $ui("Project references allowed") : $ui("Entity only"),
-                        asset.mime_type,
-                      )}</small
-                    >{#if asset.role === "profile"}<span class="asset-role">{$messages.inspector.mainFile}</span>{/if}
-                  </div>
-                  <span class="asset-row-edit-hint" aria-hidden="true">{$ui("Edit →")}</span>
-                </button>{/each}
-            </section>
-          </div>
-        {/snippet}
-        {#snippet fieldsBacklinks()}
-          <div class="fields-tab">
-            <div class="section-title">
-              <h3>{$messages.inspector.backlinks}</h3>
-              {#if loc.documentBacklinks}<span>{inspector.backlinkRelationships().length + loc.documentBacklinks.length}</span>{/if}
             </div>
-            {#if loc.documentBacklinksError}
-              <p role="alert">{$nativeErrorText(loc.documentBacklinksError)}</p>
-            {:else if !loc.documentBacklinks}
-              <p role="status">{$ui("Loading…")}</p>
-            {/if}
-            {#if inspector.backlinkRelationships().length === 0 && loc.documentBacklinks?.length === 0}<p class="inspector-group-empty">
-                {$messages.inspector.noBacklinks}
-              </p>{:else}<div class="relationship-detail-list backlink-list" aria-label={$messages.inspector.backlinks}>
-                {#each loc.documentBacklinks ?? [] as source (source.id)}
-                  <div class="relationship-detail-row">
-                    <button
-                      type="button"
-                      class="relationship-detail-copy related-item-trigger"
-                      data-entity-id={source.id}
-                      aria-label={$ui("Preview {0}", source.name)}>
-                      <strong>{source.name}</strong><small>{workspace.entityTypeLabel(source.entity_type)} · {$ui("Document link")}</small>
-                    </button>
-                  </div>
-                {/each}
-                {#each inspector.backlinkRelationships() as relationship (relationship.id)}<div
-                    class="relationship-detail-row">
-                    <button
-                      type="button"
-                      class="relationship-detail-copy related-item-trigger"
-                      data-entity-id={relationship.source_id}
-                      aria-label={$ui("Preview {0}", inspector.relationshipSourceName(relationship))}>
-                      <strong>{inspector.relationshipSourceName(relationship)}</strong><small
-                        >{workspace.entityTypeLabel(
-                          entities.find((entity) => entity.id === relationship.source_id)?.entity_type ?? null,
-                        )} · {$schemaLabels.relationship(relationship.relationship_type)}</small>
-                    </button>
-                  </div>{/each}
-              </div>{/if}
-          </div>
-        {/snippet}
-        {#snippet fieldsMaps()}
-          <div class="fields-tab">
-            <section
-              class="inspector-section inspector-section-plain map-contribution"
-              aria-label={$ui("Maps contribution")}>
-              <div class="section-title">
-                <h3>{$messages.inspector.maps}</h3>
-                <span>{loc.mapLocations.filter((item) => item.resolution !== "unresolved").length}</span>
-              </div>
-              {#if loc.mapLocations.length === 0}<p class="inspector-group-empty">{$ui("No map links yet.")}</p>{:else}{#each loc.mapLocations as location (location.id)}<div class="map-location-row">
-                    <div>
-                      <strong>{location.label || location.role}</strong><small
-                        >{location.role} · {location.mapName ||
-                          $ui("Unavailable map")}{#if location.resolution === "unresolved"}
-                          · <span class="map-unresolved-badge">{$ui("Unresolved")}</span>{/if}</small>
+          {/snippet}
+          {#snippet fieldsProfile()}
+            <div class="fields-tab">
+              {#if loc.selected && inspector.canEditLoreProfile(loc.selected.entity_type) && projectInfo?.root}
+                <ProfileEditor
+                  search={inspector.searchEntitiesPaged()}
+                  projectId={projectInfo.root}
+                  entityId={loc.selected.id}
+                  entityName={loc.selected.name}
+                  entityType={loc.selected.entity_type}
+                  entityTypeOptions={inspector.loreProfileEntityTypeOptions()}
+                  bind:open={loc.profileEditorOpen} />
+              {/if}
+              {#if loc.selected && inspector.isTimelineEventEntity(loc.selected.entity_type) && projectInfo?.root}
+                <section class="inspector-section inspector-section-plain">
+                  <h3>{$ui("Profile Changes")}</h3>
+                  <ProfileEventChanges
+                    bind:this={profileChanges}
+                    projectId={projectInfo.root}
+                    eventId={loc.selected.id}
+                    eventDate={loc.fields.startsAt}
+                    ownerTypes={inspector.loreProfileOwnerTypes()}
+                    search={inspector.searchEntitiesPaged()} />
+                </section>
+              {/if}
+            </div>
+          {/snippet}
+          {#snippet fieldsAssets()}
+            <div class="fields-tab">
+              <section class="inspector-section inspector-section-plain">
+                <div class="section-title">
+                  <h3>{$messages.inspector.attachedFiles}</h3>
+                  <span>{loc.assets.length}</span>
+                </div>
+                <button class="drop-zone" type="button" onclick={loc.attachAsset}
+                  ><span><Plus size={16} strokeWidth={1.8} aria-hidden="true" /></span><strong
+                    >{$messages.inspector.attachFile}</strong
+                  ><small>{$messages.inspector.copiedToProject}</small></button
+                >{#each loc.assets as asset (asset.id)}<button
+                    type="button"
+                    class:asset-main={asset.role === "profile"}
+                    class="asset-row asset-row-button"
+                    onclick={() => loc.openAssetDialog(asset)}
+                    disabled={loc.assetBusyId === asset.id}
+                    aria-label={$ui("Edit {0}", asset.filename)}>
+                    <span class="asset-icon" aria-hidden="true">{asset.role === "profile" ? "◆" : "□"}</span>
+                    <div class="asset-details">
+                      <strong>{asset.filename}</strong><small
+                        >{$ui(
+                          "{0} KB · {1} · {2}",
+                          Math.max(1, Math.round(asset.size / 1024)),
+                          asset.reference_scope === "project" ? $ui("Project references allowed") : $ui("Entity only"),
+                          asset.mime_type,
+                        )}</small
+                      >{#if asset.role === "profile"}<span class="asset-role">{$messages.inspector.mainFile}</span>{/if}
                     </div>
-                    <div>
-                      {#if location.resolution === "unresolved"}<span
-                          class="map-unresolved-note"
-                          title={$ui("The map feature this link pointed to was removed or renumbered.")}
-                          >{$ui("Feature missing")}</span
-                        >{:else}<button
+                    <span class="asset-row-edit-hint" aria-hidden="true">{$ui("Edit →")}</span>
+                  </button>{/each}
+              </section>
+            </div>
+          {/snippet}
+          {#snippet fieldsBacklinks()}
+            <div class="fields-tab">
+              <div class="section-title">
+                <h3>{$messages.inspector.backlinks}</h3>
+                {#if loc.documentBacklinks}<span
+                    >{inspector.backlinkRelationships().length + loc.documentBacklinks.length}</span
+                  >{/if}
+              </div>
+              {#if loc.documentBacklinksError}
+                <p role="alert">{$nativeErrorText(loc.documentBacklinksError)}</p>
+              {:else if !loc.documentBacklinks}
+                <p role="status">{$ui("Loading…")}</p>
+              {/if}
+              {#if inspector.backlinkRelationships().length === 0 && loc.documentBacklinks?.length === 0}<p
+                  class="inspector-group-empty">
+                  {$messages.inspector.noBacklinks}
+                </p>{:else}<div
+                  class="relationship-detail-list backlink-list"
+                  aria-label={$messages.inspector.backlinks}>
+                  {#each loc.documentBacklinks ?? [] as source (source.id)}
+                    <div class="relationship-detail-row">
+                      <button
+                        type="button"
+                        class="relationship-detail-copy related-item-trigger"
+                        data-entity-id={source.id}
+                        aria-label={$ui("Preview {0}", source.name)}>
+                        <strong>{source.name}</strong><small
+                          >{workspace.entityTypeLabel(source.entity_type)} · {$ui("Document link")}</small>
+                      </button>
+                    </div>
+                  {/each}
+                  {#each inspector.backlinkRelationships() as relationship (relationship.id)}<div
+                      class="relationship-detail-row">
+                      <button
+                        type="button"
+                        class="relationship-detail-copy related-item-trigger"
+                        data-entity-id={relationship.source_id}
+                        aria-label={$ui("Preview {0}", inspector.relationshipSourceName(relationship))}>
+                        <strong>{inspector.relationshipSourceName(relationship)}</strong><small
+                          >{workspace.entityTypeLabel(
+                            entities.find((entity) => entity.id === relationship.source_id)?.entity_type ?? null,
+                          )} · {$schemaLabels.relationship(relationship.relationship_type)}</small>
+                      </button>
+                    </div>{/each}
+                </div>{/if}
+            </div>
+          {/snippet}
+          {#snippet fieldsMaps()}
+            <div class="fields-tab">
+              <section
+                class="inspector-section inspector-section-plain map-contribution"
+                aria-label={$ui("Maps contribution")}>
+                <div class="section-title">
+                  <h3>{$messages.inspector.maps}</h3>
+                  <span>{loc.mapLocations.filter((item) => item.resolution !== "unresolved").length}</span>
+                </div>
+                {#if loc.mapLocations.length === 0}<p class="inspector-group-empty">
+                    {$ui("No map links yet.")}
+                  </p>{:else}{#each loc.mapLocations as location (location.id)}<div class="map-location-row">
+                      <div>
+                        <strong>{location.label || location.role}</strong><small
+                          >{location.role} · {location.mapName ||
+                            $ui("Unavailable map")}{#if location.resolution === "unresolved"}
+                            · <span class="map-unresolved-badge">{$ui("Unresolved")}</span>{/if}</small>
+                      </div>
+                      <div>
+                        {#if location.resolution === "unresolved"}<span
+                            class="map-unresolved-note"
+                            title={$ui("The map feature this link pointed to was removed or renumbered.")}
+                            >{$ui("Feature missing")}</span
+                          >{:else}<button
+                            class="quiet-button"
+                            type="button"
+                            onclick={() => void loc.openMapLocation(location)}>{$ui("Show on map")}</button
+                          >{/if}<button
                           class="quiet-button"
                           type="button"
-                          onclick={() => void loc.openMapLocation(location)}>{$ui("Show on map")}</button
-                        >{/if}<button
-                        class="quiet-button"
-                        type="button"
-                        onclick={() => void inspector.editMapLocation(location)}>{$messages.workspace.edit}</button
-                      ><button
-                        class="quiet-button"
-                        type="button"
-                        onclick={() => void inspector.rebindMapLocation(location)}>{$ui("Rebind")}</button
-                      ><button
-                        class="quiet-button"
-                        type="button"
-                        onclick={() => void inspector.unlinkMapLocation(location)}>{$ui("Unlink")}</button>
-                    </div>
-                  </div>{/each}{/if}
-            </section>
-          </div>
-        {/snippet}
-        {#if loc.layout.inspector}<InspectorPane
-            loading={loc.selectedLoading}
-            error={loc.selectedLoadError}
-            onDismiss={loc.layout.covered ? dismissPanel : undefined}
-            bind:element={loc.inspectorPaneElement}
-            children={inspectorBody}
-            onRetry={() => void loc.reloadSelectedFromDisk()} />{/if}
-        {#if loc.fieldsDialogOpen}
-          <EntityFieldsDialog
-            entities={loc.referenceEntities}
-            isMac={workspace.isMac()}
-            onOpenEntity={navigation.openEntityWithIntent}
-            title={inspectedEntity.name}
-            subtitle={workspace.entityTypeLabel(inspectedEntity.entity_type)}
-            tabs={inspector.entityFieldsTabs()}
-            bind:activeTab={loc.fieldsDialogTab}
-            relationships={fieldsRelationships}
-            profile={fieldsProfile}
-            beforeLeaveProfile={profileChanges ? () => profileChanges!.canLeave() : undefined}
-            assets={fieldsAssets}
-            maps={fieldsMaps}
-            backlinks={fieldsBacklinks}
-            onClose={() => (loc.fieldsDialogOpen = false)} />
+                          onclick={() => void inspector.editMapLocation(location)}>{$messages.workspace.edit}</button
+                        ><button
+                          class="quiet-button"
+                          type="button"
+                          onclick={() => void inspector.rebindMapLocation(location)}>{$ui("Rebind")}</button
+                        ><button
+                          class="quiet-button"
+                          type="button"
+                          onclick={() => void inspector.unlinkMapLocation(location)}>{$ui("Unlink")}</button>
+                      </div>
+                    </div>{/each}{/if}
+              </section>
+            </div>
+          {/snippet}
+          {#if loc.layout.inspector}<InspectorPane
+              loading={loc.selectedLoading}
+              error={loc.selectedLoadError}
+              onDismiss={loc.layout.covered ? dismissPanel : undefined}
+              bind:element={loc.inspectorPaneElement}
+              children={inspectorBody}
+              onRetry={() => void loc.reloadSelectedFromDisk()} />{/if}
+          {#if loc.fieldsDialogOpen}
+            <EntityFieldsDialog
+              entities={loc.referenceEntities}
+              isMac={workspace.isMac()}
+              onOpenEntity={navigation.openEntityWithIntent}
+              title={inspectedEntity.name}
+              subtitle={workspace.entityTypeLabel(inspectedEntity.entity_type)}
+              tabs={inspector.entityFieldsTabs()}
+              bind:activeTab={loc.fieldsDialogTab}
+              relationships={fieldsRelationships}
+              profile={fieldsProfile}
+              beforeLeaveProfile={profileChanges ? () => profileChanges!.canLeave() : undefined}
+              assets={fieldsAssets}
+              maps={fieldsMaps}
+              backlinks={fieldsBacklinks}
+              onClose={() => (loc.fieldsDialogOpen = false)} />
+          {/if}
+        {:else if loc.layout.inspector && workspace.workbenchSupportsInspector()}
+          <InspectorPane bind:element={loc.inspectorPaneElement} empty />
         {/if}
-      {:else if loc.layout.inspector && workspace.workbenchSupportsInspector()}
-        <InspectorPane bind:element={loc.inspectorPaneElement} empty />
-      {/if}
-    </section>
+      </section>
     {/if}
   {/if}
 </div>
@@ -2722,7 +2861,12 @@ function observePanel(panel: HTMLElement) {
   align-items: center;
   padding: 48px clamp(38px, 6.5vw, 96px);
   background:
-    linear-gradient(90deg, var(--canvas), color-mix(in srgb, var(--canvas) 92%, transparent) max(31%, 390px), transparent max(58%, 610px)),
+    linear-gradient(
+      90deg,
+      var(--canvas),
+      color-mix(in srgb, var(--canvas) 92%, transparent) max(31%, 390px),
+      transparent max(58%, 610px)
+    ),
     var(--launcher-art) center / cover no-repeat;
 }
 :global(:root[data-theme="dark"]) .welcome {
@@ -2773,8 +2917,13 @@ function observePanel(panel: HTMLElement) {
   font: 650 0.9375rem/1.4 var(--font-body);
   cursor: pointer;
 }
-.example button:hover { text-decoration: underline; }
-.example p { padding-inline-start: 29px; font-size: 0.8125rem; }
+.example button:hover {
+  text-decoration: underline;
+}
+.example p {
+  padding-inline-start: 29px;
+  font-size: 0.8125rem;
+}
 .workspace-grid.language-surface,
 .workspace-grid.writing-surface {
   flex: 1 1 auto;
@@ -2968,7 +3117,9 @@ function observePanel(panel: HTMLElement) {
   overflow-wrap: anywhere;
   text-transform: uppercase;
 }
-.editor-header { min-height: 58px; }
+.editor-header {
+  min-height: 58px;
+}
 .editor-title-row {
   display: flex;
   align-items: center;
@@ -3360,9 +3511,18 @@ function observePanel(panel: HTMLElement) {
   font: var(--type-row);
   text-align: start;
 }
-.fields-tab .section-title { padding: 8px 0; }
-.fields-tab .section-title h3 { font: var(--type-control); text-transform: none; letter-spacing: normal; }
-.fields-tab .section-title span { color: var(--secondary-ink); font: var(--type-secondary); }
+.fields-tab .section-title {
+  padding: 8px 0;
+}
+.fields-tab .section-title h3 {
+  font: var(--type-control);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.fields-tab .section-title span {
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+}
 @container workbench (max-width: 640px) {
   .fields-tab {
     max-width: none;
@@ -3451,15 +3611,21 @@ function observePanel(panel: HTMLElement) {
   color: var(--ink-faint);
   font-size: 11px;
 }
-.relationship-detail-list { display: grid; gap: 6px; }
-.relationship-detail-row, .relationship-detail-copy, .relationship-detail-actions {
+.relationship-detail-list {
+  display: grid;
+  gap: 6px;
+}
+.relationship-detail-row,
+.relationship-detail-copy,
+.relationship-detail-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
-.relationship-detail-copy, .relationship-detail-actions button {
+.relationship-detail-copy,
+.relationship-detail-actions button {
   padding: 0;
   min-height: var(--control-min-height);
   border: 0;
@@ -3470,15 +3636,33 @@ function observePanel(panel: HTMLElement) {
   font: var(--type-control);
   overflow-wrap: anywhere;
 }
-.relationship-detail-copy { flex: 1 1 215px; }
-.relationship-detail-copy strong { font: var(--type-section); }
-.relationship-detail-copy small { font: var(--type-secondary); color: var(--secondary-ink); }
-.relationship-detail-actions { gap: 18px; margin-inline-start: auto; }
-.relationship-detail-actions .relationship-details-button { color: var(--link-ink); }
-.relationship-detail-actions .relationship-remove-button { color: var(--secondary-ink); }
+.relationship-detail-copy {
+  flex: 1 1 215px;
+}
+.relationship-detail-copy strong {
+  font: var(--type-section);
+}
+.relationship-detail-copy small {
+  font: var(--type-secondary);
+  color: var(--secondary-ink);
+}
+.relationship-detail-actions {
+  gap: 18px;
+  margin-inline-start: auto;
+}
+.relationship-detail-actions .relationship-details-button {
+  color: var(--link-ink);
+}
+.relationship-detail-actions .relationship-remove-button {
+  color: var(--secondary-ink);
+}
 .relationship-detail-actions button:enabled:hover,
-.relationship-detail-copy:hover strong { text-decoration: underline; }
-.relationship-detail-actions button:disabled { color: var(--unavailable-ink); }
+.relationship-detail-copy:hover strong {
+  text-decoration: underline;
+}
+.relationship-detail-actions button:disabled {
+  color: var(--unavailable-ink);
+}
 .asset-row strong,
 .asset-row small {
   display: block;
@@ -3659,7 +3843,9 @@ function observePanel(panel: HTMLElement) {
       linear-gradient(var(--canvas), var(--launcher-fade)),
       var(--launcher-art) 62% center / cover no-repeat;
   }
-  .welcome h1 { font-size: clamp(2rem, 8vw, 3rem); }
+  .welcome h1 {
+    font-size: clamp(2rem, 8vw, 3rem);
+  }
   .editor-footer {
     align-items: flex-end;
     gap: 10px;
@@ -3829,7 +4015,10 @@ function observePanel(panel: HTMLElement) {
   font: inherit;
   cursor: pointer;
 }
-.group-selection { color: var(--link-ink); font: var(--type-secondary); }
+.group-selection {
+  color: var(--link-ink);
+  font: var(--type-secondary);
+}
 .collection-group-header:hover {
   background: var(--canvas);
   border-radius: 6px;

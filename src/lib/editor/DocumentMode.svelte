@@ -2,11 +2,7 @@
 import { messages } from "$lib/i18n";
 
 type Mode = "read" | "edit";
-let {
-  mode,
-  disabled = false,
-  onChange,
-}: { mode: Mode; disabled?: boolean; onChange: (mode: Mode) => void } = $props();
+let { mode, disabled = false, onChange }: { mode: Mode; disabled?: boolean; onChange: (mode: Mode) => void } = $props();
 </script>
 
 <div class="document-mode-toggle" role="group" aria-label={$messages.workspace.documentMode}>

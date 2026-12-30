@@ -131,7 +131,8 @@ function selectBuiltinType(typeId: string) {
           <h4>{$ui("Builtin entity types")}</h4>
           <span class="count-badge">{packageTypeDefinitions.length}</span>
         </div>
-        <span class="block-hint"><Eye size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui("Select for details")}</span>
+        <span class="block-hint"
+          ><Eye size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui("Select for details")}</span>
         <span class="collapse-icon" aria-hidden="true"
           >{#if builtinTypesCollapsed}<ChevronRight size={14} strokeWidth={1.8} />{:else}<ChevronDown
               size={14}
@@ -145,7 +146,10 @@ function selectBuiltinType(typeId: string) {
             <li class="list-item compact" class:selected-detail={selectedTypeId === type.id}>
               <button type="button" class="item-select" onclick={() => selectBuiltinType(type.id)}>
                 <EntityGlyph icon={appearance.icon} iconColor={appearance.iconColor} {pluginId} size={14} box={24} />
-                <span><strong>{$manifestText(pluginId, "type", type.id, type.name)}</strong><small>{disabled ? $ui("Disabled") : $ui("Enabled")}</small></span>
+                <span
+                  ><strong>{$manifestText(pluginId, "type", type.id, type.name)}</strong><small
+                    >{disabled ? $ui("Disabled") : $ui("Enabled")}</small
+                  ></span>
               </button>
               <button
                 type="button"
@@ -156,7 +160,8 @@ function selectBuiltinType(typeId: string) {
                 {#if disabled}<EyeOff size={11} strokeWidth={1.8} aria-hidden="true" /> {$ui("Enable")}{:else}<Check
                     size={11}
                     strokeWidth={2.2}
-                    aria-hidden="true" /> {$ui("Enabled")}{/if}
+                    aria-hidden="true" />
+                  {$ui("Enabled")}{/if}
               </button>
             </li>
           {/each}
@@ -176,7 +181,10 @@ function selectBuiltinType(typeId: string) {
       {#if (draft.customEntityTypes ?? []).length === 0}
         <div class="empty-inline">
           <Type size={16} strokeWidth={1.7} aria-hidden="true" />
-          <div><strong>{$ui("No custom types yet")}</strong><span>{$ui("Create a project-specific entity type below.")}</span></div>
+          <div>
+            <strong>{$ui("No custom types yet")}</strong><span
+              >{$ui("Create a project-specific entity type below.")}</span>
+          </div>
         </div>
       {:else}
         <ul class="list">
@@ -253,7 +261,8 @@ function selectBuiltinType(typeId: string) {
           <div class="edit-form">
             <label><span>{$ui("Name")}</span><input bind:value={editTypeValue} placeholder={$ui("Species")} /></label>
             {#if showAdvanced}
-              <label><span>{$ui("Stable ID")}</span><input value={editingTypeId} readonly aria-readonly="true" /></label>
+              <label
+                ><span>{$ui("Stable ID")}</span><input value={editingTypeId} readonly aria-readonly="true" /></label>
             {/if}
             <TypeAppearancePicker
               value={{ icon: editTypeIcon, iconColor: editTypeColor }}
@@ -308,7 +317,11 @@ function selectBuiltinType(typeId: string) {
           {/if}
         </dl>
         {#if pluginId === HOUSES_PLUGIN_ID && usage.projectionLabels.includes("Houses collection only")}
-          <p class="subtle-note tree-compat-note"> {$ui("Tree only shows Person and House. This custom type stays in the Houses collection and is not a Tree node.")} </p>
+          <p class="subtle-note tree-compat-note">
+            {$ui(
+              "Tree only shows Person and House. This custom type stays in the Houses collection and is not a Tree node.",
+            )}
+          </p>
         {:else if pluginId === HOUSES_PLUGIN_ID && usage.projectionLabels.includes("Tree")}
           <p class="subtle-note tree-compat-note">{$ui("Available in the Houses collection and as a Tree root.")}</p>
         {/if}

@@ -1961,10 +1961,14 @@ await scenario("Tree retries a partial creation with entity-only reads and one n
       currentRevision: "old",
       excludeIds: [],
       role: "parent",
-      onLinked(_, person) { linkedPerson = person; },
+      onLinked(_, person) {
+        linkedPerson = person;
+      },
       onCreatedPerson() {},
       onOpenEntity() {},
-      onClose() { closed = true; },
+      onClose() {
+        closed = true;
+      },
     },
     async (target, click) => {
       click("Create person");
@@ -3250,7 +3254,12 @@ await scenario("Writing toggles shell Details without replacing the draft or acc
     assert.equal(button.textContent.trim(), "Details");
     assert.equal(button.getAttribute("aria-pressed"), "false");
     button.click();
-    assert.deepEqual(tab.messages.at(-1), { kind: "request-details", source: "button", token: "current", entityId: "a" });
+    assert.deepEqual(tab.messages.at(-1), {
+      kind: "request-details",
+      source: "button",
+      token: "current",
+      entityId: "a",
+    });
     tab.send({ type: "writing.details", token: "current", open: true });
     tab.send({ type: "writing.details", token: "previous", open: false });
     harness.flushSync();
@@ -3258,7 +3267,12 @@ await scenario("Writing toggles shell Details without replacing the draft or acc
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     button.dispatchEvent(escape);
     await wait(40);
-    assert.deepEqual(tab.messages.at(-1), { kind: "request-details", source: "escape", token: "current", entityId: "a" });
+    assert.deepEqual(tab.messages.at(-1), {
+      kind: "request-details",
+      source: "escape",
+      token: "current",
+      entityId: "a",
+    });
     button.blur();
     tab.send({ type: "writing.details", token: "current", open: false });
     tab.send({ type: "writing.focus", target: "details" });

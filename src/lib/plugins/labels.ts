@@ -132,11 +132,19 @@ export function capabilityDescription(capability: string) {
   const exact = CAPABILITY_DESCRIPTIONS[capability];
   if (exact) return localizeUi(exact);
   return (
-    prefixedLabel(capability, "event.publish:", () => localizeUi("Send notifications to other extensions in this session.")) ??
-    prefixedLabel(capability, "event.subscribe:", () => localizeUi("Receive notifications from Daena or other extensions.")) ??
+    prefixedLabel(capability, "event.publish:", () =>
+      localizeUi("Send notifications to other extensions in this session."),
+    ) ??
+    prefixedLabel(capability, "event.subscribe:", () =>
+      localizeUi("Receive notifications from Daena or other extensions."),
+    ) ??
     prefixedLabel(capability, "host.surface:", () => localizeUi("Open a built-in Daena workspace.")) ??
-    prefixedLabel(capability, "service.provide:", () => localizeUi("Offer a service to other extensions in this project.")) ??
-    prefixedLabel(capability, "service.call:", () => localizeUi("Use a service provided by another extension through Daena.")) ??
+    prefixedLabel(capability, "service.provide:", () =>
+      localizeUi("Offer a service to other extensions in this project."),
+    ) ??
+    prefixedLabel(capability, "service.call:", () =>
+      localizeUi("Use a service provided by another extension through Daena."),
+    ) ??
     prefixedLabel(capability, "network:", (origin) => localizeUi("Ask Daena to send HTTPS requests to {0}.", origin)) ??
     capabilityLabel(capability)
   );
@@ -154,7 +162,9 @@ export function runtimeTimestampLabel(timestamp: string) {
   try {
     const ms = Number(BigInt(timestamp) / 1_000_000n);
     const date = new Date(ms);
-    return Number.isFinite(ms) && ms > 0 && !Number.isNaN(date.getTime()) ? date.toLocaleString() : localizeUi("Unknown");
+    return Number.isFinite(ms) && ms > 0 && !Number.isNaN(date.getTime())
+      ? date.toLocaleString()
+      : localizeUi("Unknown");
   } catch {
     return localizeUi("Unknown");
   }

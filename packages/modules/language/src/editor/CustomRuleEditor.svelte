@@ -27,7 +27,9 @@ function updateTags(next: string[]) {
 
 <Group>
   <p class="language-empty" role="status">
-    {$pluginText("Use this for grammatical features that do not fit Daena's built-in grammar systems. If a feature becomes common enough, it may eventually deserve its own dedicated editor.")}
+    {$pluginText(
+      "Use this for grammatical features that do not fit Daena's built-in grammar systems. If a feature becomes common enough, it may eventually deserve its own dedicated editor.",
+    )}
   </p>
   <Field label={$pluginText("Title")}>
     <input name="title" type="text" bind:value={draft.title} disabled={locked} />

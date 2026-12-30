@@ -135,7 +135,9 @@ export const project = {
       options: {
         directory: false,
         multiple: false,
-        filters: [{ name: localizeUi("Map images and GeoJSON"), extensions: ["png", "jpg", "jpeg", "svg", "geojson", "json"] }],
+        filters: [
+          { name: localizeUi("Map images and GeoJSON"), extensions: ["png", "jpg", "jpeg", "svg", "geojson", "json"] },
+        ],
       },
     }),
   previewCanvasFile: (sourcePath: string) =>

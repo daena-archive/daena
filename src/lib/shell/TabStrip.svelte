@@ -842,7 +842,9 @@ onDestroy(() => cancelDrag());
       {#if narrow}
         <div class="action-heading" title={menuTab.tooltip}>{$ui("Actions for {0}", menuTab.title)}</div>
       {/if}
-      {@render actionItem(menuTab.pinned ? $ui("Unpin tab") : $ui("Pin tab"), false, () => onPin(menuTab.id, !menuTab.pinned))}
+      {@render actionItem(menuTab.pinned ? $ui("Unpin tab") : $ui("Pin tab"), false, () =>
+        onPin(menuTab.id, !menuTab.pinned),
+      )}
       {@render actionItem($ui("Duplicate tab"), !canDuplicate(menuTab.id), () => onDuplicate(menuTab.id))}
       {@render actionItem($ui("Move left"), moveDisabled(-1), () => onMove(menuTab.id, menuIndex - 1))}
       {@render actionItem($ui("Move right"), moveDisabled(1), () => onMove(menuTab.id, menuIndex + 1))}

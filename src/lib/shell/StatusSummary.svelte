@@ -16,25 +16,41 @@ interface Props {
 }
 
 let {
-  visible, loading, loadError, validationError, saving, saveError, dirty, savedAt, onRetryLoad, onRetrySave,
+  visible,
+  loading,
+  loadError,
+  validationError,
+  saving,
+  saveError,
+  dirty,
+  savedAt,
+  onRetryLoad,
+  onRetrySave,
 }: Props = $props();
 </script>
 
 {#if visible}
   <div class="editor-status" role="status" aria-live="polite">
     {#if loading}
-      <span class="status-dot status-saving"></span> {$ui("Loading…")} {:else if loadError}
-      <span class="status-dot status-warning"></span><span title={$nativeErrorText(loadError)}>{$ui("Could not load entry")}</span>
+      <span class="status-dot status-saving"></span> {$ui("Loading…")}
+    {:else if loadError}
+      <span class="status-dot status-warning"></span><span title={$nativeErrorText(loadError)}
+        >{$ui("Could not load entry")}</span>
       <button class="quiet-button" type="button" onclick={onRetryLoad}>{$ui("Retry")}</button>
     {:else if validationError}
-      <span class="status-dot status-warning"></span><span title={$ui(validationError.message)}>{$ui(validationError.label)}</span>
+      <span class="status-dot status-warning"></span><span title={$ui(validationError.message)}
+        >{$ui(validationError.label)}</span>
     {:else if saving}
-      <span class="status-dot status-saving"></span> {$ui("Saving…")} {:else if saveError}
-      <span class="status-dot status-warning"></span><span title={$nativeErrorText(saveError)}>{$ui("Save paused — retrying")}</span>
+      <span class="status-dot status-saving"></span> {$ui("Saving…")}
+    {:else if saveError}
+      <span class="status-dot status-warning"></span><span title={$nativeErrorText(saveError)}
+        >{$ui("Save paused — retrying")}</span>
       <button class="quiet-button" type="button" onclick={onRetrySave}>{$ui("Retry now")}</button>
     {:else if dirty}
-      <span class="status-dot status-warning"></span> {$ui("Unsaved changes")} {:else if savedAt}
-      <span class="status-saved">✓</span> {$ui("Saved {0}", savedAt)} {/if}
+      <span class="status-dot status-warning"></span> {$ui("Unsaved changes")}
+    {:else if savedAt}
+      <span class="status-saved">✓</span> {$ui("Saved {0}", savedAt)}
+    {/if}
   </div>
 {/if}
 

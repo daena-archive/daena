@@ -91,7 +91,9 @@ export function focusError() {
   </label>
   {#if draft.replacement}
     <div class="confirm" role="group" aria-label={$ui("Replace planet settings")}>
-      <p>{$ui("Replace all planet settings with {0}? Custom values will be lost.", $ui(planetLabels[draft.replacement]))}</p>
+      <p>
+        {$ui("Replace all planet settings with {0}? Custom values will be lost.", $ui(planetLabels[draft.replacement]))}
+      </p>
       <button type="button" bind:this={confirmButton} onclick={() => resolvePreset(false)}>{$ui("Keep edits")}</button>
       <button type="button" onclick={() => resolvePreset(true)}>{$ui("Apply preset")}</button>
     </div>
@@ -125,7 +127,8 @@ export function focusError() {
           <Icon size={18} aria-hidden="true" />
           <span
             >{$ui(group.title)}
-            <small>{errorLabel ? $ui("Check {0}", $ui(errorLabel).toLowerCase()) : readouts.summaries[group.key]}</small>
+            <small
+              >{errorLabel ? $ui("Check {0}", $ui(errorLabel).toLowerCase()) : readouts.summaries[group.key]}</small>
           </span>
           <ChevronDown size={16} aria-hidden="true" />
         </summary>
@@ -165,17 +168,24 @@ export function focusError() {
               {#if errors.year}<span class="error" id={id + "year-error"}>{errors.year}</span>{/if}
             </label>
             <p class="hint" id={id + "year"}>
-              {#if readouts.local != null}{$ui("About {0} local days per year. Setting the year adjusts orbital distance for this star’s mass.", compact(readouts.local))}{:else}{$ui("Setting the year adjusts orbital distance for this star’s mass.")}{/if}
+              {#if readouts.local != null}{$ui(
+                  "About {0} local days per year. Setting the year adjusts orbital distance for this star’s mass.",
+                  compact(readouts.local),
+                )}{:else}{$ui("Setting the year adjusts orbital distance for this star’s mass.")}{/if}
             </p>
           {:else if group.key === "star"}
             <p class="hint">
-              {$ui("Distance and star mass set the year. Eccentricity runs from 0 for a circle to 0.6 for an elongated orbit.")}
+              {$ui(
+                "Distance and star mass set the year. Eccentricity runs from 0 for a circle to 0.6 for an elongated orbit.",
+              )}
             </p>
           {:else if group.key === "size"}
             <p class="hint">{$ui("Surface gravity at this radius and density is {0}.", readouts.gravity)}</p>
           {:else}
             <p class="hint">
-              {$ui("Reflectivity is saved with the planet. The climate model currently calculates reflection from surface conditions.")}
+              {$ui(
+                "Reflectivity is saved with the planet. The climate model currently calculates reflection from surface conditions.",
+              )}
             </p>
           {/if}
         </fieldset>

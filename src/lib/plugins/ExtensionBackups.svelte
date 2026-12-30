@@ -56,7 +56,10 @@ async function restore() {
   try {
     copy = await project.restorePluginBackupCopy(selected.id);
   } catch (cause) {
-    error = $ui("Could not restore this backup. Your current project is unchanged. {0}", $nativeErrorText(String(cause)));
+    error = $ui(
+      "Could not restore this backup. Your current project is unchanged. {0}",
+      $nativeErrorText(String(cause)),
+    );
   } finally {
     pending = null;
   }
@@ -80,14 +83,17 @@ async function openCopy() {
   <header>
     <h3><History size={16} aria-hidden="true" /> {$ui("Extension backups")}</h3>
     <button type="button" disabled={busy} onclick={load} aria-label={$ui("Refresh extension backups")}>
-      <RefreshCw size={14} aria-hidden="true" /> {$ui("Refresh")}
+      <RefreshCw size={14} aria-hidden="true" />
+      {$ui("Refresh")}
     </button>
   </header>
   {#if pending === "loading"}
     <p role="status">{$ui("Loading extension backups…")}</p>
   {:else if backups.length}
     <p>
-      {$ui("Recover the whole project as it was before an extension update or data deletion. Daena creates a separate folder beside this project. Your current work stays here.")}
+      {$ui(
+        "Recover the whole project as it was before an extension update or data deletion. Daena creates a separate folder beside this project. Your current work stays here.",
+      )}
     </p>
     <label>
       {$ui("Backup to recover")}
@@ -106,7 +112,12 @@ async function openCopy() {
     {#if selected}
       <p class="detail">
         {selected.from_package_version
-          ? $ui("{0} · v{1} · Data version {2}", selected.module_id, selected.from_package_version, selected.data_version)
+          ? $ui(
+              "{0} · v{1} · Data version {2}",
+              selected.module_id,
+              selected.from_package_version,
+              selected.data_version,
+            )
           : $ui("{0} · Data version {1}", selected.module_id, selected.data_version)}
       </p>
     {/if}
@@ -117,11 +128,13 @@ async function openCopy() {
         <p>{copy}</p>
       </div>
       <button class="action" type="button" disabled={busy} onclick={openCopy}>
-        <FolderOpen size={15} aria-hidden="true" /> {$ui("Open recovered project")}
+        <FolderOpen size={15} aria-hidden="true" />
+        {$ui("Open recovered project")}
       </button>
     {:else}
       <button class="action" type="button" disabled={busy || !selected} onclick={restore}>
-        <CopyPlus size={15} aria-hidden="true" /> {$ui("Restore as new project")}
+        <CopyPlus size={15} aria-hidden="true" />
+        {$ui("Restore as new project")}
       </button>
       {#if pending === "restoring"}<p role="status">{$ui("Verifying the backup and copying attachments…")}</p>{/if}
     {/if}

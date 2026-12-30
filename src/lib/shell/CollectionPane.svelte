@@ -98,7 +98,9 @@ let {
   flex-wrap: wrap;
   gap: 4px;
 }
-.panel-heading > div { min-width: 0; }
+.panel-heading > div {
+  min-width: 0;
+}
 .panel-heading strong {
   display: block;
   overflow-wrap: anywhere;

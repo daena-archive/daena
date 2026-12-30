@@ -27,7 +27,9 @@ const choices = $derived([
     icon: Map,
     title: $ui("Generate physical world"),
     help: $ui("Help for Generate physical world"),
-    description: $ui("Generate continents, oceans, climate and hazards. Copy parts of the base world to an editable layer to change them."),
+    description: $ui(
+      "Generate continents, oceans, climate and hazards. Copy parts of the base world to an editable layer to change them.",
+    ),
   },
 ] as const);
 </script>

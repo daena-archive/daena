@@ -24,7 +24,9 @@ function fieldDefinition(namespace: string, key: string): FieldDefinition | unde
 
 function typeLabel(id: string) {
   const localId = id.startsWith(plugin.id + ":") ? id.slice(plugin.id.length + 1) : id;
-  const type = plugin.schemas.flatMap((schema) => schema.entityTypes ?? []).find((item) => item.id === localId || item.id === plugin.id + ":" + localId);
+  const type = plugin.schemas
+    .flatMap((schema) => schema.entityTypes ?? [])
+    .find((item) => item.id === localId || item.id === plugin.id + ":" + localId);
   return type ? $manifestText(plugin.id, "type", localId, type.name) : $schemaLabels.type(id);
 }
 
@@ -114,7 +116,9 @@ function inputValue(key: string): string | number | boolean {
 }
 </script>
 
-<section class="host-view" aria-label={`${$manifestText(plugin.id, "module", plugin.id, plugin.name)} · ${$manifestText(plugin.id, "view", view.id, view.title)}`}>
+<section
+  class="host-view"
+  aria-label={`${$manifestText(plugin.id, "module", plugin.id, plugin.name)} · ${$manifestText(plugin.id, "view", view.id, view.title)}`}>
   <header class="host-view-heading">
     <div>
       <span class="overline">{$manifestText(plugin.id, "module", plugin.id, plugin.name)}</span>
@@ -133,7 +137,9 @@ function inputValue(key: string): string | number | boolean {
         {#if component.type === "heading"}
           <h2>{$manifestText(plugin.id, "component", view.id + "/" + component.id, component.text)}</h2>
         {:else if component.type === "text"}
-          <p class="host-view-copy">{$manifestText(plugin.id, "component", view.id + "/" + component.id, component.text)}</p>
+          <p class="host-view-copy">
+            {$manifestText(plugin.id, "component", view.id + "/" + component.id, component.text)}
+          </p>
         {:else if component.type === "entity-list"}
           <article class="host-view-card">
             <div class="host-view-card-heading">
@@ -159,7 +165,9 @@ function inputValue(key: string): string | number | boolean {
           </article>
         {:else if component.type === "entity-detail"}
           <article class="host-view-card">
-            <div class="host-view-card-heading"><h2>{$manifestText(plugin.id, "component", view.id + "/" + component.id, component.title)}</h2></div>
+            <div class="host-view-card-heading">
+              <h2>{$manifestText(plugin.id, "component", view.id + "/" + component.id, component.title)}</h2>
+            </div>
             {#if selected}
               <dl class="host-view-detail">
                 <div>
@@ -181,7 +189,9 @@ function inputValue(key: string): string | number | boolean {
           </article>
         {:else if component.type === "field-form"}
           <article class="host-view-card">
-            <div class="host-view-card-heading"><h2>{$manifestText(plugin.id, "component", view.id + "/" + component.id, component.title)}</h2></div>
+            <div class="host-view-card-heading">
+              <h2>{$manifestText(plugin.id, "component", view.id + "/" + component.id, component.title)}</h2>
+            </div>
             {#if selected}
               <div class="host-view-form">
                 {#each component.fields as key (key)}
@@ -196,7 +206,9 @@ function inputValue(key: string): string | number | boolean {
                           onchange={(event) =>
                             void saveField(component, field, (event.currentTarget as HTMLSelectElement).value)}>
                           <option value="">{$ui("Not set")}</option>
-                          {#each field.options ?? [] as option}<option value={option}>{$manifestText(plugin.id, "option", field.key + "/" + option, option)}</option>{/each}
+                          {#each field.options ?? [] as option}<option value={option}
+                              >{$manifestText(plugin.id, "option", field.key + "/" + option, option)}</option
+                            >{/each}
                         </select>
                       {:else if field.type === "boolean"}
                         <input
@@ -227,7 +239,8 @@ function inputValue(key: string): string | number | boolean {
               type="button"
               class="host-view-button"
               disabled={commandAction(component.command) !== "refresh-view"}
-              onclick={() => void invokeCommand(component.command)}>{$manifestText(plugin.id, "component", view.id + "/" + component.id, component.label)}</button>
+              onclick={() => void invokeCommand(component.command)}
+              >{$manifestText(plugin.id, "component", view.id + "/" + component.id, component.label)}</button>
           </div>
         {/if}
       {/each}

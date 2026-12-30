@@ -300,8 +300,9 @@ function applyStatus(status: AtlasJobStatus) {
     status.currentContentGeneration != null &&
     status.currentContentGeneration > status.capturedContentGeneration
   ) {
-    notice =
-      $ui("The project changed after this render. The image is from the captured generation. Render again to update.");
+    notice = $ui(
+      "The project changed after this render. The image is from the captured generation. Render again to update.",
+    );
   }
 }
 
@@ -541,7 +542,11 @@ onDestroy(() => {
     {#if terrainStyle}
       <div class="preview-note">
         {#if useTerrain}
-          {$ui("{0} {1} uses Studio terrain and saved overlays. Detail follows the output scale up to zoom 12. Streams appear from zoom 8.", seedExtent ? $ui("Regional") : $ui("World"), styleLabel(styleId))}
+          {$ui(
+            "{0} {1} uses Studio terrain and saved overlays. Detail follows the output scale up to zoom 12. Streams appear from zoom 8.",
+            seedExtent ? $ui("Regional") : $ui("World"),
+            styleLabel(styleId),
+          )}
           {#if format !== "png"}{$ui("Terrain is a raster with vector paths and label outlines.")}{/if}
         {:else}
           {$ui("Preview and export use the older terrain renderer.")}
@@ -598,7 +603,11 @@ onDestroy(() => {
       {#if timeKind === "calendar-year"}
         <label>
           {$ui("Authored year")}
-          <input aria-label={$ui("Authored year")} type="number" bind:value={authoredYear} oninput={() => schedulePreview()} />
+          <input
+            aria-label={$ui("Authored year")}
+            type="number"
+            bind:value={authoredYear}
+            oninput={() => schedulePreview()} />
         </label>
       {/if}
     {/if}
@@ -628,7 +637,8 @@ onDestroy(() => {
         </select>
       </label>
       <input bind:value={presetName} aria-label={$ui("Preset name")} placeholder={$ui("Preset name")} />
-      <button type="button" disabled={!capabilities?.supported} onclick={() => void savePreset()}>{$ui("Save preset")}</button>
+      <button type="button" disabled={!capabilities?.supported} onclick={() => void savePreset()}
+        >{$ui("Save preset")}</button>
     </div>
     <MapLayerVisibilityList
       variant="studio"
@@ -641,7 +651,9 @@ onDestroy(() => {
         schedulePreview();
       }} />
     <div class="output-row">
-      <label> {$ui("Export size")} <select
+      <label>
+        {$ui("Export size")}
+        <select
           onchange={(event) => {
             const preset = outputSizes[Number(event.currentTarget.value)];
             if (!preset) return;
@@ -687,15 +699,22 @@ onDestroy(() => {
           {/each}
         </select>
       </label>
-      <label> {$ui("DPI metadata")} <input type="number" min="72" max="2400" bind:value={dpi} />
+      <label>
+        {$ui("DPI metadata")} <input type="number" min="72" max="2400" bind:value={dpi} />
         <small>{$ui("{0} × {1} in", (widthPx / dpi).toFixed(2), (heightPx / dpi).toFixed(2))}</small>
       </label>
     </div>
     {#if exportJob}
-      <p class="status" role="status">{exportJob.stage ? $ui("Export · {0} · {1}", $ui(exportJob.state), $ui(exportJob.stage)) : $ui("Export · {0}", $ui(exportJob.state))}</p>
+      <p class="status" role="status">
+        {exportJob.stage
+          ? $ui("Export · {0} · {1}", $ui(exportJob.state), $ui(exportJob.stage))
+          : $ui("Export · {0}", $ui(exportJob.state))}
+      </p>
     {/if}
     {#if oversized}
-      <p class="notice" role="alert">{$ui("This size exceeds the export limit. Choose a smaller size or a wider view.")}</p>
+      <p class="notice" role="alert">
+        {$ui("This size exceeds the export limit. Choose a smaller size or a wider view.")}
+      </p>
     {/if}
     {#if exportChanged}
       <p class="notice" role="status">{$ui("Export settings changed. Render again to save this view.")}</p>

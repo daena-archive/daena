@@ -247,7 +247,10 @@ onMount(() => {
     data-plugin-id={pluginId}
     data-instance-id={instanceId}
     aria-busy={!hostMounted}>
-    {#if error}<p class="sandbox-view-error">{$nativeErrorText(error)}</p>{:else if !hostMounted}<p class="sandbox-view-loading">{$ui("Loading plugin view…")}</p>{/if}
+    {#if error}<p class="sandbox-view-error">{$nativeErrorText(error)}</p>{:else if !hostMounted}<p
+        class="sandbox-view-loading">
+        {$ui("Loading plugin view…")}
+      </p>{/if}
   </div>
 </section>
 

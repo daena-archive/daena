@@ -230,8 +230,7 @@ $: if (!open && lastFocused) {
               aria-selected={selectedId === entity.id}
               class:selected={selectedId === entity.id}
               onclick={() => select(entity)}>
-              <strong>{entity.name}</strong><small
-                >{$schemaLabels.type(entity.entityType)}</small>
+              <strong>{entity.name}</strong><small>{$schemaLabels.type(entity.entityType)}</small>
             </button>
           {:else}
             <p>{$ui("No matching entities.")}</p>
@@ -269,7 +268,11 @@ $: if (!open && lastFocused) {
             class="hint-button"
             aria-label={$ui("About custom display text")}
             aria-describedby="custom-hint-tooltip">?</button>
-          <div id="custom-hint-tooltip" class="hint-tooltip" role="tooltip"> {$ui("When using the entity name, the link updates automatically when the entity is renamed. Custom labels stay as written.")} </div>
+          <div id="custom-hint-tooltip" class="hint-tooltip" role="tooltip">
+            {$ui(
+              "When using the entity name, the link updates automatically when the entity is renamed. Custom labels stay as written.",
+            )}
+          </div>
         </div>
       </div>
       <label class="entity-reference-label">
@@ -285,7 +288,9 @@ $: if (!open && lastFocused) {
       <footer>
         <button type="button" class="quiet" onclick={onCancel}>{$ui("Cancel")}</button>
         <button type="button" class="primary" disabled={!selectedEntity || (isCustom && !label.trim())} onclick={submit}
-          >{initialSelectedId && initialIsCustom !== undefined ? $ui("Update reference") : $ui("Insert reference")}</button>
+          >{initialSelectedId && initialIsCustom !== undefined
+            ? $ui("Update reference")
+            : $ui("Insert reference")}</button>
       </footer>
     </div>
   </div>

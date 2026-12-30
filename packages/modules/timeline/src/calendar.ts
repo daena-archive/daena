@@ -7,7 +7,8 @@ import {
 } from "./calendar-date.ts";
 
 type Translate = (source: string, values?: Record<string, string | number>) => string;
-const english: Translate = (source, values) => source.replace(/\{(\w+)\}/g, (match, key) => String(values?.[key] ?? match));
+const english: Translate = (source, values) =>
+  source.replace(/\{(\w+)\}/g, (match, key) => String(values?.[key] ?? match));
 
 export const DEFAULT_CALENDAR_ID = "gregorian";
 export const CALENDAR_DEFINITION_COLLECTION = "calendar-definition";
@@ -303,7 +304,10 @@ export function calendarHasStructure(definition: CalendarDefinition): boolean {
   return definition.months.length > 0 || definition.weekdays.length > 0 || definition.seasons.length > 0;
 }
 
-export function validateCalendarDefinition(definition: CalendarDefinition, translate: Translate = english): CalendarIssue[] {
+export function validateCalendarDefinition(
+  definition: CalendarDefinition,
+  translate: Translate = english,
+): CalendarIssue[] {
   const issues: CalendarIssue[] = [];
   if (definition.epoch) {
     const { year, month = 1, day = 1 } = definition.epoch;
@@ -322,7 +326,10 @@ export function validateCalendarDefinition(definition: CalendarDefinition, trans
   for (const month of definition.months) {
     if (!month.name) issues.push({ level: "error", message: translate("A month must have a name.") });
     if (!Number.isInteger(month.days) || month.days < 1) {
-      issues.push({ level: "error", message: translate("{month} must contain at least one day.", { month: month.name || translate("A month") }) });
+      issues.push({
+        level: "error",
+        message: translate("{month} must contain at least one day.", { month: month.name || translate("A month") }),
+      });
     }
   }
   if (definition.weekdays.some((day) => !day.name)) {
@@ -402,7 +409,7 @@ export function calendarDivisions(definition: CalendarDefinition, start: number,
   const days = computedYearLength(definition);
   if (!days || days < 1 || width <= 0 || end <= start || definition.months.some((month) => month.days < 1)) return null;
   const day = 86_400_000;
-  const pixelsPerDay = width * day / (end - start);
+  const pixelsPerDay = (width * day) / (end - start);
   // At day and clock scales vis can use the same uniform UTC divisions.
   if (pixelsPerDay >= 14) return null;
   const epoch = epochDayNumber(definition) * day;
@@ -665,7 +672,12 @@ export function calendarSummary(definition: CalendarDefinition, translate: Trans
 export function epochSummary(definition: CalendarDefinition, translate: Translate = english): string {
   const epoch = definition.epoch ?? { year: 1, month: 1, day: 1 };
   const start = definition.startingYear ?? 1;
-  return translate("Year {start} begins on Gregorian {year}-{month}-{day}", { start, year: epoch.year, month: epoch.month ?? 1, day: epoch.day ?? 1 });
+  return translate("Year {start} begins on Gregorian {year}-{month}-{day}", {
+    start,
+    year: epoch.year,
+    month: epoch.month ?? 1,
+    day: epoch.day ?? 1,
+  });
 }
 
 export function formatWithCalendar(value: unknown, definition: CalendarDefinition | null): string {

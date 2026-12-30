@@ -258,7 +258,10 @@ onMount(() => {
         <!-- svelte-ignore a11y_media_has_caption -->
         <video class="asset-dialog-preview-image" src={previewUrl} controls preload="metadata"></video>
       {:else if isImage(asset.mime_type) && previewError}
-        <div class="asset-dialog-preview-fallback" role="img" aria-label={$ui("{0} preview unavailable", asset.filename)}>
+        <div
+          class="asset-dialog-preview-fallback"
+          role="img"
+          aria-label={$ui("{0} preview unavailable", asset.filename)}>
           <span class="asset-dialog-preview-icon">🖼</span><span>{$ui("Preview unavailable")}</span>
         </div>
       {:else if isImage(asset.mime_type)}
@@ -298,7 +301,10 @@ onMount(() => {
           {#if readonlyExt}<span class="asset-filename-ext">.{readonlyExt}</span>{/if}
         </div>
         <small class="asset-dialog-hint"
-          >{$ui("Extension")} <strong>.{readonlyExt || "—"}</strong> {$ui("is preserved and cannot be changed. Renaming keeps the same file content and identity, only the portable path changes.")}</small>
+          >{$ui("Extension")} <strong>.{readonlyExt || "—"}</strong>
+          {$ui(
+            "is preserved and cannot be changed. Renaming keeps the same file content and identity, only the portable path changes.",
+          )}</small>
       </label>
 
       <label class="asset-dialog-field">
@@ -322,9 +328,8 @@ onMount(() => {
           disabled={!editable}
           onchange={(e) => (referenceScope = (e.currentTarget as HTMLInputElement).checked ? "project" : "entity")} />
         <span
-          >{$ui("Allow references from other entities/modules")} <small
-            >{$ui("When enabled, other modules may offer this file as a reference target.")}</small
-          ></span>
+          >{$ui("Allow references from other entities/modules")}
+          <small>{$ui("When enabled, other modules may offer this file as a reference target.")}</small></span>
       </label>
 
       {#if saveError}<p class="asset-dialog-error" role="alert">{$nativeErrorText(saveError)}</p>{/if}

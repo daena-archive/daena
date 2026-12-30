@@ -49,20 +49,13 @@ export function installationGuidance(plugin: PluginAdminEntry, review: PluginPac
   if (plugin.enabled) {
     const update = updateCandidate(plugin);
     return update
-      ? localizeUi(
-          "This project still uses v{0}. Review v{1} in Updates.",
-          plugin.selectedVersion,
-          update.version,
-        )
+      ? localizeUi("This project still uses v{0}. Review v{1} in Updates.", plugin.selectedVersion, update.version)
       : localizeUi("This project uses v{0}.", plugin.selectedVersion ?? plugin.version);
   }
   if (review.themes.length && !review.hasCode && !review.content.length) {
     return localizeUi("Choose the theme in Appearance.");
   }
-  return localizeUi(
-    "Enable v{0} from Installed to use it in this project.",
-    plugin.selectedVersion ?? plugin.version,
-  );
+  return localizeUi("Enable v{0} from Installed to use it in this project.", plugin.selectedVersion ?? plugin.version);
 }
 
 export function updateCandidate(plugin: PluginAdminEntry) {

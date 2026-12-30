@@ -32,7 +32,9 @@ const selectedLabel = $derived(
       : $ui("Custom SVG"),
 );
 const filtered = $derived(
-  CATALOG_ICON_OPTIONS.filter((option) => [option.label, $ui(option.label)].some((name) => name.toLowerCase().includes(query.trim().toLowerCase()))),
+  CATALOG_ICON_OPTIONS.filter((option) =>
+    [option.label, $ui(option.label)].some((name) => name.toLowerCase().includes(query.trim().toLowerCase())),
+  ),
 );
 
 function placePopover() {

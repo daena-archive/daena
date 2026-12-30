@@ -38,7 +38,11 @@ function formatAridityLabel(ppm: number) {
 function climateStats(): Array<{ label: string; value: string }> {
   const metrics = climate.metrics;
   const strength =
-    metrics.meanWindSpeedMilli < 400 ? $ui("light") : metrics.meanWindSpeedMilli < 1_200 ? $ui("moderate") : $ui("strong");
+    metrics.meanWindSpeedMilli < 400
+      ? $ui("light")
+      : metrics.meanWindSpeedMilli < 1_200
+        ? $ui("moderate")
+        : $ui("strong");
   const stormsPerYear = (metrics.expectedStormsPerYearMilli ?? 0) / 1_000;
   return [
     { label: $ui("Warmest solstice"), value: formatCentiC(metrics.maximumSeasonalTemperatureCentiC) },

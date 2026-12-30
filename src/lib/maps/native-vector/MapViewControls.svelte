@@ -33,14 +33,30 @@ function zoomOut() {
 <div class="map-view-controls" aria-label={$ui("Map view")}>
   {#if onpan}
     <div class="pan-pad" role="group" aria-label={$ui("Pan map")}>
-      <button type="button" class="north" aria-label={$ui("Pan north")} title={$ui("Pan north")} onclick={() => onpan(0, 15)}
-        ><ChevronUp {...iconProps} /></button>
-      <button type="button" class="west" aria-label={$ui("Pan west")} title={$ui("Pan west")} onclick={() => onpan(-30, 0)}
-        ><ChevronLeft {...iconProps} /></button>
-      <button type="button" class="east" aria-label={$ui("Pan east")} title={$ui("Pan east")} onclick={() => onpan(30, 0)}
-        ><ChevronRight {...iconProps} /></button>
-      <button type="button" class="south" aria-label={$ui("Pan south")} title={$ui("Pan south")} onclick={() => onpan(0, -15)}
-        ><ChevronDown {...iconProps} /></button>
+      <button
+        type="button"
+        class="north"
+        aria-label={$ui("Pan north")}
+        title={$ui("Pan north")}
+        onclick={() => onpan(0, 15)}><ChevronUp {...iconProps} /></button>
+      <button
+        type="button"
+        class="west"
+        aria-label={$ui("Pan west")}
+        title={$ui("Pan west")}
+        onclick={() => onpan(-30, 0)}><ChevronLeft {...iconProps} /></button>
+      <button
+        type="button"
+        class="east"
+        aria-label={$ui("Pan east")}
+        title={$ui("Pan east")}
+        onclick={() => onpan(30, 0)}><ChevronRight {...iconProps} /></button>
+      <button
+        type="button"
+        class="south"
+        aria-label={$ui("Pan south")}
+        title={$ui("Pan south")}
+        onclick={() => onpan(0, -15)}><ChevronDown {...iconProps} /></button>
     </div>
   {/if}
   <div class="zoom-stack" role="group" aria-label={$ui("Zoom")}>

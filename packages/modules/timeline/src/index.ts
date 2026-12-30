@@ -498,7 +498,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         ) {
           const { startsAt, endsAt } = entry.fields;
           const endValue = isSentinelDateValue(endsAt) ? undefined : endsAt;
-          const startValue = isSentinelDateValue(startsAt) ? endValue : startsAt ?? endValue;
+          const startValue = isSentinelDateValue(startsAt) ? endValue : (startsAt ?? endValue);
           const startAnchor = timelineDateAnchor(startValue);
           if (!startAnchor) {
             if (entry.entity.type !== "daena.timeline:era")
@@ -615,8 +615,9 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         activeYear === null
           ? visibleEras
           : visibleEras.filter((era) => eventYear(era, selectedCalendar) === activeYear);
-      const visibleUndated = scopedUndated.filter((entry) =>
-        (!selectedEntityType || entry.entity.type === selectedEntityType) && matchesTimelineQuery(entry, query)
+      const visibleUndated = scopedUndated.filter(
+        (entry) =>
+          (!selectedEntityType || entry.entity.type === selectedEntityType) && matchesTimelineQuery(entry, query),
       );
       const selectedUndated = visibleUndated.find((entry) => entry.entity.id === selectedEventId);
       if (
@@ -786,8 +787,13 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         const fitButton = createToolbarButton(t("Fit"), t("Fit timeline to visible items"));
         const outlineButton = createToolbarButton("");
         const filterCount = [
-          !!selectedEraId, selectedCalendarId !== "gregorian", !!selectedEntityType, activeYear !== null,
-          !showTimelineEvents, !showLifelines, showProjectDates,
+          !!selectedEraId,
+          selectedCalendarId !== "gregorian",
+          !!selectedEntityType,
+          activeYear !== null,
+          !showTimelineEvents,
+          !showLifelines,
+          showProjectDates,
         ].filter(Boolean).length;
         const filtersButton = createToolbarButton(t("Filters") + (filterCount ? ` (${filterCount})` : ""));
         filtersButton.className = "timeline-filters-button";
@@ -868,16 +874,23 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
               return;
             }
             chart?.setSelection([]);
-            chart?.moveTo(event.start, { animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 220, easingFunction: "easeInOutQuad" } });
+            chart?.moveTo(event.start, {
+              animation: matchMedia("(prefers-reduced-motion: reduce)").matches
+                ? false
+                : { duration: 220, easingFunction: "easeInOutQuad" },
+            });
           } else {
             chart?.setSelection([event.id]);
             // Selecting a visible caption should not pan its neighbours out of view.
             const caption = canvas.querySelector(".vis-selected .vis-item-content")?.getBoundingClientRect();
             const plot = canvas.querySelector(".vis-panel.vis-center")?.getBoundingClientRect();
-            if (!caption || !plot || caption.left < plot.left || caption.right > plot.right) chart?.focus(event.id, {
-              zoom: false,
-              animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 220, easingFunction: "easeInOutQuad" },
-            });
+            if (!caption || !plot || caption.left < plot.left || caption.right > plot.right)
+              chart?.focus(event.id, {
+                zoom: false,
+                animation: matchMedia("(prefers-reduced-motion: reduce)").matches
+                  ? false
+                  : { duration: 220, easingFunction: "easeInOutQuad" },
+              });
           }
           renderSelection(
             detailPanel,
@@ -1021,7 +1034,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
           // Leave a caption lane after the last date, excluding the group gutter.
           const width = canvas.clientWidth - (canvas.querySelector(".vis-panel.vis-left")?.clientWidth || 100);
           const margin = Math.min(1.25, 192 / Math.max(1, width - 188));
-          return { start: new Date(min - (max - min) * .04), end: new Date(max + (max - min) * margin) };
+          return { start: new Date(min - (max - min) * 0.04), end: new Date(max + (max - min) * margin) };
         };
         if (!chart) {
           Object.assign(options, previous ?? fittedWindow());
@@ -1047,7 +1060,8 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
         if (previous) chart.setWindow(previous.start, previous.end, { animation: false });
         const fit = () => {
           const animation = matchMedia("(prefers-reduced-motion: reduce)").matches
-            ? false : { duration: 320, easingFunction: "easeInOutQuad" as const };
+            ? false
+            : { duration: 320, easingFunction: "easeInOutQuad" as const };
           const range = fittedWindow();
           if (range) chart?.setWindow(range.start, range.end, { animation });
           else chart?.fit({ animation });

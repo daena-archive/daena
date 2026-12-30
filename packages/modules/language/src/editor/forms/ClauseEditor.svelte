@@ -141,8 +141,10 @@ function toChecks(options: { value: string; label: string; expansion?: string }[
         onremove={() => {
           applySystemMutation(draft, removeInterrogative(draft, item.id));
         }}>
-        <Field label={$pluginText("Meaning")}><input name="meaning" type="text" bind:value={item.meaning} disabled={locked} /></Field>
-        <Field label={$pluginText("Form")}><input name="form" type="text" bind:value={item.form} disabled={locked} /></Field>
+        <Field label={$pluginText("Meaning")}
+          ><input name="meaning" type="text" bind:value={item.meaning} disabled={locked} /></Field>
+        <Field label={$pluginText("Form")}
+          ><input name="form" type="text" bind:value={item.form} disabled={locked} /></Field>
         <Field label={$pluginText("Linked word (optional)")}>
           <select
             name="lexemeId"
@@ -164,7 +166,9 @@ function toChecks(options: { value: string; label: string; expansion?: string }[
         </Field>
       </InventoryItem>
     {/each}
-    <p class="language-empty" role="status">{$pluginText("Interrogatives do not become lexicon entries unless you link a word.")}</p>
+    <p class="language-empty" role="status">
+      {$pluginText("Interrogatives do not become lexicon entries unless you link a word.")}
+    </p>
   {:else if draft.systemId === "clauses.imperatives"}
     {@const config = draft.config as ImperativesConfig}
     {@const distinctions = [
@@ -198,7 +202,9 @@ function toChecks(options: { value: string; label: string; expansion?: string }[
   {:else if draft.systemId === "clauses.negation"}
     {@const config = draft.config as ClauseNegationConfig}
     <p class="language-empty" role="status">
-      {$pluginText("This editor owns clause negation. Do not re-enter negative verb morphology configured under Verbs.")}
+      {$pluginText(
+        "This editor owns clause negation. Do not re-enter negative verb morphology configured under Verbs.",
+      )}
     </p>
     <TemplateChecks
       legend={$pluginText("Primary strategy")}

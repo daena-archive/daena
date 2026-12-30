@@ -173,7 +173,9 @@ let { draft, locked = false }: { draft: GrammarSystemRecord; locked?: boolean } 
           }),
         );
       }} />
-    <p class="language-empty" role="status">{$pluginText("Detailed relative-clause behavior belongs under Clause Types.")}</p>
+    <p class="language-empty" role="status">
+      {$pluginText("Detailed relative-clause behavior belongs under Clause Types.")}
+    </p>
     {#if config.position === "custom"}
       <Field label={$pluginText("Custom position")}>
         <input name="customPosition" type="text" bind:value={config.customPosition} disabled={locked} />
@@ -211,14 +213,21 @@ let { draft, locked = false }: { draft: GrammarSystemRecord; locked?: boolean } 
         applySystemMutation(draft, applyAdpositions(draft, { strategy: strategy as AdpositionStrategy }));
       }} />
     <p class="language-empty" role="status">
-      {$pluginText("If this language does not use adpositions, mark the system as not used. Case is configured under Nouns.")}
+      {$pluginText(
+        "If this language does not use adpositions, mark the system as not used. Case is configured under Nouns.",
+      )}
     </p>
     {#if config.strategy === "both" || config.strategy === "other"}
-      <Field label={config.strategy === "both" ? $pluginText("When does each appear?") : $pluginText("Describe the strategy")}>
+      <Field
+        label={config.strategy === "both"
+          ? $pluginText("When does each appear?")
+          : $pluginText("Describe the strategy")}>
         <textarea
           rows="3"
           name="distributionNotes"
-          placeholder={config.strategy === "both" ? $pluginText("When does each appear?") : $pluginText("Describe the strategy.")}
+          placeholder={config.strategy === "both"
+            ? $pluginText("When does each appear?")
+            : $pluginText("Describe the strategy.")}
           bind:value={config.distributionNotes}
           disabled={locked}></textarea>
       </Field>

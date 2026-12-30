@@ -32,5 +32,5 @@ export function archivePendingLabel(busy: boolean) {
 }
 
 export function archivedToastMessage(name: string) {
-  return localizeUi("\"{0}\" archived.", name);
+  return localizeUi('"{0}" archived.', name);
 }

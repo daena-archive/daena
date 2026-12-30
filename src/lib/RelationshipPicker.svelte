@@ -183,7 +183,12 @@ $effect(() => {
   {#if links}
     <div class="link-heading">
       <h3>{label}</h3>
-      <button type="button" aria-expanded={expanded} bind:this={trigger} disabled={blocked || creating || saving} onclick={toggle}>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        bind:this={trigger}
+        disabled={blocked || creating || saving}
+        onclick={toggle}>
         {#if expanded}{$ui("Cancel")}{:else}<Plus size={16} aria-hidden="true" />{action}{/if}
       </button>
     </div>
@@ -193,32 +198,36 @@ $effect(() => {
   {/if}
   {#if !links || expanded}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape bubbles from search and paging controls) -->
-    <div bind:this={picker} role="group" aria-label={label} onkeydown={(event) => {
-      if (links && event.key === "Escape" && !event.isComposing) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!saving && !creating) void toggle();
-      }
-    }}>
-    <AsyncEntityPicker
-      dropdown={!links}
-      disabled={saving || blocked || creating}
-      search={scopedSearch}
-      {entityTypes}
-      {selectedIds}
-      {pageSize}
-      {placeholder}
-      ariaLabel={label}
-      emptyLibraryMessage={entityTypes?.length === 1
-        ? $ui("No entries of type “{0}” yet.", $schemaLabels.type(entityTypes[0]))
-        : $ui("No eligible entries yet.")}
-      emptyMessage={$ui("No matching entries.")}
-      excludeIds={selectedIds}
-      onSelect={add} />
-    {#if canCreate}
-      <button type="button" class="relationship-create" onclick={() => void createNamed()}
-        >{creating ? $ui("Creating…") : $ui("Create “{0}”", createQuery.trim())}</button>
-    {/if}
+    <div
+      bind:this={picker}
+      role="group"
+      aria-label={label}
+      onkeydown={(event) => {
+        if (links && event.key === "Escape" && !event.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!saving && !creating) void toggle();
+        }
+      }}>
+      <AsyncEntityPicker
+        dropdown={!links}
+        disabled={saving || blocked || creating}
+        search={scopedSearch}
+        {entityTypes}
+        {selectedIds}
+        {pageSize}
+        {placeholder}
+        ariaLabel={label}
+        emptyLibraryMessage={entityTypes?.length === 1
+          ? $ui("No entries of type “{0}” yet.", $schemaLabels.type(entityTypes[0]))
+          : $ui("No eligible entries yet.")}
+        emptyMessage={$ui("No matching entries.")}
+        excludeIds={selectedIds}
+        onSelect={add} />
+      {#if canCreate}
+        <button type="button" class="relationship-create" onclick={() => void createNamed()}
+          >{creating ? $ui("Creating…") : $ui("Create “{0}”", createQuery.trim())}</button>
+      {/if}
     </div>
   {/if}
 </div>
@@ -229,14 +238,22 @@ $effect(() => {
   display: grid;
   gap: 6px;
 }
-.link-heading, .link-heading button {
+.link-heading,
+.link-heading button {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
-.link-heading { justify-content: space-between; }
-.link-heading h3 { margin: 0; font: var(--type-row); color: var(--ink); overflow-wrap: anywhere; }
+.link-heading {
+  justify-content: space-between;
+}
+.link-heading h3 {
+  margin: 0;
+  font: var(--type-row);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
 .link-heading button {
   padding: 0;
   border: none;
@@ -246,9 +263,15 @@ $effect(() => {
   font: var(--type-control);
   cursor: pointer;
 }
-.link-heading button:enabled:hover { text-decoration: underline; }
-.link-heading button:disabled { color: var(--unavailable-ink); }
-[role="alert"] { color: var(--danger); }
+.link-heading button:enabled:hover {
+  text-decoration: underline;
+}
+.link-heading button:disabled {
+  color: var(--unavailable-ink);
+}
+[role="alert"] {
+  color: var(--danger);
+}
 .relationship-selection {
   display: flex;
   flex-wrap: wrap;

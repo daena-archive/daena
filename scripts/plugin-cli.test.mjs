@@ -52,11 +52,19 @@ try {
   assert.equal(JSON.parse(validation).ok, true);
   const brokenCatalog = join(temporary, "broken-catalog.daenaplugin");
   const unsignedEntries = readZipArchive(readFileSync(archive));
-  assert.ok(unsignedEntries.some(entry => entry.name === "locales/ja.json"));
-  writeFileSync(brokenCatalog, createZipArchive(unsignedEntries.map(entry =>
-    entry.name === "locales/ja.json" ? { ...entry, data: Buffer.from('{"Color":7}') } : entry
-  )));
-  assert.throws(() => execFileSync("node", [cli, "validate", brokenCatalog], { stdio: "pipe" }), /invalid translation catalog/);
+  assert.ok(unsignedEntries.some((entry) => entry.name === "locales/ja.json"));
+  writeFileSync(
+    brokenCatalog,
+    createZipArchive(
+      unsignedEntries.map((entry) =>
+        entry.name === "locales/ja.json" ? { ...entry, data: Buffer.from('{"Color":7}') } : entry,
+      ),
+    ),
+  );
+  assert.throws(
+    () => execFileSync("node", [cli, "validate", brokenCatalog], { stdio: "pipe" }),
+    /invalid translation catalog/,
+  );
   const legacyArchive = join(temporary, "legacy.wbplugin");
   writeFileSync(legacyArchive, readFileSync(archive));
   assert.throws(

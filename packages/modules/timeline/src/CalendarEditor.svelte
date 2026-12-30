@@ -380,7 +380,10 @@ $effect(() => {
   <div class="unit-actions">
     {#each [-1, 1, 0] as delta}
       {@const label = $pluginText(delta === -1 ? "Move {0} up" : delta ? "Move {0} down" : "Remove {0}", { 0: name })}
-      <button type="button" title={label} aria-label={label}
+      <button
+        type="button"
+        title={label}
+        aria-label={label}
         aria-disabled={index + delta < 0 || index + delta >= draft[list].length}
         onclick={(event) => void editUnit(list, index, delta, event.currentTarget)}>
         <span aria-hidden="true">{delta === -1 ? "↑" : delta ? "↓" : "×"}</span>
@@ -404,13 +407,22 @@ $effect(() => {
     <div class="calendar-group-head">
       <h4>{$pluginText("Historical eras")}</h4>
       {#if eraName === null}
-        <button type="button" bind:this={addEraButton} disabled={loading || loadFailed} onclick={() => void editEraName(true)}>
+        <button
+          type="button"
+          bind:this={addEraButton}
+          disabled={loading || loadFailed}
+          onclick={() => void editEraName(true)}>
           {$pluginText("Add era")}
         </button>
       {/if}
     </div>
     {#if eraName !== null}
-      <form class="era-form" onsubmit={(event) => { event.preventDefault(); void addEra(); }}>
+      <form
+        class="era-form"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void addEra();
+        }}>
         <label>
           {$pluginText("Era name")}
           <input
@@ -425,11 +437,15 @@ $effect(() => {
               void editEraName(false);
             }} />
         </label>
-        <button type="button" disabled={creatingEra} onclick={() => void editEraName(false)}>{$pluginText("Cancel")}</button>
-        <button type="submit" class="primary" disabled={creatingEra || !eraName.trim()}>{$pluginText("Create era")}</button>
+        <button type="button" disabled={creatingEra} onclick={() => void editEraName(false)}
+          >{$pluginText("Cancel")}</button>
+        <button type="submit" class="primary" disabled={creatingEra || !eraName.trim()}
+          >{$pluginText("Create era")}</button>
       </form>
     {/if}
-    {#if eras.length === 0 && eraName === null}<p class="calendar-note">{$pluginText("No eras use this calendar yet.")}</p>
+    {#if eras.length === 0 && eraName === null}<p class="calendar-note">
+        {$pluginText("No eras use this calendar yet.")}
+      </p>
     {:else if eras.length}
       <ul>
         {#each eras as era}
@@ -467,8 +483,11 @@ $effect(() => {
           <span>{$pluginText("TIMELINE")}</span>
           <strong id="calendar-modal-title">{$pluginText("Configure calendar")}</strong>
         </div>
-        <button type="button" class="calendar-close" aria-label={$pluginText("Close calendar configuration")} onclick={() => void requestClose()}
-          >×</button>
+        <button
+          type="button"
+          class="calendar-close"
+          aria-label={$pluginText("Close calendar configuration")}
+          onclick={() => void requestClose()}>×</button>
       </div>
       <nav aria-label={$pluginText("Calendar structure")}>
         {#each ["Year", "Months", "Epoch", "Display", "Weekdays", "Seasons"] as part}
@@ -485,7 +504,10 @@ $effect(() => {
         <section>
           <div class="calendar-group-head">
             <h4 tabindex="-1" data-section="year">{$pluginText("Year")}</h4>
-            <small>{yearLength ? $pluginText(yearLength === 1 ? "{count} day" : "{count} days", { count: yearLength }) : $pluginText("Add months to compute the year length")}</small>
+            <small
+              >{yearLength
+                ? $pluginText(yearLength === 1 ? "{count} day" : "{count} days", { count: yearLength })
+                : $pluginText("Add months to compute the year length")}</small>
           </div>
           <div class="calendar-presets">
             {#each YEAR_PRESETS as preset}
@@ -505,7 +527,9 @@ $effect(() => {
             <button type="button" onclick={addMonth}>{$pluginText("Add month")}</button>
           </div>
           {#if draft.months.length === 0}
-            <p class="calendar-note">{$pluginText("No months yet. Choose a preset or add months to define the year.")}</p>
+            <p class="calendar-note">
+              {$pluginText("No months yet. Choose a preset or add months to define the year.")}
+            </p>
           {:else}
             <ol class="months" style:--month-rows={Math.ceil(draft.months.length / 2)}>
               {#each draft.months as month, index (month.id)}
@@ -602,7 +626,8 @@ $effect(() => {
                   if (next.eraLabels) delete next.eraLabels;
                   setDraft(next);
                 }
-              }} /> {$pluginText("Allow years before the first year")}</label>
+              }} />
+            {$pluginText("Allow years before the first year")}</label>
           {#if draft.allowNegativeYears}
             <div class="calendar-grid">
               <label>
@@ -812,9 +837,13 @@ $effect(() => {
         onclick={(event: MouseEvent) => event.stopPropagation()}
         onmouseenter={() => void showHelp()}
         onmouseleave={scheduleHideHelp}>
-        <p>{$pluginText("Write a pattern with these tokens. Spaces, slashes, dashes, and commas stay as you type them.")}</p>
         <p>
-          {$pluginText("If a date has no month, day, weekday, or season, that token is dropped and leftover punctuation is cleaned up.")}
+          {$pluginText("Write a pattern with these tokens. Spaces, slashes, dashes, and commas stay as you type them.")}
+        </p>
+        <p>
+          {$pluginText(
+            "If a date has no month, day, weekday, or season, that token is dropped and leftover punctuation is cleaned up.",
+          )}
         </p>
         <dl>
           {#each DATE_FORMAT_GUIDE as item}
@@ -1105,12 +1134,21 @@ $effect(() => {
   margin: 0;
   font: var(--type-control);
 }
-.calendar-preview span, .unit {
+.calendar-preview span,
+.unit {
   color: var(--secondary-ink);
   font: var(--type-secondary);
 }
-.calendar-preview span { margin-inline-end: 6px; }
-.announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.calendar-preview span {
+  margin-inline-end: 6px;
+}
+.announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 .calendar-modal nav {
   display: flex;
   flex-shrink: 0;
@@ -1118,7 +1156,11 @@ $effect(() => {
   padding: 6px 16px;
   border-bottom: 1px solid var(--line);
 }
-.calendar-modal-body h4 { scroll-margin-top: 16px; font: var(--type-row); font-weight: 650; }
+.calendar-modal-body h4 {
+  scroll-margin-top: 16px;
+  font: var(--type-row);
+  font-weight: 650;
+}
 .calendar-modal-body ol {
   display: grid;
   gap: 6px;
@@ -1132,8 +1174,12 @@ $effect(() => {
   gap: 6px;
   align-items: center;
 }
-.calendar-modal-body .months li { grid-template-columns: minmax(0, 1fr) 72px max-content auto; }
-.unit-actions { display: flex; }
+.calendar-modal-body .months li {
+  grid-template-columns: minmax(0, 1fr) 72px max-content auto;
+}
+.unit-actions {
+  display: flex;
+}
 @container calendar-editor (min-width: 760px) {
   .calendar-modal-body .months {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1201,7 +1247,8 @@ $effect(() => {
   background: var(--action-bg);
   color: var(--action-ink);
 }
-.calendar-modal nav button, .calendar-modal .unit-actions button {
+.calendar-modal nav button,
+.calendar-modal .unit-actions button {
   color: var(--secondary-ink);
   border-color: transparent;
   background: transparent;
@@ -1212,20 +1259,40 @@ $effect(() => {
   padding: 0;
   font-size: 18px;
 }
-.calendar-modal nav button:hover, .calendar-modal .unit-actions button[aria-disabled="false"]:hover {
+.calendar-modal nav button:hover,
+.calendar-modal .unit-actions button[aria-disabled="false"]:hover {
   background: var(--selection-bg);
   color: var(--link-ink);
 }
-.calendar-modal .unit-actions button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.calendar-modal .unit-actions button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
 @container calendar-editor (max-width: 640px) {
-  .calendar-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .calendar-modal-heading, .calendar-modal-actions, .calendar-modal-body { padding: 12px; }
-  .calendar-modal nav { padding-inline: 4px; }
+  .calendar-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .calendar-modal-heading,
+  .calendar-modal-actions,
+  .calendar-modal-body {
+    padding: 12px;
+  }
+  .calendar-modal nav {
+    padding-inline: 4px;
+  }
 }
 @container calendar-editor (max-width: 440px) {
-  .calendar-modal-body .months li { grid-template-columns: minmax(0, 1fr) 62px auto; }
-  .unit { display: none; }
-  .calendar-preview { flex-basis: 100%; }
-  .calendar-modal-actions { flex-wrap: wrap; }
+  .calendar-modal-body .months li {
+    grid-template-columns: minmax(0, 1fr) 62px auto;
+  }
+  .unit {
+    display: none;
+  }
+  .calendar-preview {
+    flex-basis: 100%;
+  }
+  .calendar-modal-actions {
+    flex-wrap: wrap;
+  }
 }
 </style>

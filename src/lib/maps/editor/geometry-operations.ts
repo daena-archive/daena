@@ -171,11 +171,19 @@ function validateSelection(
     .map((id) => document.collection.features.find((feature) => feature.id === id))
     .filter((feature): feature is VectorFeature => Boolean(feature));
   if (features.length !== ids.length) {
-    return { ok: false, code: "geometry.selection.missing", detail: localizeUi("One or more selected features were not found.") };
+    return {
+      ok: false,
+      code: "geometry.selection.missing",
+      detail: localizeUi("One or more selected features were not found."),
+    };
   }
   const layerIds = new Set(features.map((feature) => featureLayerId(feature)));
   if (layerIds.size !== 1) {
-    return { ok: false, code: "geometry.selection.layer", detail: localizeUi("Selected features must belong to one layer.") };
+    return {
+      ok: false,
+      code: "geometry.selection.layer",
+      detail: localizeUi("Selected features must belong to one layer."),
+    };
   }
   const layerId = [...layerIds][0];
   const layer = findLayer(document.layers, layerId);

@@ -40,7 +40,9 @@ let {
   </div>
   {#if !compact && showReset && onReset}
     <button type="button" class="reset-button" aria-label={$ui("Reset to package default")} onclick={onReset}>
-      <RotateCcw size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui("Reset")} </button>
+      <RotateCcw size={12} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Reset")}
+    </button>
   {/if}
 </div>
 

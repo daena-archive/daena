@@ -211,9 +211,12 @@ onMount(() => {
     </p>
     <div class="copy-note">
       <strong
-        >{$ui(copy.layers.length === 1 ? "New layer · {0}" : "New layers · {0}", copyLayers(copy, target, locked)
-          .map((layer) => layer.name)
-          .join(" · "))}</strong>
+        >{$ui(
+          copy.layers.length === 1 ? "New layer · {0}" : "New layers · {0}",
+          copyLayers(copy, target, locked)
+            .map((layer) => layer.name)
+            .join(" · "),
+        )}</strong>
       {$ui("Independent shapes and layers get new IDs. Lore links stay with the originals.")}
     </div>
   {:else}
@@ -264,11 +267,14 @@ onMount(() => {
       ? $ui(" · Preview shows 500 shapes")
       : ""}</small>
   {#if copy}
-    {#if !placementError}<small class="preview-key">{$ui("Blue marks the copy. Original styles are preserved.")}</small>{/if}
+    {#if !placementError}<small class="preview-key">{$ui("Blue marks the copy. Original styles are preserved.")}</small
+      >{/if}
     {#if placementError}<p role="alert">{$nativeErrorText(placementError)}</p>
     {:else}
       <small>{$ui("Placed bounds · {0}", box.map((n) => Number(n.toFixed(3))).join(", "))}</small>
-      {#if outside}<p role="alert">{$ui("Outside the destination map. Adjust placement or choose another frame.")}</p>{/if}
+      {#if outside}<p role="alert">
+          {$ui("Outside the destination map. Adjust placement or choose another frame.")}
+        </p>{/if}
       {#if adjust && (copy.space.kind === "image") !== down}<p>
           {$ui("Y runs in opposite directions. Use Flip Y to preserve orientation.")}
         </p>{/if}
@@ -318,7 +324,9 @@ onMount(() => {
     </div>
     <small
       >{file.kind === "geojson"
-        ? $ui("Drag to position or use the blue handle to resize. Only incoming content moves. Alignment changes coordinates without reprojecting.")
+        ? $ui(
+            "Drag to position or use the blue handle to resize. Only incoming content moves. Alignment changes coordinates without reprojecting.",
+          )
         : $ui("Drag to position or use the blue handle to resize. Only incoming content moves.")}</small>
   {/if}
   {#if file.kind !== "geojson"}
@@ -335,7 +343,10 @@ onMount(() => {
   {#if error}<p role="alert">{$nativeErrorText(error)}</p>{/if}
   <footer>
     <button disabled={busy} onclick={cancel}>{$ui("Cancel")}</button>
-    <button class="primary-button" disabled={busy || !valid || !!placementError || outside} onclick={() => void submit()}
+    <button
+      class="primary-button"
+      disabled={busy || !valid || !!placementError || outside}
+      onclick={() => void submit()}
       >{busy
         ? $ui("Checking…")
         : copy

@@ -294,7 +294,9 @@ $effect(() => {
       {#if busy && page.items.length === 0 && !showRecents}
         <p class="async-entity-hint">{searchingMessage}</p>
       {:else if !error && optionItems.length === 0}
-        <p class="async-entity-hint">{!query.trim() && !page.total && emptyLibraryMessage ? emptyLibraryMessage : emptyMessage}</p>
+        <p class="async-entity-hint">
+          {!query.trim() && !page.total && emptyLibraryMessage ? emptyLibraryMessage : emptyMessage}
+        </p>
       {:else}
         {#each optionItems as item, index (item.key)}
           {#if showRecents && index === recents.length}

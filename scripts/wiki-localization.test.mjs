@@ -120,7 +120,7 @@ try {
   assert.ok(target.textContent.includes("Write article"));
   project.listDocuments = async () => [{ body: "**First line** of [[]](test-person).\n\nSecond paragraph." }];
   target.querySelector(".home-link").click();
-  await new Promise(resolve => setTimeout(resolve, 25));
+  await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(target.querySelector(".kb-home h1").textContent, "Test world");
   assert.equal(target.querySelector(".last-read h2").textContent, entity.name);
   assert.equal(target.querySelector(".last-read p").textContent, "First line of Knowledge base.");

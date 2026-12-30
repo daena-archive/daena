@@ -102,8 +102,8 @@ let visibleLog = $derived.by(() => {
   const term = historyQuery.trim().toLocaleLowerCase();
   return term
     ? log.filter((entry) =>
-        [entry.subject, entry.author, entry.date.slice(0, 10), snapshotDateLabel(entry.date, $displayLanguage)].some((field) =>
-          field?.toLocaleLowerCase().includes(term),
+        [entry.subject, entry.author, entry.date.slice(0, 10), snapshotDateLabel(entry.date, $displayLanguage)].some(
+          (field) => field?.toLocaleLowerCase().includes(term),
         ),
       )
     : log;
@@ -772,7 +772,10 @@ function askResolve(path: string, token: string, choice: "current" | "incoming" 
   };
   askConfirmation(
     titles[choice],
-    $ui("Replace and stage {0}. Daena saves all three versions in .daena/conflicts/ first. This leaves your live project unchanged until portable file review.", path),
+    $ui(
+      "Replace and stage {0}. Daena saves all three versions in .daena/conflicts/ first. This leaves your live project unchanged until portable file review.",
+      path,
+    ),
     $ui("Save copies and stage"),
     async () => {
       await withBusy($ui("Staging resolution…"), () => project.gitResolveConflict(path, token, choice));
@@ -863,7 +866,9 @@ function askSuperSquash() {
   squashMessage = $ui("Consolidate snapshot history");
   askConfirmation(
     $ui("Keep only the latest snapshot?"),
-    $ui("This permanently replaces the snapshot history with one snapshot representing the latest committed state. All earlier snapshots will be pruned. Remote history may diverge and require an explicit force-push with lease."),
+    $ui(
+      "This permanently replaces the snapshot history with one snapshot representing the latest committed state. All earlier snapshots will be pruned. Remote history may diverge and require an explicit force-push with lease.",
+    ),
     $ui("Keep latest snapshot"),
     async () => {
       if (!(await prepareWrite())) return false;
@@ -980,7 +985,9 @@ async function runRemoteRequest(destination: GitDestination, action: "check" | "
           message:
             action === "check"
               ? $ui("Destination check cancelled. No snapshots were sent.")
-              : $ui("Backup stopped. The server may have received the snapshot. Back up now will check before sending it again."),
+              : $ui(
+                  "Backup stopped. The server may have received the snapshot. Back up now will check before sending it again.",
+                ),
           failed: action === "backup",
         };
       remoteRequest = null;
@@ -1002,22 +1009,30 @@ function reviewDestination(remote: GitRemote, action: RemoteAction) {
   const copy = {
     check: [
       $ui("Check this destination?"),
-      $ui("Git will read the references advertised at the push address. This sends no snapshots and does not test write access."),
+      $ui(
+        "Git will read the references advertised at the push address. This sends no snapshots and does not test write access.",
+      ),
       $ui("Check destination"),
     ],
     enable: [
       $ui("Back up after each snapshot?"),
-      $ui("On this device, Daena will send future eligible snapshots to this branch and retry interrupted uploads while the project is open. Unsnapshotted edits stay local. This does not pull changes."),
+      $ui(
+        "On this device, Daena will send future eligible snapshots to this branch and retry interrupted uploads while the project is open. Unsnapshotted edits stay local. This does not pull changes.",
+      ),
       $ui("Enable automatic backup"),
     ],
     backup: [
       $ui("Back up this snapshot?"),
-      $ui("Daena will check the snapshot and its history, upload committed changes if needed, then verify the remote branch. Later edits stay on this device."),
+      $ui(
+        "Daena will check the snapshot and its history, upload committed changes if needed, then verify the remote branch. Later edits stay on this device.",
+      ),
       $ui("Back up now"),
     ],
     push: [
       $ui("Push local snapshots?"),
-      $ui("Send the committed history through the latest snapshot. Changes since that snapshot stay on this device. This Git push skips backup verification."),
+      $ui(
+        "Send the committed history through the latest snapshot. Changes since that snapshot stay on this device. This Git push skips backup verification.",
+      ),
       $ui("Push snapshots"),
     ],
     rewrite: [
@@ -1201,7 +1216,8 @@ onDestroy(() => {
 </script>
 
 <div class="git-settings">
-  <ProjectSectionHeading title={$ui("Snapshots")}
+  <ProjectSectionHeading
+    title={$ui("Snapshots")}
     description={$ui("Save versions on this device. Explore an earlier snapshot without changing the live project.")} />
   {#if status?.repository}
     <div class="hero-stats" aria-label={$ui("Snapshot summary")}>
@@ -1209,8 +1225,11 @@ onDestroy(() => {
         ><GitBranch size={12} strokeWidth={1.8} aria-hidden="true" />
         {status?.branch || $ui("Detached HEAD")}</span>
       <span class="stat-pill"
-        ><History size={12} strokeWidth={1.8} aria-hidden="true" /> {hasOlder ? $ui("{0}+ snapshots", log.length) : $ui("{0} snapshots", log.length)}</span>
-      <span class="stat-pill"><Cable size={12} strokeWidth={1.8} aria-hidden="true" /> {$ui(remotes.length === 1 ? "{0} remote" : "{0} remotes", remotes.length)}</span>
+        ><History size={12} strokeWidth={1.8} aria-hidden="true" />
+        {hasOlder ? $ui("{0}+ snapshots", log.length) : $ui("{0} snapshots", log.length)}</span>
+      <span class="stat-pill"
+        ><Cable size={12} strokeWidth={1.8} aria-hidden="true" />
+        {$ui(remotes.length === 1 ? "{0} remote" : "{0} remotes", remotes.length)}</span>
     </div>
   {/if}
 
@@ -1238,25 +1257,32 @@ onDestroy(() => {
     <div class="empty-inline">
       <GitBranch size={16} strokeWidth={1.7} aria-hidden="true" />
       <div>
-        <strong>{$ui("Open a project to manage snapshots")}</strong><span>{$ui("Snapshots, remotes, and history are per-project.")}</span>
+        <strong>{$ui("Open a project to manage snapshots")}</strong><span
+          >{$ui("Snapshots, remotes, and history are per-project.")}</span>
       </div>
     </div>
   {:else if tool && !tool.available}
     <div class="empty-inline">
       <DatabaseZap size={16} strokeWidth={1.7} aria-hidden="true" />
-      <div><strong>{$ui("Git not available")}</strong><span>{$ui("Install Git to save snapshots for this project.")}</span></div>
+      <div>
+        <strong>{$ui("Git not available")}</strong><span>{$ui("Install Git to save snapshots for this project.")}</span>
+      </div>
     </div>
   {:else if loading && !status}
     <div class="empty-inline" role="status">
       <GitBranch size={16} strokeWidth={1.7} aria-hidden="true" />
-      <div><strong>{$ui("Loading snapshots…")}</strong><span>{$ui("Reading repository status and canonical changes.")}</span></div>
+      <div>
+        <strong>{$ui("Loading snapshots…")}</strong><span
+          >{$ui("Reading repository status and canonical changes.")}</span>
+      </div>
     </div>
   {:else if loadError && !status}
     <div class="empty-inline load-error" role="alert">
       <GitBranch size={16} strokeWidth={1.7} aria-hidden="true" />
       <div>
         <strong>{$ui("Could not load snapshots")}</strong><span>{$nativeErrorText(loadError)}</span>
-        <button type="button" class="quiet-button inline-retry" onclick={() => void refresh()}>{$ui("Try again")}</button>
+        <button type="button" class="quiet-button inline-retry" onclick={() => void refresh()}
+          >{$ui("Try again")}</button>
       </div>
     </div>
   {:else if status && !status.repository}
@@ -1270,7 +1296,8 @@ onDestroy(() => {
     {#if loadError}
       <div class="inline-warning" role="alert">
         <span>{$nativeErrorText(loadError)}</span>
-        <button type="button" class="quiet-button" disabled={loading} onclick={() => void refresh()}>{$ui("Try again")}</button>
+        <button type="button" class="quiet-button" disabled={loading} onclick={() => void refresh()}
+          >{$ui("Try again")}</button>
       </div>
     {/if}
     <section class="git-overview elevated" aria-label={$ui("Repository status")}>
@@ -1288,11 +1315,17 @@ onDestroy(() => {
                   ? $ui("Checking project files")
                   : totalChangeCount === 0
                     ? $ui("No snapshot-ready changes")
-                    : $ui(totalChangeCount === 1 ? "{0} snapshot-ready change" : "{0} snapshot-ready changes", totalChangeCount)}</small>
+                    : $ui(
+                        totalChangeCount === 1 ? "{0} snapshot-ready change" : "{0} snapshot-ready changes",
+                        totalChangeCount,
+                      )}</small>
       </div>
       <div class:git-overview-warn={!preflight?.ready || totalChangeCount > 0} class="git-overview-stat">
         <strong>{conflicts.length || (preflight ? totalChangeCount : "–")}</strong>
-        <small>{conflicts.length ? $ui(conflicts.length === 1 ? "conflict" : "conflicts") : $ui(totalChangeCount === 1 ? "project change" : "project changes")}</small>
+        <small
+          >{conflicts.length
+            ? $ui(conflicts.length === 1 ? "conflict" : "conflicts")
+            : $ui(totalChangeCount === 1 ? "project change" : "project changes")}</small>
       </div>
       <button type="button" class="quiet-button" disabled={busy || loading} onclick={() => void refresh()}
         >{loading ? $ui("Refreshing…") : $ui("Refresh")}</button>
@@ -1300,7 +1333,13 @@ onDestroy(() => {
     {#if recoveryUpstream && preflight?.ready}
       <section class="git-recovery elevated" role="status">
         <strong>{$ui("Remote history diverged after restore")}</strong>
-        <p> {$ui("Local HEAD no longer matches {0}/{1}. Force-push with lease rewrites the remote to match this snapshot. Restore from remote undoes the local hard reset using the remote tip.", recoveryUpstream.remote, recoveryUpstream.branch)} </p>
+        <p>
+          {$ui(
+            "Local HEAD no longer matches {0}/{1}. Force-push with lease rewrites the remote to match this snapshot. Restore from remote undoes the local hard reset using the remote tip.",
+            recoveryUpstream.remote,
+            recoveryUpstream.branch,
+          )}
+        </p>
         <div class="git-actions">
           <button type="button" class="danger-button" disabled={busy} onclick={() => reviewRecovery("rewrite")}
             >{$ui("Force-push with lease")}</button>
@@ -1323,7 +1362,9 @@ onDestroy(() => {
         <h3>{$ui("Review project files before continuing")}</h3>
         <p class="git-section-copy" role="alert">{$nativeErrorText(previewError)}</p>
         <p class="git-section-copy">
-          {$ui("If you resolved conflicts on disk, choose Use portable files to load the merged version. Keep local replaces the files on disk with your saved project. Return to Snapshots afterward to finish the merge.")}
+          {$ui(
+            "If you resolved conflicts on disk, choose Use portable files to load the merged version. Keep local replaces the files on disk with your saved project. Return to Snapshots afterward to finish the merge.",
+          )}
         </p>
         <div>
           <button class="primary-button" disabled={busy || loading} onclick={() => void reviewPortable()}
@@ -1335,7 +1376,9 @@ onDestroy(() => {
       <section class="git-block elevated">
         <h3>{$ui("Finish merge")}</h3>
         <p class="git-section-copy">
-          {$ui("Create one snapshot with both branches as parents. This includes all staged changes, including files Git merged automatically.")}
+          {$ui(
+            "Create one snapshot with both branches as parents. This includes all staged changes, including files Git merged automatically.",
+          )}
         </p>
         {#if merge.diagnostics.length}
           <div class="git-diagnostics" role="alert">{merge.diagnostics.map((d) => $nativeErrorText(d)).join(" ")}</div>
@@ -1345,7 +1388,9 @@ onDestroy(() => {
             {#each merge.staged_paths as path}<li>{path}</li>{/each}
           </ul>
         {:else}
-          <p class="git-section-copy">{$ui("The merged files match the current branch. The snapshot will record the merge.")}</p>
+          <p class="git-section-copy">
+            {$ui("The merged files match the current branch. The snapshot will record the merge.")}
+          </p>
         {/if}
         <label class="create-input-field">
           <span>{$ui("Merge message")}</span>
@@ -1393,7 +1438,12 @@ onDestroy(() => {
               onclick={() => (changesExpanded = !changesExpanded)}>
               <span class="git-disclosure-copy">
                 <strong>{$ui("Changes")}</strong>
-                <small>{$ui(totalChangeCount === 1 ? "{0} of {1} file selected" : "{0} of {1} files selected", selectedFileCount, totalChangeCount)}</small>
+                <small
+                  >{$ui(
+                    totalChangeCount === 1 ? "{0} of {1} file selected" : "{0} of {1} files selected",
+                    selectedFileCount,
+                    totalChangeCount,
+                  )}</small>
               </span>
               <span class="git-disclosure-chevron" aria-hidden="true">
                 {#if changesExpanded}<ChevronDown size={16} strokeWidth={1.8} />{:else}<ChevronRight
@@ -1455,13 +1505,16 @@ onDestroy(() => {
                 {$ui("Checking dependencies…")}
               {:else if subset.issues.length}
                 <p>
-                  {subset.failed ? $ui("Daena could not validate this selection.") : $ui("This selection has missing links.")}
+                  {subset.failed
+                    ? $ui("Daena could not validate this selection.")
+                    : $ui("This selection has missing links.")}
                 </p>
                 <ul>
                   {#each subset.issues as issue}<li>{selectionIssue($nativeErrorText(issue))}</li>{/each}
                 </ul>
                 <label
-                  ><input class="choice-input" type="checkbox" bind:checked={acceptIncomplete} /> {$ui("Save anyway, even if this version cannot open independently")}</label>
+                  ><input class="choice-input" type="checkbox" bind:checked={acceptIncomplete} />
+                  {$ui("Save anyway, even if this version cannot open independently")}</label>
               {:else}
                 {$ui("No missing dependencies found.")}
               {/if}
@@ -1510,22 +1563,24 @@ onDestroy(() => {
                     class="quiet-button"
                     disabled={busy || (!aiMessageBusy && (!preflight?.ready || selectedPaths.length === 0))}
                     onclick={() => void (aiMessageBusy ? cancelAiMessage() : generateAiMessage())}>
-                    {#if aiMessageBusy}<X size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Cancel AI")}{:else}<Sparkles
-                        size={14}
-                        strokeWidth={1.8}
-                        aria-hidden="true" /> {$ui("Write with AI")}{/if}
+                    {#if aiMessageBusy}<X size={14} strokeWidth={1.8} aria-hidden="true" />
+                      {$ui("Cancel AI")}{:else}<Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+                      {$ui("Write with AI")}{/if}
                   </button>
                 {/if}
               </div>
             {/if}
             {#if signingFailed}
               <p class="signing-error" role="alert">
-                {$ui("Git could not sign this snapshot. Check that your signing program and key are available to Git. For GPG, set gpg.program to its full path in this project’s Git configuration. Then try Create snapshot again.")}
+                {$ui(
+                  "Git could not sign this snapshot. Check that your signing program and key are available to Git. For GPG, set gpg.program to its full path in this project’s Git configuration. Then try Create snapshot again.",
+                )}
               </p>
             {/if}
             <div class="git-commit-footer">
               <span class:ready={!snapshotBlockReason} role="status">
-                {snapshotBlockReason || $ui(selectedFileCount === 1 ? "{0} file ready" : "{0} files ready", selectedFileCount)}
+                {snapshotBlockReason ||
+                  $ui(selectedFileCount === 1 ? "{0} file ready" : "{0} files ready", selectedFileCount)}
               </span>
               <button
                 type="button"
@@ -1572,9 +1627,10 @@ onDestroy(() => {
                 <span class="git-history-copy">
                   <strong>{entry.subject || $ui("Untitled snapshot")}</strong>
                   <small
-                    >{entry.hash === log[0]?.hash ? `${$ui("Latest")} · ` : ""}{snapshotDateLabel(entry.date, $displayLanguage)} · {entry.author}{inspected[
-                      entry.hash
-                    ]?.issues.length
+                    >{entry.hash === log[0]?.hash ? `${$ui("Latest")} · ` : ""}{snapshotDateLabel(
+                      entry.date,
+                      $displayLanguage,
+                    )} · {entry.author}{inspected[entry.hash]?.issues.length
                       ? ` · ${$ui("Check dependencies")}`
                       : ""}</small>
                 </span>
@@ -1598,11 +1654,15 @@ onDestroy(() => {
                     {@const check = inspected[entry.hash]}
                     <div class="git-diagnostics" role="status">
                       <strong
-                        >{check.failed ? $ui("Project preview unavailable") : $ui("Incomplete snapshot · missing links")}</strong>
+                        >{check.failed
+                          ? $ui("Project preview unavailable")
+                          : $ui("Incomplete snapshot · missing links")}</strong>
                       <ul>
                         {#each check.issues as issue}<li>{$nativeErrorText(issue)}</li>{/each}
                       </ul>
-                      {#if check.failed}{$ui("Use Review changes to inspect individual files. Collapse and reopen to retry.")}{/if}
+                      {#if check.failed}{$ui(
+                          "Use Review changes to inspect individual files. Collapse and reopen to retry.",
+                        )}{/if}
                     </div>
                   {/if}
                   {#if unavailable.includes(entry.hash)}
@@ -1694,8 +1754,15 @@ onDestroy(() => {
             </div>
             <div class="git-snapshot-summary">
               <div>
-                <strong>{$ui(snapshotChanges.length === 1 ? "{0} changed file" : "{0} changed files", snapshotChanges.length)}</strong>
-                <span>{snapshotEntry?.parents.length ? $ui("Compared with the first parent") : $ui("First snapshot")}</span>
+                <strong
+                  >{$ui(
+                    snapshotChanges.length === 1 ? "{0} changed file" : "{0} changed files",
+                    snapshotChanges.length,
+                  )}</strong>
+                <span
+                  >{snapshotEntry?.parents.length
+                    ? $ui("Compared with the first parent")
+                    : $ui("First snapshot")}</span>
               </div>
               <button type="button" class="danger-button" disabled={blocked} onclick={() => askReset(selectedCommit!)}
                 >{$ui("Restore this snapshot…")}</button>
@@ -1798,7 +1865,8 @@ onDestroy(() => {
           <span class="heading-icon"><Cable size={14} strokeWidth={1.8} aria-hidden="true" /></span>
           <span>
             <strong>{$ui("Backup & repository")}</strong>
-            <small>{remotes.length === 1 ? $ui("{0} remote", 1) : $ui("{0} remotes", remotes.length)} · {tool?.version}</small>
+            <small
+              >{remotes.length === 1 ? $ui("{0} remote", 1) : $ui("{0} remotes", remotes.length)} · {tool?.version}</small>
           </span>
         </span>
         <span class="git-disclosure-chevron" aria-hidden="true">
@@ -1814,7 +1882,9 @@ onDestroy(() => {
               <div>
                 <strong>{$ui("Backup destinations")}</strong>
                 <small
-                  >{$ui("Connect an existing Git repository. Automatic backup is optional and applies to this device.")}</small>
+                  >{$ui(
+                    "Connect an existing Git repository. Automatic backup is optional and applies to this device.",
+                  )}</small>
               </div>
               <button type="button" class="primary-button" disabled={busy} onclick={openAddRemoteModal}
                 >{$ui("Connect repository")}</button>
@@ -1825,7 +1895,9 @@ onDestroy(() => {
                 <strong>{summary.label}</strong>
                 <span>{summary.detail}</span>
                 {#if automatic}
-                  <span>{$ui("Back up after each snapshot")} · {automatic.target.remote.name} · {automatic.target.branch}</span>
+                  <span
+                    >{$ui("Back up after each snapshot")} · {automatic.target.remote.name} · {automatic.target
+                      .branch}</span>
                   {#if automatic.error}<span>{$ui("Use Back up now to review and retry.")}</span>{/if}
                   <button
                     type="button"
@@ -1838,7 +1910,9 @@ onDestroy(() => {
               </div>
             {/if}
             <p class="destination-note">
-              {$ui("We recommend a private repository. Public history can expose deleted text, attachments and author details. Daena cannot verify repository visibility.")}
+              {$ui(
+                "We recommend a private repository. Public history can expose deleted text, attachments and author details. Daena cannot verify repository visibility.",
+              )}
             </p>
             {#if !status.branch}<p class="destination-note">
                 {$ui("Switch to a local branch in Git before checking or pushing.")}
@@ -1864,12 +1938,13 @@ onDestroy(() => {
                       {#if remote.fetchUrl && remote.pushUrl !== remote.fetchUrl}<small
                           >{$ui("Fetch")} · <bdi>{remote.fetchUrl}</bdi></small
                         >{/if}
-                      {#if remote.blockedReason}<p class="git-diagnostics">{$nativeErrorText(remote.blockedReason)}</p>{/if}
+                      {#if remote.blockedReason}<p class="git-diagnostics">
+                          {$nativeErrorText(remote.blockedReason)}
+                        </p>{/if}
                       {#if receipt}
                         <p role="status" class="destination-note">
-                          {$ui("Last confirmed backup")} · <code title={receipt.hash}>{receipt.hash.slice(0, 10)}</code> · {new Date(
-                            receipt.confirmedAt,
-                          ).toLocaleString($displayLanguage)}
+                          {$ui("Last confirmed backup")} · <code title={receipt.hash}>{receipt.hash.slice(0, 10)}</code>
+                          · {new Date(receipt.confirmedAt).toLocaleString($displayLanguage)}
                           {#if receipt.hash !== log[0]?.hash}
                             {$ui("The latest snapshot is different.")}{:else if automatic?.error || backups?.notice}
                             {$ui("Current remote state unconfirmed.")}{:else}
@@ -1892,12 +1967,16 @@ onDestroy(() => {
                           {$ui("Back up after each snapshot")}
                         </label>
                         {#if needsReview}<small
-                            >{$ui("Use Back up now to confirm existing history before enabling automatic backup.")}</small
+                            >{$ui(
+                              "Use Back up now to confirm existing history before enabling automatic backup.",
+                            )}</small
                           >{/if}
                       {/if}
                       {#if destinationResult?.name === remote.name}
                         <p role="status" class:git-diagnostics={destinationResult.failed} class="destination-note">
-                          {destinationResult.failed ? $nativeErrorText(destinationResult.message) : destinationResult.message}
+                          {destinationResult.failed
+                            ? $nativeErrorText(destinationResult.message)
+                            : destinationResult.message}
                         </p>
                       {/if}
                     </div>
@@ -2027,7 +2106,9 @@ onDestroy(() => {
           </label>
           {#if remoteError}<p class="git-diagnostics" role="alert">{$nativeErrorText(remoteError)}</p>{/if}
           <p class="destination-note">
-            {$ui("Use an existing repository. Keep passwords and tokens out of the URL. Daena uses system Git for sign-in. Saving this address contacts no server.")}
+            {$ui(
+              "Use an existing repository. Keep passwords and tokens out of the URL. Daena uses system Git for sign-in. Saving this address contacts no server.",
+            )}
           </p>
         </div>
         <div class="new-form-actions">
@@ -2070,11 +2151,15 @@ onDestroy(() => {
         {remoteRequest?.action === "backup"
           ? remoteRequest.stopping
             ? $ui("Stopping backup…")
-            : $ui("Checking files, backing up and verifying the remote branch… Complete any sign-in requested by system Git.")
+            : $ui(
+                "Checking files, backing up and verifying the remote branch… Complete any sign-in requested by system Git.",
+              )
           : remoteRequest
             ? remoteRequest.stopping
               ? $ui("Cancelling check…")
-              : $ui("Checking destination… Complete any sign-in requested by system Git. This check stops after one minute.")
+              : $ui(
+                  "Checking destination… Complete any sign-in requested by system Git. This check stops after one minute.",
+                )
             : confirmation.message}
       </p>
       {#if confirmation.transfer}
@@ -2099,17 +2184,22 @@ onDestroy(() => {
               <span role="status">{$ui("Checking local snapshot files…")}</span>
             {:else if pushInspection?.issues.length}
               <span class="git-diagnostics" role="status">
-                <strong>{pushInspection.failed ? $ui("Project preview unavailable.") : $ui("Incomplete snapshot.")}</strong>
+                <strong
+                  >{pushInspection.failed ? $ui("Project preview unavailable.") : $ui("Incomplete snapshot.")}</strong>
                 {$nativeErrorText(pushInspection.issues[0])}
                 {transfer.action === "backup"
-                  ? $ui("Review this snapshot in History. Create a complete follow-up snapshot or retry if the preview was unavailable.")
+                  ? $ui(
+                      "Review this snapshot in History. Create a complete follow-up snapshot or retry if the preview was unavailable.",
+                    )
                   : $ui("This snapshot may not open on another device. Review it in History before pushing.")}
               </span>
             {/if}
           {/if}
           {#if pushHead || transfer.action === "enable"}
             <span
-              >{$ui("Visibility unknown. Public history can expose deleted text, attachments and author details. Check that this repository is private before sending private work.")}</span>
+              >{$ui(
+                "Visibility unknown. Public history can expose deleted text, attachments and author details. Check that this repository is private before sending private work.",
+              )}</span>
           {/if}
         </div>
       {/if}
@@ -2130,7 +2220,11 @@ onDestroy(() => {
           class="quiet-button"
           disabled={remoteRequest ? remoteRequest.stopping : confirmationBusy}
           onclick={() => (remoteRequest ? cancelRemoteRequest() : closeConfirmation())}
-          >{remoteRequest?.action === "backup" ? $ui("Stop backup") : remoteRequest ? $ui("Cancel check") : $ui("Cancel")}</button>
+          >{remoteRequest?.action === "backup"
+            ? $ui("Stop backup")
+            : remoteRequest
+              ? $ui("Cancel check")
+              : $ui("Cancel")}</button>
         <button
           type="button"
           class="primary-button"

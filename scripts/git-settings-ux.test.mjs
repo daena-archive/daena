@@ -247,7 +247,8 @@ Object.assign(project, {
   gitCommit: async (message, files, token) => {
     selected.push([message, files, token]);
     if (!attempt++) throw new Error("Files changed since review");
-    if (attempt === 2) throw new Error("error: cannot run gpg: No such file or directory\nerror: gpg failed to sign the data");
+    if (attempt === 2)
+      throw new Error("error: cannot run gpg: No such file or directory\nerror: gpg failed to sign the data");
     saved = true;
     return project.gitStatus();
   },

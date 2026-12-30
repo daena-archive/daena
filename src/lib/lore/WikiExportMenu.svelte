@@ -83,11 +83,14 @@ async function printPage() {
     <div class="export-menu" role="menu" aria-label={$ui("Export article")}>
       <button type="button" role="menuitem" onclick={() => void exportPage("markdown")}>
         <span class="format-icon"><FileText size={16} strokeWidth={1.7} /></span>
-        <span><strong>{$ui("Markdown")}</strong><small>{$ui("Portable source with details and connections")}</small></span>
+        <span
+          ><strong>{$ui("Markdown")}</strong><small>{$ui("Portable source with details and connections")}</small></span>
       </button>
       <button type="button" role="menuitem" onclick={() => void exportPage("html")}>
         <span class="format-icon"><Code2 size={16} strokeWidth={1.7} /></span>
-        <span><strong>{$ui("Standalone HTML")}</strong><small>{$ui("Styled page with no remote dependencies")}</small></span>
+        <span
+          ><strong>{$ui("Standalone HTML")}</strong><small>{$ui("Styled page with no remote dependencies")}</small
+          ></span>
       </button>
       <button type="button" role="menuitem" onclick={() => void printPage()}>
         <span class="format-icon"><Printer size={16} strokeWidth={1.7} /></span>

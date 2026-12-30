@@ -12,7 +12,9 @@ $effect(() => {
   if (!width || !height || !nodes.length) return;
   const { x, y, zoom } = viewport;
   const bounds = flow.getNodesBounds(nodes);
-  clipped = bounds.x * zoom + x < -1 || bounds.y * zoom + y < -1 ||
+  clipped =
+    bounds.x * zoom + x < -1 ||
+    bounds.y * zoom + y < -1 ||
     (bounds.x + bounds.width) * zoom + x > width + 1 ||
     (bounds.y + bounds.height) * zoom + y > height + 1;
 });

@@ -106,13 +106,15 @@ async function clearSelection() {
   onDirtyChange?.(false);
   onSelectPlugin(null);
 }
-
 </script>
 
 <section class="schema-settings">
   {#if !showEditor}
-    <ProjectSectionHeading title={$ui("Fields & Types")}
-      description={$ui("Choose what authors see in this project. Extension defaults stay intact while project-specific types, fields, and templates travel with the project.")} />
+    <ProjectSectionHeading
+      title={$ui("Fields & Types")}
+      description={$ui(
+        "Choose what authors see in this project. Extension defaults stay intact while project-specific types, fields, and templates travel with the project.",
+      )} />
 
     {#if !projectOpen}
       <div class="empty-state">
@@ -149,8 +151,12 @@ async function clearSelection() {
                       {plugin.customization === "customized" ? $ui("Customized") : $ui("Default")}
                     </span>
                     {#if plugin.validationStatus === "error"}
-                      <span class="card-state is-error" title={plugin.validationMessage ?? $ui("Overlay validation failed")}>
-                        <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" /> {$ui("Error")} </span>
+                      <span
+                        class="card-state is-error"
+                        title={plugin.validationMessage ?? $ui("Overlay validation failed")}>
+                        <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+                        {$ui("Error")}
+                      </span>
                     {/if}
                   </span>
                   <span class="card-id">{plugin.id}</span>
@@ -170,7 +176,10 @@ async function clearSelection() {
               <div
                 class="schema-plugin-card is-managed"
                 role="group"
-                aria-label={$ui("{0} managed by extension", $manifestText(plugin.id, "module", plugin.id, plugin.name))}>
+                aria-label={$ui(
+                  "{0} managed by extension",
+                  $manifestText(plugin.id, "module", plugin.id, plugin.name),
+                )}>
                 <span class="card-icon" aria-hidden="true">
                   <Puzzle size={18} strokeWidth={1.8} />
                 </span>
@@ -180,7 +189,9 @@ async function clearSelection() {
                     <span class="card-state is-managed-state">{$ui("Managed by extension")}</span>
                   </span>
                   <span class="card-id"
-                    >{$ui(plugin.reason ?? "Schema structure is owned by this extension and is not project-customizable.")}</span>
+                    >{$ui(
+                      plugin.reason ?? "Schema structure is owned by this extension and is not project-customizable.",
+                    )}</span>
                 </span>
               </div>
             </li>
@@ -191,13 +202,20 @@ async function clearSelection() {
   {:else if packageManifest}
     <div class="schema-plugin-toolbar">
       <button type="button" class="crumb-button" onclick={() => void clearSelection()}>
-        <ChevronLeft size={14} strokeWidth={1.9} aria-hidden="true" /> {$ui("All Fields & Types")} </button>
+        <ChevronLeft size={14} strokeWidth={1.9} aria-hidden="true" />
+        {$ui("All Fields & Types")}
+      </button>
       <span class="crumb-divider" aria-hidden="true">/</span>
       <span class="schema-plugin-crumb" title={selectedPluginId ?? ""}>
         <span class="crumb-icon" aria-hidden="true">
           <Puzzle size={13} strokeWidth={1.9} />
         </span>
-        {$manifestText(selectedPluginId, "module", selectedPluginId ?? "", selectedPluginName || selectedPluginId || "")}
+        {$manifestText(
+          selectedPluginId,
+          "module",
+          selectedPluginId ?? "",
+          selectedPluginName || selectedPluginId || "",
+        )}
       </span>
     </div>
 

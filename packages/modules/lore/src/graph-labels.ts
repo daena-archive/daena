@@ -18,8 +18,12 @@ export function typeIcon(type: EntityTypeDefinition | undefined, pluginId: strin
 // One transformed layer follows Cytoscape's model coordinates. Panning
 // never measures labels or updates individual nodes.
 export function graphLabels(
-  canvas: HTMLElement, graph: Core, legend: Map<string, HTMLButtonElement>,
-  select: (node: NodeSingular) => void, open: (id: string) => void, signal: AbortSignal,
+  canvas: HTMLElement,
+  graph: Core,
+  legend: Map<string, HTMLButtonElement>,
+  select: (node: NodeSingular) => void,
+  open: (id: string) => void,
+  signal: AbortSignal,
 ) {
   const layer = document.createElement("div");
   layer.className = "graph-labels";
@@ -75,8 +79,11 @@ export function graphLabels(
   }
   type Box = { x: number; y: number; halfWidth: number; halfHeight: number };
   function intersects(boxes: Box[], box: Box) {
-    return boxes.some((other) => Math.abs(box.x - other.x) < box.halfWidth + other.halfWidth &&
-      Math.abs(box.y - other.y) < box.halfHeight + other.halfHeight);
+    return boxes.some(
+      (other) =>
+        Math.abs(box.x - other.x) < box.halfWidth + other.halfWidth &&
+        Math.abs(box.y - other.y) < box.halfHeight + other.halfHeight,
+    );
   }
 
   function annotate() {
@@ -94,13 +101,15 @@ export function graphLabels(
     // marker stays in the keyboard order and reveals its name on focus.
     const visible = graph.nodes().not(".type-hidden");
     const priority = active?.closedNeighborhood("node").intersection(visible);
-    const ordered = active && priority
-      ? [active, ...priority.not(active), ...visible.difference(priority)]
-      : visible;
+    const ordered = active && priority ? [active, ...priority.not(active), ...visible.difference(priority)] : visible;
     const occupied: Box[] = [];
     for (const node of ordered) {
       const button = labels.get(node.id())!;
-      const box = { ...node.position(), halfWidth: node.data("width") * scale / 2, halfHeight: (overview ? 17 : 36) * scale };
+      const box = {
+        ...node.position(),
+        halfWidth: (node.data("width") * scale) / 2,
+        halfHeight: (overview ? 17 : 36) * scale,
+      };
       const crowded = overview && node.id() !== active?.id() && intersects(occupied, box);
       button.classList.toggle("crowded", crowded);
       if (!crowded) occupied.push(box);
@@ -120,7 +129,8 @@ export function graphLabels(
       verbs.append(verb);
       const halfWidth = (verb.offsetWidth / 2 + 6) * verbScale;
       const halfHeight = (verb.offsetHeight / 2 + 4) * verbScale;
-      const spot = [0, -1, 1, -2, 2].map((i) => ({ x, y: y + i * halfHeight, halfWidth, halfHeight }))
+      const spot = [0, -1, 1, -2, 2]
+        .map((i) => ({ x, y: y + i * halfHeight, halfWidth, halfHeight }))
         .find((box) => !intersects(occupied, box));
       if (!spot) verb.remove();
       else {

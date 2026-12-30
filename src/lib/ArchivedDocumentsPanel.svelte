@@ -60,7 +60,7 @@ async function restoreEntry(entry: Entity) {
   if (busyId) return;
   if (
     !(await confirmDialog({
-      title: $ui("Restore \"{0}\"?", entry.name),
+      title: $ui('Restore "{0}"?', entry.name),
       message: $ui("Returns the entry to the workspace and search."),
       confirmLabel: $ui("Restore"),
     }))
@@ -72,7 +72,7 @@ async function restoreEntry(entry: Entity) {
   try {
     await project.restoreEntity(entry.id, { expectedRevision: entry.revision });
     items = items.filter((item) => item.id !== entry.id);
-    onToast?.($ui("\"{0}\" restored.", entry.name));
+    onToast?.($ui('"{0}" restored.', entry.name));
     onChanged?.();
     void focusAfterRemoval(index);
   } catch (cause) {
@@ -86,7 +86,7 @@ async function purgeEntry(entry: Entity) {
   if (busyId) return;
   if (
     !(await confirmDialog({
-      title: $ui("Delete \"{0}\" permanently?", entry.name),
+      title: $ui('Delete "{0}" permanently?', entry.name),
       message: $ui("Removes the entry, its content, and relationships. This cannot be undone."),
       confirmLabel: $ui("Delete permanently"),
       danger: true,
@@ -99,7 +99,7 @@ async function purgeEntry(entry: Entity) {
   try {
     await project.purgeEntity(entry.id, { expectedRevision: entry.revision });
     items = items.filter((item) => item.id !== entry.id);
-    onToast?.($ui("\"{0}\" deleted permanently.", entry.name));
+    onToast?.($ui('"{0}" deleted permanently.', entry.name));
     onChanged?.();
     void focusAfterRemoval(index);
   } catch (cause) {
@@ -115,8 +115,12 @@ onMount(() => {
 });
 </script>
 
-<ProjectSectionHeading bind:element={heading} title={$ui("Archived entries")}
-  description={$ui("Entries archived from the workspace are kept here until you restore or permanently delete them.")} />
+<ProjectSectionHeading
+  bind:element={heading}
+  title={$ui("Archived entries")}
+  description={$ui(
+    "Entries archived from the workspace are kept here until you restore or permanently delete them.",
+  )} />
 
 {#if loading}
   <p class="archive-status">{$ui("Loading archived entries…")}</p>
@@ -128,7 +132,12 @@ onMount(() => {
       <article class="archive-row">
         <div class="archive-copy">
           <strong>{entry.name}</strong>
-          <small>{$ui("{0} · Archived {1}", typeLabel(entry.entity_type), formatRuntimeTimestampLabel(entry.updated_at))}</small>
+          <small
+            >{$ui(
+              "{0} · Archived {1}",
+              typeLabel(entry.entity_type),
+              formatRuntimeTimestampLabel(entry.updated_at),
+            )}</small>
         </div>
         <div class="action-row">
           <button

@@ -97,13 +97,19 @@ async function archivePerson() {
 
   <div class="panel-actions" role="group" aria-label={$ui("Add relatives")}>
     <button type="button" class="quiet-button" onclick={() => onAddRelative(person.id, "parent")}>
-      <UserPlus size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Add parent")} </button>
+      <UserPlus size={13} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Add parent")}
+    </button>
     {#if !hideAddChild}
       <button type="button" class="quiet-button" onclick={() => onAddRelative(person.id, "child")}>
-        <GitBranch size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Add child")} </button>
+        <GitBranch size={13} strokeWidth={1.8} aria-hidden="true" />
+        {$ui("Add child")}
+      </button>
     {/if}
     <button type="button" class="quiet-button" onclick={() => onAddRelative(person.id, "partner")}>
-      <Heart size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Add partner")} </button>
+      <Heart size={13} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Add partner")}
+    </button>
   </div>
 
   {#if connections.length > 0}

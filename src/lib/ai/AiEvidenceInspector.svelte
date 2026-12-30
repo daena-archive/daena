@@ -57,7 +57,12 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
 <section aria-label={$ui("Proposal sources")}>
   {#if evidence.lexicalFallback}<p>{$ui("Keyword search only. Semantic search was unavailable.")}</p>{/if}
   {#if stale}<p role="status">
-      {$ui(stale === 1 ? "{0} source has changed or disappeared. Review the original excerpts before accepting." : "{0} sources have changed or disappeared. Review the original excerpts before accepting.", stale)}
+      {$ui(
+        stale === 1
+          ? "{0} source has changed or disappeared. Review the original excerpts before accepting."
+          : "{0} sources have changed or disappeared. Review the original excerpts before accepting.",
+        stale,
+      )}
     </p>{/if}
   <details
     ontoggle={(event) => {
@@ -68,7 +73,10 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
         ? $ui(evidence.omitted === 1 ? " · {0} passage omitted" : " · {0} passages omitted", evidence.omitted)
         : ""}</summary>
     {#if evidence.omittedSources}<p>
-        {$ui(evidence.omittedSources === 1 ? "{0} source was left out entirely." : "{0} sources were left out entirely.", evidence.omittedSources)}
+        {$ui(
+          evidence.omittedSources === 1 ? "{0} source was left out entirely." : "{0} sources were left out entirely.",
+          evidence.omittedSources,
+        )}
       </p>{/if}
     {#if evidence.sources.length}
       <div class="tools">
@@ -88,15 +96,17 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
             >{$ui("Next")}</button>
         </div>
         <strong
-          >{index + 1} / {evidence.sources.length} · {status.name} · {checking ? $ui("Checking…") : $ui(status.status)}{fragment.line
-            ? $ui(" · Line {0}", fragment.line)
-            : ""}</strong>
+          >{index + 1} / {evidence.sources.length} · {status.name} · {checking
+            ? $ui("Checking…")
+            : $ui(status.status)}{fragment.line ? $ui(" · Line {0}", fragment.line) : ""}</strong>
         <p>{source.canonicalPath}</p>
         {#if status.status === "Changed"}<p>
             {$ui("Current version shown below. The cited excerpt belongs to an older revision.")}
           </p>{/if}
-        <pre bind:this={viewer} tabindex="-1" aria-label={$ui("Source text")}>{fragment.before}{#if fragment.highlight}<mark
-              >{fragment.highlight}</mark
+        <pre
+          bind:this={viewer}
+          tabindex="-1"
+          aria-label={$ui("Source text")}>{fragment.before}{#if fragment.highlight}<mark>{fragment.highlight}</mark
             >{/if}{fragment.after}</pre>
         {#if status.status !== "Current"}<p>{$ui("Original excerpt")}</p>
           <pre>{evidence.excerpts[index]}</pre>{/if}
@@ -107,7 +117,8 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
             <li>
               <div class="tools">
                 <strong>{status?.name || source.canonicalPath || $ui("Source")} · {source.sourceKind}</strong>
-                <span class:stale={status && status.status !== "Current"}>{!checking && status ? $ui(status.status) : $ui("Checking…")}</span>
+                <span class:stale={status && status.status !== "Current"}
+                  >{!checking && status ? $ui(status.status) : $ui("Checking…")}</span>
               </div>
               {#if source.summary}<p>{source.summary}</p>{/if}
               {#if evidence.excerpts[i]}<pre>{evidence.excerpts[i]}</pre>{/if}
@@ -116,7 +127,8 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
                   >{source.canonicalPath ?? ""}{source.byteStart !== null && source.byteEnd !== null
                     ? $ui(" · bytes {0}–{1}", source.byteStart, source.byteEnd)
                     : ""}</small>
-                {#if status?.text !== undefined}<button type="button" onclick={() => void show(i)}>{$ui("View source")}</button
+                {#if status?.text !== undefined}<button type="button" onclick={() => void show(i)}
+                    >{$ui("View source")}</button
                   >{/if}
               </div>
             </li>

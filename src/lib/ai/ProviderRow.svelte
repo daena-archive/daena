@@ -121,13 +121,16 @@ async function test() {
       {/if}
       {#if remote}
         {#if status === "Key saved"}
-          <button type="button" disabled={pending} onclick={() => (confirmation = "replace")}>{$ui("Replace key")}</button>
-          <button type="button" disabled={pending} onclick={() => (confirmation = "remove")}>{$ui("Remove key")}</button>
+          <button type="button" disabled={pending} onclick={() => (confirmation = "replace")}
+            >{$ui("Replace key")}</button>
+          <button type="button" disabled={pending} onclick={() => (confirmation = "remove")}
+            >{$ui("Remove key")}</button>
         {:else if status === "No key"}
           <button type="button" disabled={pending} onclick={() => void key("add")}>{$ui("Add key")}</button>
         {/if}
         {#if status === "Store unavailable" || message}
-          <button type="button" disabled={pending} onclick={() => void key("status")}>{$ui("Refresh key status")}</button>
+          <button type="button" disabled={pending} onclick={() => void key("status")}
+            >{$ui("Refresh key status")}</button>
         {/if}
       {/if}
       {#if !selected}

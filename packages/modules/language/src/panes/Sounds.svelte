@@ -239,7 +239,8 @@ async function deletePhoneme() {
       error = `This Sound is used by ${references} Writing ${references === 1 ? "mapping" : "mappings"}. Remove those references before deleting it.`;
       return;
     }
-    if (!(await confirm($pluginText("Delete sound"), formatText("Delete “{name}”?", { name: editing.value.symbol })))) return;
+    if (!(await confirm($pluginText("Delete sound"), formatText("Delete “{name}”?", { name: editing.value.symbol }))))
+      return;
     setMutationActive(true);
     await context.records.delete("phonemes", editing.id, ownerLanguageId, {
       expectedRevision: editing.revision,
@@ -312,16 +313,14 @@ function handleNotesSubmit(event: SubmitEvent) {
         aria-pressed={beginnerMode}
         onclick={() => (beginnerMode = !beginnerMode)}>{$pluginText("Beginner mode")}</button>
       {#if phonemes.length && !paneLoading}
-      <button
-        type="button"
-        class="language-button secondary"
-        onclick={() => (chartsOpen = true)}>{$pluginText("View charts")}</button>
-      <button
-        type="button"
-        class="language-button"
-        data-guide="language-add-sound"
-        disabled={!selectedLanguage}
-        onclick={addPhoneme}>{$pluginText("Add sound")}</button>
+        <button type="button" class="language-button secondary" onclick={() => (chartsOpen = true)}
+          >{$pluginText("View charts")}</button>
+        <button
+          type="button"
+          class="language-button"
+          data-guide="language-add-sound"
+          disabled={!selectedLanguage}
+          onclick={addPhoneme}>{$pluginText("Add sound")}</button>
       {/if}
     {/if}
   </div>
@@ -472,12 +471,18 @@ function handleNotesSubmit(event: SubmitEvent) {
       <h3>{$pluginText("Additional details (optional)")}</h3>
       <label class="language-field">
         <span>{$pluginText("Example word")}</span>
-        <input name="example" {...languageInput} bind:value={phonemeDraft.example} placeholder={$pluginText("A word using this sound")} />
+        <input
+          name="example"
+          {...languageInput}
+          bind:value={phonemeDraft.example}
+          placeholder={$pluginText("A word using this sound")} />
       </label>
       <label class="language-field">
         <span>{$pluginText("Notes")}</span>
-        <textarea name="notes" bind:value={phonemeDraft.notes} placeholder={$pluginText("Any additional notes about this sound")}
-        ></textarea>
+        <textarea
+          name="notes"
+          bind:value={phonemeDraft.notes}
+          placeholder={$pluginText("Any additional notes about this sound")}></textarea>
       </label>
     </div>
     {#if error}
@@ -543,7 +548,8 @@ function handleNotesSubmit(event: SubmitEvent) {
   </details>
   {#if otherSounds.length > 0}
     <p class="language-empty" role="status">
-      {$pluginText("Other sounds:")} {otherSounds.map((record) => record.value.symbol).join(", ")}
+      {$pluginText("Other sounds:")}
+      {otherSounds.map((record) => record.value.symbol).join(", ")}
     </p>
   {/if}
   {#if error}
@@ -551,16 +557,22 @@ function handleNotesSubmit(event: SubmitEvent) {
   {:else if phonemes.length === 0}
     <div class="language-empty-card">
       <p class="language-empty" role="status">
-        {$pluginText("No sounds yet. Add consonants and vowels; charts stay empty until place, manner, height, or backness is filled in.")}
+        {$pluginText(
+          "No sounds yet. Add consonants and vowels; charts stay empty until place, manner, height, or backness is filled in.",
+        )}
       </p>
       <div class="language-inline">
-        <button type="button" class="language-button" data-guide="language-add-sound" onclick={addPhoneme}>{$pluginText("Add first sound")}</button>
+        <button type="button" class="language-button" data-guide="language-add-sound" onclick={addPhoneme}
+          >{$pluginText("Add first sound")}</button>
       </div>
     </div>
   {:else}
     <section class="language-pane-section">
       <h3>{$pluginText("Sound inventory")}</h3>
-      <p>{$pluginText(phonemes.length === 1 ? "{count} sound" : "{count} sounds", { count: phonemes.length })} {$pluginText("· select one to edit its features.")}</p>
+      <p>
+        {$pluginText(phonemes.length === 1 ? "{count} sound" : "{count} sounds", { count: phonemes.length })}
+        {$pluginText("· select one to edit its features.")}
+      </p>
       <ul class="lexeme-list">
         {#each phonemes as record (record.id)}
           <li>
@@ -597,7 +609,8 @@ function handleNotesSubmit(event: SubmitEvent) {
       onclick={(e) => e.stopPropagation()}>
       <div class="language-charts-modal-header">
         <h3>{$pluginText("Sound charts")}</h3>
-        <button type="button" class="language-button secondary" onclick={() => (chartsOpen = false)}>{$pluginText("Close")}</button>
+        <button type="button" class="language-button secondary" onclick={() => (chartsOpen = false)}
+          >{$pluginText("Close")}</button>
       </div>
       <section class="language-group language-sounds-chart">
         <div class="language-sounds-chart-heading">
@@ -643,7 +656,10 @@ function handleNotesSubmit(event: SubmitEvent) {
           </div>
         {/if}
         {#if consonants.unplaced.length}
-          <p class="language-empty">{$pluginText("Unplaced:")} {consonants.unplaced.map((item) => item.symbol).join(", ")}</p>
+          <p class="language-empty">
+            {$pluginText("Unplaced:")}
+            {consonants.unplaced.map((item) => item.symbol).join(", ")}
+          </p>
         {/if}
       </section>
       <section class="language-group language-sounds-chart">
@@ -690,7 +706,10 @@ function handleNotesSubmit(event: SubmitEvent) {
           </div>
         {/if}
         {#if vowels.unplaced.length}
-          <p class="language-empty">{$pluginText("Unplaced:")} {vowels.unplaced.map((item) => item.symbol).join(", ")}</p>
+          <p class="language-empty">
+            {$pluginText("Unplaced:")}
+            {vowels.unplaced.map((item) => item.symbol).join(", ")}
+          </p>
         {/if}
       </section>
     </div>

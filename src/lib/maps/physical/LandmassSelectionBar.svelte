@@ -37,13 +37,23 @@ let {
 {/if}
 {#if selection}
   <p class="note" role="status">{epochNotice(selection.epochOffsetYears)}</p>
-  <p class="note">{$ui(selection.cellCount === 1 ? "{0} · {1} cell" : "{0} · {1} cells", selection.label, selection.cellCount.toLocaleString($displayLanguage))}</p>
+  <p class="note">
+    {$ui(
+      selection.cellCount === 1 ? "{0} · {1} cell" : "{0} · {1} cells",
+      selection.label,
+      selection.cellCount.toLocaleString($displayLanguage),
+    )}
+  </p>
   {#if showIncludeOccupied}
     <label class="include">
-      <input type="checkbox" bind:checked={includeOccupied} disabled={busy} /> {$ui("Include existing regions")} </label>
+      <input type="checkbox" bind:checked={includeOccupied} disabled={busy} />
+      {$ui("Include existing regions")}
+    </label>
   {/if}
   {#if covered && !includeOccupied}
-    <p class="note">{$ui("Existing regions already cover this landmass. Add leftover space, or include existing regions.")}</p>
+    <p class="note">
+      {$ui("Existing regions already cover this landmass. Add leftover space, or include existing regions.")}
+    </p>
   {/if}
   <div class="actions">
     <button type="button" disabled={busy || !canCreate} onclick={oncreate}>{$ui("New overlay")}</button>

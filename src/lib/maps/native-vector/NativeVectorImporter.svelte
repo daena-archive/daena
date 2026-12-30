@@ -57,7 +57,9 @@ onMount(() => {
 });
 </script>
 
-<section class="importer" aria-label={mode === "geojson" ? $ui("Import a GeoJSON vector map") : $ui("Import an image map")}>
+<section
+  class="importer"
+  aria-label={mode === "geojson" ? $ui("Import a GeoJSON vector map") : $ui("Import an image map")}>
   <WorkspaceTopbar
     title={mode === "geojson" ? $ui("Import vector map") : $ui("Import image")}
     subtitle={$ui("Native vector map")}

@@ -61,20 +61,24 @@ function checkBox(input) {
   assert.equal(input.checked, !checked);
 }
 const styles = await loadControlStyles(document, resolve(outDir, "controls.css"));
-await render(ui.SchemaFieldInput, {
-  field: { key: "population", label: "Population", type: "number" },
-  min: 0,
-  idPrefix: "create",
-}, async (target) => {
-  const input = target.querySelector("#create-population");
-  for (const value of ["-42", "0", "15", ""]) {
-    input.value = value;
-    input.dispatchEvent(new window.Event("input", { bubbles: true }));
-    await ui.tick();
-    assert.equal(input.validity.rangeUnderflow, value === "-42");
-    assert.equal(input.getAttribute("aria-invalid"), String(value === "-42"));
-  }
-});
+await render(
+  ui.SchemaFieldInput,
+  {
+    field: { key: "population", label: "Population", type: "number" },
+    min: 0,
+    idPrefix: "create",
+  },
+  async (target) => {
+    const input = target.querySelector("#create-population");
+    for (const value of ["-42", "0", "15", ""]) {
+      input.value = value;
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+      await ui.tick();
+      assert.equal(input.validity.rangeUnderflow, value === "-42");
+      assert.equal(input.getAttribute("aria-invalid"), String(value === "-42"));
+    }
+  },
+);
 const status = {
   visible: true,
   loading: false,
@@ -209,7 +213,8 @@ styles.textContent = [
   await readFile(resolve(outDir, "controls.css"), "utf8"),
 ].join("\n");
 function checkExactInput(input) {
-  for (const attribute of ["autocorrect", "autocapitalize", "autocomplete"]) assert.equal(input.getAttribute(attribute), "off");
+  for (const attribute of ["autocorrect", "autocapitalize", "autocomplete"])
+    assert.equal(input.getAttribute(attribute), "off");
   assert.equal(input.getAttribute("spellcheck"), "false");
 }
 const languageProps = {
@@ -246,20 +251,24 @@ const paradigm = {
   slots: [{ id: "pl", label: "Plural" }],
   rules: [{ name: "Regular", operations: [{ slotId: "pl", op: "suffix", value: "s" }] }],
 };
-await render(ui.Forms, {
-  ...languageProps,
-  context: { records: { list: async (kind) => kind === "paradigms" ? [{ id: "p", value: paradigm }] : [] } },
-}, async (target) => {
-  target.querySelector('[aria-label="Edit paradigm Nouns"]').click();
-  await ui.tick();
-  assert.equal(target.querySelector(".paradigm-preview"), null);
-  assert.match(target.textContent, /Type a stem or choose a lexeme/);
-  const stem = target.querySelector('[name="previewStem"]');
-  stem.value = "zara";
-  stem.dispatchEvent(new window.Event("input", { bubbles: true }));
-  await ui.tick();
-  assert.match(target.querySelector(".paradigm-preview").textContent, /zaras/);
-});
+await render(
+  ui.Forms,
+  {
+    ...languageProps,
+    context: { records: { list: async (kind) => (kind === "paradigms" ? [{ id: "p", value: paradigm }] : []) } },
+  },
+  async (target) => {
+    target.querySelector('[aria-label="Edit paradigm Nouns"]').click();
+    await ui.tick();
+    assert.equal(target.querySelector(".paradigm-preview"), null);
+    assert.match(target.textContent, /Type a stem or choose a lexeme/);
+    const stem = target.querySelector('[name="previewStem"]');
+    stem.value = "zara";
+    stem.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await ui.tick();
+    assert.match(target.querySelector(".paradigm-preview").textContent, /zaras/);
+  },
+);
 await render(
   ui.Lexicon,
   {
@@ -279,7 +288,10 @@ await render(
   },
   async (target) => {
     const picker = target.querySelector('[type="file"]');
-    const input = [{ lemma: "sail", meanings: ["canvas"] }, { lemma: "sail", meanings: ["travel"] }];
+    const input = [
+      { lemma: "sail", meanings: ["canvas"] },
+      { lemma: "sail", meanings: ["travel"] },
+    ];
     Object.defineProperty(picker, "files", { value: [{ text: async () => JSON.stringify(input) }] });
     picker.dispatchEvent(new window.Event("change", { bubbles: true }));
     await new Promise((resolve) => setImmediate(resolve));

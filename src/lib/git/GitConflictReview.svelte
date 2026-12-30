@@ -38,7 +38,9 @@ async function compare(next: string) {
 </script>
 
 <p>
-  {$ui("Compare each file before staging a resolution. For a combination of both versions, edit the file on disk, remove the conflict markers and refresh. Resolve unsupported files in Git.")}
+  {$ui(
+    "Compare each file before staging a resolution. For a combination of both versions, edit the file on disk, remove the conflict markers and refresh. Resolve unsupported files in Git.",
+  )}
 </p>
 {#each paths as item}
   {@const name = item.startsWith("entities/") && entities.find((entity) => entity.id === item.split("/")[1])?.name}

@@ -331,12 +331,18 @@ async function readArticle() {
     check(Math.abs(parseFloat(css.lineHeight) - 31.16) < 0.1, "reading line height");
     check(getComputedStyle(article).paddingTop === "32px", "article spacing");
     const active = get('[data-entity-id="m"]');
-    check(active.textContent.trim() === person.name && getComputedStyle(active).textDecorationLine === "underline", "live link");
+    check(
+      active.textContent.trim() === person.name && getComputedStyle(active).textDecorationLine === "underline",
+      "live link",
+    );
     const archived = get(".entity-reference-archived");
     const missing = get(".entity-reference-missing");
     check(archived.textContent.trim() === "Old Quay" && archived.ariaLabel.includes("Archived"), "archived name");
     check(missing.textContent.trim() === "the lighthouse" && missing.ariaLabel.includes("Missing"), "custom label");
-    check(getComputedStyle(archived).textDecorationStyle !== getComputedStyle(missing).textDecorationStyle, "link states");
+    check(
+      getComputedStyle(archived).textDecorationStyle !== getComputedStyle(missing).textDecorationStyle,
+      "link states",
+    );
     active.click();
     check(activated === person.id, "article opens the named entry");
     const scroll = get(".table-scroll");
@@ -350,7 +356,10 @@ async function readArticle() {
       measure.style.width = "63ch";
       body.append(measure);
       check(Math.abs(body.clientWidth - measure.clientWidth) <= 1, "reading measure");
-      check(Math.abs(2 * box(".markdown-body").left + body.clientWidth - pane.clientWidth) < 2, "centred reading column");
+      check(
+        Math.abs(2 * box(".markdown-body").left + body.clientWidth - pane.clientWidth) < 2,
+        "centred reading column",
+      );
     }
   });
 }
@@ -391,7 +400,10 @@ async function quickOpen() {
     const row = get('.quick-open-item[aria-selected="true"]');
     const bounds = box(".quick-open-results");
     const rect = row.getBoundingClientRect();
-    check(row.id === "quick-open-item-" + index && input.getAttribute("aria-activedescendant") === row.id, "active result");
+    check(
+      row.id === "quick-open-item-" + index && input.getAttribute("aria-activedescendant") === row.id,
+      "active result",
+    );
     check(rect.top >= bounds.top && rect.bottom <= bounds.bottom, "active result scrolled out of view");
     check(rect.right <= box(".open-side").left, "side action overlaps label");
   };
@@ -446,7 +458,9 @@ async function templateGallery() {
   await tick();
   const search = get(".template-search input");
   const key = async (key, options = {}) => {
-    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }),
+    );
     await tick();
   };
   const filter = async (value) => {
@@ -471,7 +485,10 @@ async function templateGallery() {
     check(choices.join() === "Manuscript" && !!get('[role="status"]'), "composition and empty queries never choose");
     get(".template-search button").click();
     await tick();
-    check(document.activeElement === search && pane.querySelectorAll("[data-template-key]").length === 14, "clear search");
+    check(
+      document.activeElement === search && pane.querySelectorAll("[data-template-key]").length === 14,
+      "clear search",
+    );
   } finally {
     await unmount(app);
   }
@@ -479,74 +496,98 @@ async function templateGallery() {
 
 async function projectHome() {
   const icon = { kind: "catalog", id: "person" };
-  const shortcut = { icon, key: "person", group: "Lore", name: "Person", label: "New person", description: "Describe a character." };
+  const shortcut = {
+    icon,
+    key: "person",
+    group: "Lore",
+    name: "Person",
+    label: "New person",
+    description: "Describe a character.",
+  };
   const creation = { templates: [shortcut], shortcuts: [shortcut], hasTemplates: true, canLinkPerson: true };
   for (const count of [0, 1, 2, 7]) {
     const recents = Array.from({ length: Math.min(6, count) }, (_, i) => ({
       entity: { ...person, id: String(i), name: i === 0 ? "Mira".repeat(25) : "Person " + i },
-      icon, typeLabel: "Person", updatedLabel: "Dec 22, 2026", openLabel: "Open person", available: true,
+      icon,
+      typeLabel: "Person",
+      updatedLabel: "Dec 22, 2026",
+      openLabel: "Open person",
+      available: true,
     }));
     const actions = [];
-    await test(ProjectHome, {
-      root: "/fixture/home", projectName: "Eldermere", activeEntityCount: count, snapshotChangeCount: 0, creation, recents, isMac: true,
-      workspaces: [{ section: "lore", title: "Lore", description: "People and places", count }],
-      onCreate: (key) => actions.push(key),
-      onNewEntry: () => actions.push("gallery"),
-      onOpenEntity: (entity, intent) => actions.push(entity.id + ":" + intent),
-    }, async () => {
-      fits(".project-home");
-      fits(".shortcut");
-      check(!!pane.querySelector(".continue") === !!count, "only continue an existing entry");
-      check(!!pane.querySelector(".start p") === !!count, "hide the character tip on empty Home");
-      check(!!pane.querySelector(".edits") === (count > 1), "no empty recent edits section");
-      check(pane.querySelectorAll(".recent").length === Math.max(0, recents.length - 1), "deduplicated recent edits");
-      check(!get(".counts").innerText.includes("0"), "no zero totals");
-      actions.length = 0;
-      get(".shortcut").click();
-      get(".shortcut:last-child").click();
-      check(actions.join() === "person,gallery", "direct and gallery creation paths");
-      if (count) {
-        fits(".identity");
-        get(".featured .text-action").click();
-        get(".featured .primary-button").click();
-        check(actions.slice(-2).join() === "0:side,0:current", "latest entry and split actions");
-      }
-      if (count > 1) {
-        get(".recent").dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true }));
-        check(actions.at(-1) === "1:new-tab", "modifier opens recent edit in a tab");
-      }
-      const toggle = get("footer button");
-      toggle.click();
-      await tick();
-      fits(".project-home .workspace");
-      toggle.click();
-      await tick();
-      check(toggle.getAttribute("aria-expanded") === "false", "workspace directory closes");
-      if (count !== 7) return;
-
-      get(".customize").click();
-      await tick();
-      fits(".home-editor");
-      fits(".preview");
-      check(box(".preview").top >= box(".home-editor").bottom - 1, "editor stacks above preview");
-      const toggleSection = async (label) => {
-        get(`[role="switch"][aria-label="${label}"]`).click();
+    await test(
+      ProjectHome,
+      {
+        root: "/fixture/home",
+        projectName: "Eldermere",
+        activeEntityCount: count,
+        snapshotChangeCount: 0,
+        creation,
+        recents,
+        isMac: true,
+        workspaces: [{ section: "lore", title: "Lore", description: "People and places", count }],
+        onCreate: (key) => actions.push(key),
+        onNewEntry: () => actions.push("gallery"),
+        onOpenEntity: (entity, intent) => actions.push(entity.id + ":" + intent),
+      },
+      async () => {
+        fits(".project-home");
+        fits(".shortcut");
+        check(!!pane.querySelector(".continue") === !!count, "only continue an existing entry");
+        check(!!pane.querySelector(".start p") === !!count, "hide the character tip on empty Home");
+        check(!!pane.querySelector(".edits") === count > 1, "no empty recent edits section");
+        check(pane.querySelectorAll(".recent").length === Math.max(0, recents.length - 1), "deduplicated recent edits");
+        check(!get(".counts").innerText.includes("0"), "no zero totals");
+        actions.length = 0;
+        get(".shortcut").click();
+        get(".shortcut:last-child").click();
+        check(actions.join() === "person,gallery", "direct and gallery creation paths");
+        if (count) {
+          fits(".identity");
+          get(".featured .text-action").click();
+          get(".featured .primary-button").click();
+          check(actions.slice(-2).join() === "0:side,0:current", "latest entry and split actions");
+        }
+        if (count > 1) {
+          get(".recent").dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true }));
+          check(actions.at(-1) === "1:new-tab", "modifier opens recent edit in a tab");
+        }
+        const toggle = get("footer button");
+        toggle.click();
         await tick();
-      };
-      await toggleSection("Continue working");
-      check(pane.querySelectorAll(".recent").length === 6, "recent list absorbs the latest entry");
-      await toggleSection("Show recent activity");
-      check(!pane.querySelector(".recent,.continue"), "master hides both sections");
-      await toggleSection("Show recent activity");
-      check(!pane.querySelector(".continue") && pane.querySelectorAll(".recent").length === 6, "switches restored");
-      const arrow = get('[aria-label="Move Continue working down"]');
-      arrow.click();
-      await tick();
-      check(document.activeElement === arrow, "focus follows a moved row");
-      get(".home-editor footer .quiet-button").click();
-      await tick();
-      check(!!pane.querySelector(".continue") && document.activeElement === get(".customize"), "cancel restores Home");
-    });
+        fits(".project-home .workspace");
+        toggle.click();
+        await tick();
+        check(toggle.getAttribute("aria-expanded") === "false", "workspace directory closes");
+        if (count !== 7) return;
+
+        get(".customize").click();
+        await tick();
+        fits(".home-editor");
+        fits(".preview");
+        check(box(".preview").top >= box(".home-editor").bottom - 1, "editor stacks above preview");
+        const toggleSection = async (label) => {
+          get(`[role="switch"][aria-label="${label}"]`).click();
+          await tick();
+        };
+        await toggleSection("Continue working");
+        check(pane.querySelectorAll(".recent").length === 6, "recent list absorbs the latest entry");
+        await toggleSection("Show recent activity");
+        check(!pane.querySelector(".recent,.continue"), "master hides both sections");
+        await toggleSection("Show recent activity");
+        check(!pane.querySelector(".continue") && pane.querySelectorAll(".recent").length === 6, "switches restored");
+        const arrow = get('[aria-label="Move Continue working down"]');
+        arrow.click();
+        await tick();
+        check(document.activeElement === arrow, "focus follows a moved row");
+        get(".home-editor footer .quiet-button").click();
+        await tick();
+        check(
+          !!pane.querySelector(".continue") && document.activeElement === get(".customize"),
+          "cancel restores Home",
+        );
+      },
+    );
   }
 }
 
@@ -604,11 +645,17 @@ async function crowdedTimeline() {
   const target = document.createElement("div");
   pane.append(target);
   const destroy = mountTimeline(target, {
-    module: { id: "daena.timeline", schemas: [{ entityTypes: [{ id: "daena.timeline:event", name: "Event" }], fields: [] }] },
+    module: {
+      id: "daena.timeline",
+      schemas: [{ entityTypes: [{ id: "daena.timeline:event", name: "Event" }], fields: [] }],
+    },
     mapsNavigationEnabled: async () => false,
-    listEntities: async () => Array.from({ length: 40 }, (_, i) => ({
-      id: String(i), type: "daena.timeline:event", name: i === 39 ? "Departure" : "Arrival " + i,
-    })),
+    listEntities: async () =>
+      Array.from({ length: 40 }, (_, i) => ({
+        id: String(i),
+        type: "daena.timeline:event",
+        name: i === 39 ? "Departure" : "Arrival " + i,
+      })),
     listOwnFields: async (id) => ({ startsAt: id === "0" ? "2025-01-01" : id === "1" ? "2025-06-02" : "2025-02-06" }),
     listEnabledManifests: async () => [],
     listSharedFields: async () => [],
@@ -636,12 +683,19 @@ async function crowdedTimeline() {
 async function shortSpans() {
   const target = document.createElement("div");
   pane.append(target);
-  const dates = [["0001-01-01"], ["0021-11-19"], ["0038-09-04", "0042-03-14"], ["0042-03-15", "0042-06-02"],
-    ["0067-07-22", "0068-02-11"], ["0071-04-08", "0071-04-10"]];
+  const dates = [
+    ["0001-01-01"],
+    ["0021-11-19"],
+    ["0038-09-04", "0042-03-14"],
+    ["0042-03-15", "0042-06-02"],
+    ["0067-07-22", "0068-02-11"],
+    ["0071-04-08", "0071-04-10"],
+  ];
   const type = "daena.timeline:event";
   const destroy = mountTimeline(target, {
     module: { id: "daena.timeline", schemas: [{ entityTypes: [{ id: type, name: "Event" }], fields: [] }] },
-    listEntities: async () => dates.map((_, i) => ({ id: String(i), type, name: i === 5 ? "Opening of the Sunken Archive" : "Event " + i })),
+    listEntities: async () =>
+      dates.map((_, i) => ({ id: String(i), type, name: i === 5 ? "Opening of the Sunken Archive" : "Event " + i })),
     listOwnFields: async (id) => ({ startsAt: dates[id][0], endsAt: dates[id][1] }),
     listEnabledManifests: async () => [],
     listSharedFields: async () => [],
@@ -677,7 +731,10 @@ async function calendarRuler() {
   pane.append(target);
   const events = ["2025-01-01", "2025-02-06", "2025-05-18"];
   const destroy = mountTimeline(target, {
-    module: { id: "daena.timeline", schemas: [{ entityTypes: [{ id: "daena.timeline:event", name: "Event" }], fields: [] }] },
+    module: {
+      id: "daena.timeline",
+      schemas: [{ entityTypes: [{ id: "daena.timeline:event", name: "Event" }], fields: [] }],
+    },
     mapsNavigationEnabled: async () => false,
     listEntities: async () => [
       ...events.map((_, i) => ({ id: String(i), type: "daena.timeline:event", name: "Tide " + i })),
@@ -725,10 +782,18 @@ async function calendarRuler() {
 async function checkRecentProjectDialog() {
   pane.replaceChildren();
   const app = mount(DialogHost, { target: pane });
-  for (const [mode, language] of [["dark", "ja"], ["light", "en"]]) {
+  for (const [mode, language] of [
+    ["dark", "ja"],
+    ["light", "en"],
+  ]) {
     applyThemePreference(mode, document.documentElement, false);
     setDisplayLanguage(language);
-    for (const [index, action] of [[0, null], [1, "remove"], [2, "locate"], [-1, null]]) {
+    for (const [index, action] of [
+      [0, null],
+      [1, "remove"],
+      [2, "locate"],
+      [-1, null],
+    ]) {
       const response = recentProjectDialog("Project folder not found", "Atlas\n/" + "long-folder".repeat(20));
       await tick();
       const dialog = get("dialog[open]");
@@ -760,12 +825,22 @@ async function checkExtensionDiscovery() {
     const app = mount(ExtensionsPanel, {
       target: pane,
       props: {
-        adminPlugins: [], missingPlugins: [], adminBusy: false, installing: false, pluginActionId: null,
-        registryCatalog: [], registryBusy: false, registryError: "", catalogSource: "none", catalogSavedAt: null,
+        adminPlugins: [],
+        missingPlugins: [],
+        adminBusy: false,
+        installing: false,
+        pluginActionId: null,
+        registryCatalog: [],
+        registryBusy: false,
+        registryError: "",
+        catalogSource: "none",
+        catalogSavedAt: null,
         actions: {
           rememberTrigger() {},
           catalogRefresh: new CatalogRefresh(),
-          async refreshPluginRegistry() { requests++; },
+          async refreshPluginRegistry() {
+            requests++;
+          },
         },
         ...overrides,
       },
@@ -776,14 +851,19 @@ async function checkExtensionDiscovery() {
   let app = show();
   click(discover);
   check(requests === 0 && get(toggle).getAttribute("aria-checked") === "false", "Discover must start offline");
-  check(get(browse).textContent.includes("Browse extensions") && get(".connection").textContent.includes("GitHub"),
-    "missing first visit disclosure");
+  check(
+    get(browse).textContent.includes("Browse extensions") && get(".connection").textContent.includes("GitHub"),
+    "missing first visit disclosure",
+  );
   const drawing = get(".intro img");
   check(drawing.getAttribute("src") === "/illustrations/notebook-compass.svg", "wrong illustration path");
   // The standalone WebKit fixture has no static file server.
   drawing.src = notebook;
   await drawing.decode();
-  for (const [mode, width] of [["dark", 290], ["light", 820]]) {
+  for (const [mode, width] of [
+    ["dark", 290],
+    ["light", 820],
+  ]) {
     pane.style.width = width + "px";
     applyThemePreference(mode, document.documentElement, false);
     [".extensions", ".catalog", ".connection", toggle, browse].forEach(fits);
@@ -819,8 +899,10 @@ async function checkExtensionDiscovery() {
   const entry = { id: "notes", name: "Field notes", version: "1.0", publisher: "Atlas", artifactUrl: "" };
   app = show({ catalogSource: "saved", registryCatalog: [entry], registryError: "Offline", catalogSavedAt: saved });
   click(discover);
-  check(get("article").textContent.includes(entry.name) && get(".warning").textContent.includes("saved results"),
-    "offline failure hid saved entries");
+  check(
+    get("article").textContent.includes(entry.name) && get(".warning").textContent.includes("saved results"),
+    "offline failure hid saved entries",
+  );
   await unmount(app);
   app = show({ registryBusy: true });
   click(discover);
@@ -852,11 +934,15 @@ async function checkTreeLink() {
       },
     },
     relationships: {
-      query: async ({ entityIds, relationshipTypes, direction }) => page(links.filter((link) =>
-        relationshipTypes.includes(link.type) &&
-        ((direction !== "incoming" && entityIds.includes(link.sourceId)) ||
-          (direction !== "outgoing" && entityIds.includes(link.targetId))),
-      )),
+      query: async ({ entityIds, relationshipTypes, direction }) =>
+        page(
+          links.filter(
+            (link) =>
+              relationshipTypes.includes(link.type) &&
+              ((direction !== "incoming" && entityIds.includes(link.sourceId)) ||
+                (direction !== "outgoing" && entityIds.includes(link.targetId))),
+          ),
+        ),
       create: async (input) => {
         const link = { ...input, id: "parent-link", revision: "1" };
         links.push(link);
@@ -884,7 +970,10 @@ async function checkTreeLink() {
   click("Add child");
   await wait(350);
   const candidates = get('[role="dialog"]').textContent;
-  check(candidates.includes("Other candidate") && !candidates.includes("New child"), "stale child candidates " + candidates);
+  check(
+    candidates.includes("Other candidate") && !candidates.includes("New child"),
+    "stale child candidates " + candidates,
+  );
   await unmount(app);
 }
 
@@ -908,7 +997,10 @@ async function checkCalendarEditor() {
   check(months.length === 12, "calendar preset lost months");
   const columns = new Set(months.map((row) => row.getBoundingClientRect().left)).size;
   check(columns === (innerWidth >= 802 ? 2 : 1), "unexpected calendar column count " + columns);
-  check(months.every((row) => row.scrollWidth <= row.clientWidth + 1), "calendar month controls overflow");
+  check(
+    months.every((row) => row.scrollWidth <= row.clientWidth + 1),
+    "calendar month controls overflow",
+  );
   const first = get(".months input");
   first.value = "A very long month name in the middle of winter";
   first.dispatchEvent(new Event("input", { bubbles: true }));
@@ -949,20 +1041,24 @@ async function run() {
     [false, null, true],
   ]) {
     let action = "";
-    await test(WritingStart, {
-      reference,
-      template,
-      canLinkPerson,
-      onCreate: () => (action = "create"),
-      onExtensions: () => (action = "extensions"),
-    }, () => {
-      fits(".workspace-start h2");
-      fits(".workspace-start button");
-      check(pane.querySelectorAll("button").length === 1, "empty writing offers one action");
-      check(!!pane.querySelector("kbd") === (!!template && !reference && canLinkPerson), "inapplicable Lore tip");
-      get("button").click();
-      check(action === (template ? "create" : "extensions"), "empty writing action");
-    });
+    await test(
+      WritingStart,
+      {
+        reference,
+        template,
+        canLinkPerson,
+        onCreate: () => (action = "create"),
+        onExtensions: () => (action = "extensions"),
+      },
+      () => {
+        fits(".workspace-start h2");
+        fits(".workspace-start button");
+        check(pane.querySelectorAll("button").length === 1, "empty writing offers one action");
+        check(!!pane.querySelector("kbd") === (!!template && !reference && canLinkPerson), "inapplicable Lore tip");
+        get("button").click();
+        check(action === (template ? "create" : "extensions"), "empty writing action");
+      },
+    );
   }
   for (const menu of [false, true]) {
     for (const unavailable of ["", "The Maps plugin view is not available"]) {
@@ -975,7 +1071,8 @@ async function run() {
           fits(`[data-map-create="${button.dataset.mapCreate}"]`);
           const help = document.getElementById(button.getAttribute("aria-describedby").split(" ")[0]);
           if (!menu) {
-            const inset = button.querySelector("svg").getBoundingClientRect().left - button.getBoundingClientRect().left;
+            const inset =
+              button.querySelector("svg").getBoundingClientRect().left - button.getBoundingClientRect().left;
             check(inset >= 8, "map option icon touches hover edge");
           }
           if (menu) {
@@ -1073,94 +1170,132 @@ async function run() {
   appUpdates.lastSuccess = Date.now();
   appUpdates.error = "Could not reach GitHub. Check your internet connection and try again.";
   for (const [mode, language, overlay] of [
-    ["dark", "ja"], ["light", "ja", { "accent-dark": "#624288" }], ["light", "en"],
+    ["dark", "ja"],
+    ["light", "ja", { "accent-dark": "#624288" }],
+    ["light", "en"],
   ]) {
     applyThemePreference(mode, document.documentElement, false, overlay);
     setDisplayLanguage(language);
     if (overlay) pane.style.setProperty("--type-control", "18px/1.5 system-ui");
-    await test(Settings, { themePreference: mode, appUpdates, recentProjects: [], version: "0.1.0-beta.4" }, async () => {
-      [".settings-layout", ".theme-options button.active", ".update-channel-options button.active",
-        ".automatic", ".update-hint", ".update-actions", ".update-status", ".last-check"].forEach(fits);
-      get(".automatic input").focus();
-      check(document.activeElement === get(".automatic input"), "automatic checks must accept focus");
-      const checkButton = get(".update-actions .quiet-button");
-      checkButton.focus();
-      flushSync(() => (appUpdates.pending = "manual"));
-      check(document.activeElement === checkButton && checkButton.ariaDisabled === "true", "lost focus while checking");
-      flushSync(() => (appUpdates.pending = null));
-      for (const group of pane.querySelectorAll(".theme-options")) {
-        const rows = new Set([...group.querySelectorAll("button")].map(option => option.getBoundingClientRect().top));
-        check(rows.size === 1, "Settings choices split across rows");
-      }
-      flushSync(() => {
-        appUpdates.error = "";
-        appUpdates.result = {
-          current: "0.1.0-beta.4", latest: "v0.1.0-beta.12", newer: true, latestPrerelease: true,
-          releaseChannel: "alpha", updateChannelPreference: "alpha", download: { kind: "available", id: "test" },
-        };
-      });
-      for (const state of ["idle", "running", "network", "verified", "verification"]) {
+    await test(
+      Settings,
+      { themePreference: mode, appUpdates, recentProjects: [], version: "0.1.0-beta.4" },
+      async () => {
+        [
+          ".settings-layout",
+          ".theme-options button.active",
+          ".update-channel-options button.active",
+          ".automatic",
+          ".update-hint",
+          ".update-actions",
+          ".update-status",
+          ".last-check",
+        ].forEach(fits);
+        get(".automatic input").focus();
+        check(document.activeElement === get(".automatic input"), "automatic checks must accept focus");
+        const checkButton = get(".update-actions .quiet-button");
+        checkButton.focus();
+        flushSync(() => (appUpdates.pending = "manual"));
+        check(
+          document.activeElement === checkButton && checkButton.ariaDisabled === "true",
+          "lost focus while checking",
+        );
+        flushSync(() => (appUpdates.pending = null));
+        for (const group of pane.querySelectorAll(".theme-options")) {
+          const rows = new Set(
+            [...group.querySelectorAll("button")].map((option) => option.getBoundingClientRect().top),
+          );
+          check(rows.size === 1, "Settings choices split across rows");
+        }
         flushSync(() => {
-          appUpdates.transfer = state;
-          appUpdates.progress = { received: 3e6, total: 4e6, verifying: false };
+          appUpdates.error = "";
+          appUpdates.result = {
+            current: "0.1.0-beta.4",
+            latest: "v0.1.0-beta.12",
+            newer: true,
+            latestPrerelease: true,
+            releaseChannel: "alpha",
+            updateChannelPreference: "alpha",
+            download: { kind: "available", id: "test" },
+          };
         });
-        [".update-status", ".last-check"].forEach(fits);
-        if (state !== "verification") {
-          fits(".transfer");
-          fits(".transfer button");
-          if (state === "idle") get(".transfer button").focus();
-          check(document.activeElement === get(".transfer button"), "download action lost focus");
-        }
-        if (state === "running") {
-          fits(".transfer progress");
-          check(get(".transfer progress").position === 0.75, "incorrect download progress");
-          const live = get('.transfer-status[role="status"][aria-atomic="true"]');
-          check(live.textContent.includes("70%"), "missing download milestone");
-          check(get(".transfer progress").getAttribute("aria-label") === readStore(messages).settings.downloading,
-            "untranslated progress name");
-          flushSync(() => (appUpdates.progress = { received: 4e6, total: 4e6, verifying: true }));
-          check(live.textContent.trim() === readStore(messages).settings.verifying, "verification not announced");
-        }
-        if (state === "verified") {
-          fits(".transfer button:last-child");
-          const dialog = mount(DialogHost, { target: pane });
-          try {
-            const install = get(".transfer button");
-            install.click();
-            await wait(70);
-            check(document.activeElement === get(".dialog-confirm"), "install confirmation focus");
-            check(get(".dialog-cancel").textContent.trim() === readStore(messages).settings.later, "Later label");
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", cancelable: true }));
-            check(document.activeElement === get(".dialog-close"), "Tab escaped the confirmation");
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true }));
-            check(document.activeElement === get(".dialog-confirm"), "Shift+Tab escaped the confirmation");
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-            await wait(70);
-            check(!appUpdates.installing && appUpdates.transfer === "verified" && document.activeElement === install,
-              "Escape must restore focus and retain the verified download");
-          } finally {
-            await unmount(dialog);
+        for (const state of ["idle", "running", "network", "verified", "verification"]) {
+          flushSync(() => {
+            appUpdates.transfer = state;
+            appUpdates.progress = { received: 3e6, total: 4e6, verifying: false };
+          });
+          [".update-status", ".last-check"].forEach(fits);
+          if (state !== "verification") {
+            fits(".transfer");
+            fits(".transfer button");
+            if (state === "idle") get(".transfer button").focus();
+            check(document.activeElement === get(".transfer button"), "download action lost focus");
           }
+          if (state === "running") {
+            fits(".transfer progress");
+            check(get(".transfer progress").position === 0.75, "incorrect download progress");
+            const live = get('.transfer-status[role="status"][aria-atomic="true"]');
+            check(live.textContent.includes("70%"), "missing download milestone");
+            check(
+              get(".transfer progress").getAttribute("aria-label") === readStore(messages).settings.downloading,
+              "untranslated progress name",
+            );
+            flushSync(() => (appUpdates.progress = { received: 4e6, total: 4e6, verifying: true }));
+            check(live.textContent.trim() === readStore(messages).settings.verifying, "verification not announced");
+          }
+          if (state === "verified") {
+            fits(".transfer button:last-child");
+            const dialog = mount(DialogHost, { target: pane });
+            try {
+              const install = get(".transfer button");
+              install.click();
+              await wait(70);
+              check(document.activeElement === get(".dialog-confirm"), "install confirmation focus");
+              check(get(".dialog-cancel").textContent.trim() === readStore(messages).settings.later, "Later label");
+              window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", cancelable: true }));
+              check(document.activeElement === get(".dialog-close"), "Tab escaped the confirmation");
+              window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true }));
+              check(document.activeElement === get(".dialog-confirm"), "Shift+Tab escaped the confirmation");
+              window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+              await wait(70);
+              check(
+                !appUpdates.installing && appUpdates.transfer === "verified" && document.activeElement === install,
+                "Escape must restore focus and retain the verified download",
+              );
+            } finally {
+              await unmount(dialog);
+            }
+          }
+          if (state === "verification")
+            check(document.activeElement === get(".update-actions .download"), "verification failure lost focus");
         }
-        if (state === "verification")
-          check(document.activeElement === get(".update-actions .download"), "verification failure lost focus");
-      }
-      flushSync(() => {
-        appUpdates.transfer = "idle";
-        appUpdates.result = null;
-        appUpdates.error = "Could not reach GitHub. Check your internet connection and try again.";
-      });
-    });
+        flushSync(() => {
+          appUpdates.transfer = "idle";
+          appUpdates.result = null;
+          appUpdates.error = "Could not reach GitHub. Check your internet connection and try again.";
+        });
+      },
+    );
     pane.style.removeProperty("--type-control");
     for (const collapsed of [false, true]) {
-      await test(AppSidebar, {
-        ready: true, collapsed, settingsActive: false, workspaces: [], tools: [], recentProjects: [], updateNotice: "v0.1.0-beta.12",
-        onDismissUpdate: () => {},
-      }, () => {
-        [".rail-update", ".rail-update button", ".dismiss-update"].forEach(fits);
-        get(".dismiss-update").click();
-        check(document.activeElement === get(".rail-update + .rail-button"), "dismissal must focus Settings");
-      });
+      await test(
+        AppSidebar,
+        {
+          ready: true,
+          collapsed,
+          settingsActive: false,
+          workspaces: [],
+          tools: [],
+          recentProjects: [],
+          updateNotice: "v0.1.0-beta.12",
+          onDismissUpdate: () => {},
+        },
+        () => {
+          [".rail-update", ".rail-update button", ".dismiss-update"].forEach(fits);
+          get(".dismiss-update").click();
+          check(document.activeElement === get(".rail-update + .rail-button"), "dismissal must focus Settings");
+        },
+      );
     }
   }
   await test(Fixture, { surface: "fields", person }, () => {

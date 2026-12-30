@@ -34,7 +34,9 @@ function matches(a: AiConnection, b: AiConnection) {
   return a.id === b.id && a.endpoint === b.endpoint && a.adapter === b.adapter;
 }
 
-const canSwitch = $derived(active?.endpoint && aiSettings.connections.some((connection) => !matches(active, connection)));
+const canSwitch = $derived(
+  active?.endpoint && aiSettings.connections.some((connection) => !matches(active, connection)),
+);
 
 function sharedProjects(connection: AiConnection) {
   const roots = new Set<string>();
@@ -93,7 +95,8 @@ async function select(connection: AiConnection) {
             message = "";
             draft = { ...presets[0] };
           }}>
-          <Plus size={14} /> {$ui("Add provider")}
+          <Plus size={14} />
+          {$ui("Add provider")}
         </button>
       {/if}
     </div>
@@ -101,7 +104,11 @@ async function select(connection: AiConnection) {
   {#if !active}
     <p>{$ui("Save connections on this computer. Each project chooses its own provider and controls remote access.")}</p>
   {:else if canSwitch}
-    <p>{$ui("Switching stops current AI work and turns off automatic indexing. Your model choices are saved for each provider.")}</p>
+    <p>
+      {$ui(
+        "Switching stops current AI work and turns off automatic indexing. Your model choices are saved for each provider.",
+      )}
+    </p>
   {/if}
   {#if adding}
     <form
@@ -130,9 +137,13 @@ async function select(connection: AiConnection) {
         {#if draft.id === "anthropic"}
           {$ui("Choose Anthropic-compatible to use another Messages server.")}
         {:else if draft.adapter === "anthropic-compatible"}
-          {$ui("Enter the API base including its version path, without /messages. Remote services use HTTPS and x-api-key. Loopback HTTP uses no key.")}
+          {$ui(
+            "Enter the API base including its version path, without /messages. Remote services use HTTPS and x-api-key. Loopback HTTP uses no key.",
+          )}
         {:else}
-          {$ui("Use HTTPS for remote services or HTTP for loopback. Save the address first, then add the key separately.")}
+          {$ui(
+            "Use HTTPS for remote services or HTTP for loopback. Save the address first, then add the key separately.",
+          )}
         {/if}
       </p>
       <div class="wide">

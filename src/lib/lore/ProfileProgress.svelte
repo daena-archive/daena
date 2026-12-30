@@ -50,7 +50,8 @@ const labels = $derived([
   {#if rule}<p>{rule}</p>{/if}
   {#if item.field.pin}
     <p class="note">
-      <Pin size={13} aria-hidden="true" /> {$ui("Author pin · {0} · All dates", $ui(item.field.pin.kind))}{item.field.pin.note
+      <Pin size={13} aria-hidden="true" />
+      {$ui("Author pin · {0} · All dates", $ui(item.field.pin.kind))}{item.field.pin.note
         ? " — " + item.field.pin.note
         : ""}
     </p>
@@ -125,7 +126,13 @@ const labels = $derived([
           <div class="source">
             {#if onentry}<button
                 type="button"
-                aria-label={$ui("Edit {0} entry on {1} · {2} to {3}", source, formatCalendarDate(step.row.date), step.before.text, step.after.text)}
+                aria-label={$ui(
+                  "Edit {0} entry on {1} · {2} to {3}",
+                  source,
+                  formatCalendarDate(step.row.date),
+                  step.before.text,
+                  step.after.text,
+                )}
                 onclick={() => onentry?.(step.row)}>{$ui("{0} · Edit entry", source)}</button
               >{:else}<b>{source}</b>{/if}
             {#if step.row.change.value.reason}<span>{step.row.change.value.reason}</span>{/if}

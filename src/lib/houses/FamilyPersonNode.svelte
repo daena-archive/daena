@@ -104,8 +104,9 @@ const cardAriaLabel = $derived.by(() => {
       Boolean(data.expanded?.children) ||
       Boolean(data.expanded?.siblings) ||
       Boolean(data.expanded?.partners));
-  const description = [person.name, lifeSpan(person), person.secondaryLabel, ...data.houses ?? [], data.roleBadge]
-    .filter(Boolean).join(" · ");
+  const description = [person.name, lifeSpan(person), person.secondaryLabel, ...(data.houses ?? []), data.roleBadge]
+    .filter(Boolean)
+    .join(" · ");
   return hasBranches ? $ui("{0}. Tab for branch controls", description) : description;
 });
 </script>
@@ -146,7 +147,11 @@ const cardAriaLabel = $derived.by(() => {
     </div>
     <span class="card-description">{cardAriaLabel}</span>
     {#if hasBranchChips}
-      <div class="branches" role="group" aria-label={$ui("Hidden relatives")} aria-roledescription={$ui("Branch controls")}>
+      <div
+        class="branches"
+        role="group"
+        aria-label={$ui("Hidden relatives")}
+        aria-roledescription={$ui("Branch controls")}>
         {#each BRANCH_DIRECTIONS as direction (direction)}
           {#if chipVisible(direction)}
             <button
@@ -189,12 +194,27 @@ const cardAriaLabel = $derived.by(() => {
     box-shadow 140ms ease,
     transform 140ms ease;
 }
-.card:hover { border-color: var(--control-border); }
-.card:focus-visible { outline: 2px solid var(--focus-ring-strong); outline-offset: 4px; }
-.card.is-root { border-color: var(--link-ink); }
-.card.is-dimmed { border-style: dashed; background: var(--canvas); }
-.card.is-dimmed .avatar-wrap { filter: grayscale(1); }
-.card.selected { box-shadow: inset 4px 0 var(--link-ink); background: var(--selection-bg); }
+.card:hover {
+  border-color: var(--control-border);
+}
+.card:focus-visible {
+  outline: 2px solid var(--focus-ring-strong);
+  outline-offset: 4px;
+}
+.card.is-root {
+  border-color: var(--link-ink);
+}
+.card.is-dimmed {
+  border-style: dashed;
+  background: var(--canvas);
+}
+.card.is-dimmed .avatar-wrap {
+  filter: grayscale(1);
+}
+.card.selected {
+  box-shadow: inset 4px 0 var(--link-ink);
+  background: var(--selection-bg);
+}
 .avatar-wrap {
   display: grid;
   place-items: center;
@@ -216,7 +236,9 @@ const cardAriaLabel = $derived.by(() => {
   min-width: 0;
   align-content: center;
 }
-.copy strong, .copy span, .role-badge {
+.copy strong,
+.copy span,
+.role-badge {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -230,7 +252,9 @@ const cardAriaLabel = $derived.by(() => {
   line-clamp: 2;
   font: 600 15px/1.2 var(--font-display, system-ui);
 }
-.card-description { display: none; }
+.card-description {
+  display: none;
+}
 .card:focus-visible .card-description {
   position: absolute;
   z-index: 2;
@@ -243,17 +267,33 @@ const cardAriaLabel = $derived.by(() => {
   color: var(--ink);
   background: var(--surface);
   overflow-wrap: anywhere;
-  font: 13px/1.4 system-ui, sans-serif;
+  font:
+    13px/1.4 system-ui,
+    sans-serif;
 }
-.copy span { color: var(--secondary-ink); font: 12px/1.25 system-ui, sans-serif; }
-.copy .house { color: var(--link-ink); }
-.role-badge { color: var(--ink); font: 600 13px/1.25 system-ui, sans-serif; }
+.copy span {
+  color: var(--secondary-ink);
+  font:
+    12px/1.25 system-ui,
+    sans-serif;
+}
+.copy .house {
+  color: var(--link-ink);
+}
+.role-badge {
+  color: var(--ink);
+  font:
+    600 13px/1.25 system-ui,
+    sans-serif;
+}
 .root-badge {
   position: absolute;
   left: 6px;
   bottom: 5px;
   color: var(--link-ink);
-  font: 600 12px/1.2 system-ui, sans-serif;
+  font:
+    600 12px/1.2 system-ui,
+    sans-serif;
 }
 .branches {
   position: absolute;

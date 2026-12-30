@@ -200,7 +200,8 @@ $effect(() => {
       <div class="panel-heading">
         <div>
           <span class="panel-kicker">{$ui("PEOPLE")}</span>
-          <strong id="landing-people-title">{peopleTotal === 1 ? $ui("{0} person", 1) : $ui("{0} people", peopleTotal)}</strong>
+          <strong id="landing-people-title"
+            >{peopleTotal === 1 ? $ui("{0} person", 1) : $ui("{0} people", peopleTotal)}</strong>
         </div>
       </div>
       {#if peopleTotal || peopleQuery || peopleError}
@@ -225,7 +226,9 @@ $effect(() => {
         {#if peopleError}<p class="error" role="alert">{$nativeErrorText(peopleError)}</p>{/if}
         {#if peopleBusy && people.length === 0}<p class="hint">{$ui("Loading people…")}</p>
         {:else if emptyPeople}
-          <p class="hint">{$ui("No people yet. Use {0} above — they also appear in Lore.", ENTITY_ACTIONS.newPerson)}</p>
+          <p class="hint">
+            {$ui("No people yet. Use {0} above — they also appear in Lore.", ENTITY_ACTIONS.newPerson)}
+          </p>
         {:else if people.length === 0}<p class="hint">{$ui("No people match this search.")}</p>
         {:else}
           {#each people as person, index (person.id)}
@@ -269,7 +272,8 @@ $effect(() => {
       <div class="panel-heading">
         <div>
           <span class="panel-kicker">{$ui("HOUSES")}</span>
-          <strong id="landing-houses-title">{housesTotal === 1 ? $ui("{0} house", 1) : $ui("{0} houses", housesTotal)}</strong>
+          <strong id="landing-houses-title"
+            >{housesTotal === 1 ? $ui("{0} house", 1) : $ui("{0} houses", housesTotal)}</strong>
         </div>
       </div>
       {#if housesTotal || housesQuery || housesError}

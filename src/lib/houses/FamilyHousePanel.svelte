@@ -109,7 +109,9 @@ async function archiveHouse() {
 
   <div class="panel-actions" role="group" aria-label={$ui("House actions")}>
     <button type="button" class="quiet-button pill" onclick={() => onOpenEntry(houseId)}>
-      <ExternalLink size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Open full entry")} </button>
+      <ExternalLink size={13} strokeWidth={1.8} aria-hidden="true" />
+      {$ui("Open full entry")}
+    </button>
     {#if onRename}
       <button type="button" class="quiet-button pill" onclick={() => (editingName = true)}>
         <Pencil size={13} strokeWidth={1.8} aria-hidden="true" />
@@ -126,7 +128,11 @@ async function archiveHouse() {
     <div class="member-toolbar">
       <label class="search-field">
         <span class="input-icon" aria-hidden="true"><Search size={13} strokeWidth={1.8} /></span>
-        <input type="search" bind:value={memberQuery} placeholder={$ui("Search members")} aria-label={$ui("Search members")} />
+        <input
+          type="search"
+          bind:value={memberQuery}
+          placeholder={$ui("Search members")}
+          aria-label={$ui("Search members")} />
       </label>
       <label class="filter-field">
         <span class="sr-only">{$ui("Filter by role")}</span>
@@ -140,9 +146,13 @@ async function archiveHouse() {
 
     <div class="member-actions" role="group" aria-label={$ui("Membership actions")}>
       <button type="button" class="quiet-button" disabled={busy} onclick={() => (membershipDialog = "add")}>
-        <Plus size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Add existing")} </button>
+        <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+        {$ui("Add existing")}
+      </button>
       <button type="button" class="quiet-button" disabled={busy} onclick={() => (membershipDialog = "create")}>
-        <UserPlus size={13} strokeWidth={1.8} aria-hidden="true" /> {$ui("Create person")} </button>
+        <UserPlus size={13} strokeWidth={1.8} aria-hidden="true" />
+        {$ui("Create person")}
+      </button>
     </div>
 
     {#if visibleMembers.length === 0}
@@ -166,7 +176,6 @@ async function archiveHouse() {
         {/each}
       </ul>
     {/if}
-
   {:else if busy}
     <p class="hint">{$ui("Loading members…")}</p>
   {/if}

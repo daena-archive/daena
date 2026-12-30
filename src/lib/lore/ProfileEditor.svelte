@@ -502,8 +502,13 @@ async function removeProfile() {
     <p>{$ui("A Profile tracks traits and how they change over time.")}</p>
   {/if}
   {#if error && !open}<p role="alert">{$nativeErrorText(error)}</p>{/if}
-  <button class="primary-button inspector" type="button" onclick={(event) => { opener = event.currentTarget; open = true; }}
-    >{stored ? $ui("Edit Profile") : $ui("Add Profile")}</button>
+  <button
+    class="primary-button inspector"
+    type="button"
+    onclick={(event) => {
+      opener = event.currentTarget;
+      open = true;
+    }}>{stored ? $ui("Edit Profile") : $ui("Add Profile")}</button>
 {/if}
 
 {#snippet dateControl(title: string)}
@@ -581,7 +586,9 @@ async function removeProfile() {
             {/if}
           {:else if edit}
             <h3>
-              {mode === "remove" ? $ui("Review removal") : edit.target ? $ui("Edit entry") : $ui("Record change")} · {label(edit.date)}
+              {mode === "remove" ? $ui("Review removal") : edit.target ? $ui("Edit entry") : $ui("Record change")} · {label(
+                edit.date,
+              )}
             </h3>
             <ProfileChangeForm {edit} {names} remove={mode === "remove"} onchange={(next) => (edit = next)} />
           {:else if draft && mode === "customize"}
@@ -597,7 +604,14 @@ async function removeProfile() {
             <h3>{$ui("Edit starting values")}</h3>
             {#if draft.allocation}
               {@const remaining = allocationRemaining(draft)}
-              <p>{$ui(remaining === 1 ? "{0} point remaining · suggested budget" : "{0} points remaining · suggested budget", remaining)}</p>
+              <p>
+                {$ui(
+                  remaining === 1
+                    ? "{0} point remaining · suggested budget"
+                    : "{0} points remaining · suggested budget",
+                  remaining,
+                )}
+              </p>
             {/if}
             {#if hasDndAncestryField(draft)}<ProfileAncestry profile={draft} onchange={(next) => (draft = next)} />{/if}
             <ProfileValueEditor
@@ -615,7 +629,12 @@ async function removeProfile() {
                     view = choice as typeof view;
                     invalid = false;
                     error = "";
-                  }}>{choice === "Starting values" ? $ui("Starting values") : choice === "As of" ? $ui("As of") : $ui("Latest")}</button>
+                  }}
+                  >{choice === "Starting values"
+                    ? $ui("Starting values")
+                    : choice === "As of"
+                      ? $ui("As of")
+                      : $ui("Latest")}</button>
               {/each}
               <span class="spacer"></span>
               {#if !locked && view !== "As of"}<button
@@ -661,7 +680,8 @@ async function removeProfile() {
                         >{names.get(eventId) ?? $ui("Timeline event")}</button
                       >{:else}<strong>{$ui("Manual")}</strong>{/if}
                     <span class="spacer"></span>
-                    <button type="button" onclick={() => begin(row.date, eventId, row.change.id)}>{$ui("Edit entry")}</button>
+                    <button type="button" onclick={() => begin(row.date, eventId, row.change.id)}
+                      >{$ui("Edit entry")}</button>
                     {#if eventId}<button type="button" onclick={() => unlink(row)}>{$ui("Unlink")}</button>{/if}
                     <button type="button" onclick={() => begin(row.date, eventId, row.change.id, true)}
                       >{$ui("Remove entry")}</button>
@@ -677,7 +697,9 @@ async function removeProfile() {
                 </article>
               {:else}<p>{$ui("No dated changes yet.")}</p>{/each}
               {#each skipped as row}<p role="alert">
-                  {row.error ?? $ui("Missing or undated event")} · {row.value.reason || row.value.eventId || row.id} · {$ui("Excluded")}
+                  {row.error ?? $ui("Missing or undated event")} · {row.value.reason || row.value.eventId || row.id} · {$ui(
+                    "Excluded",
+                  )}
                 </p>{/each}
             {:else if !current}<p>{$ui("Choose a valid date to view these values.")}</p>
             {:else if tab === "Overview"}
@@ -700,7 +722,8 @@ async function removeProfile() {
         {#if problems.length}<p class="banner" role="alert">{problems[0]}</p>{/if}
         <footer class="dialog-footer">
           {#if mode === "read"}
-            <button type="button" class="danger" disabled={busy} onclick={removeProfile}>{$ui("Remove Profile")}</button>
+            <button type="button" class="danger" disabled={busy} onclick={removeProfile}
+              >{$ui("Remove Profile")}</button>
             <span class="spacer"></span>
             {#if !stored.invalid}
               <button type="button" disabled={busy} onclick={() => customize()}>{$ui("Customize this Profile")}</button>

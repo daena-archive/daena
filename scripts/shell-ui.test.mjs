@@ -130,8 +130,14 @@ const paneControls = locationView.slice(
 assert.equal(paneControls.match(/<(PanelLeft|LayoutGrid) size=\{15\}[^>]*\/>\s*<\/button>/g)?.length, 2);
 assert.doesNotMatch(paneControls, /<PanelRight|<DetailsToggle/);
 assert.match(paneControls, /aria-label=\{listLabel\}/);
-const documentActions = locationView.slice(locationView.indexOf('class="document-actions"'), locationView.indexOf("<StatusSummary"));
-const titleBlock = locationView.slice(locationView.indexOf('class="editor-title entry-title"'), locationView.indexOf('class="editor-header-controls"'));
+const documentActions = locationView.slice(
+  locationView.indexOf('class="document-actions"'),
+  locationView.indexOf("<StatusSummary"),
+);
+const titleBlock = locationView.slice(
+  locationView.indexOf('class="editor-title entry-title"'),
+  locationView.indexOf('class="editor-header-controls"'),
+);
 assert.match(titleBlock, /<h2[\s\S]*openSelectedMapEditor[\s\S]*Open canvas[\s\S]*Open map editor/);
 assert.doesNotMatch(documentActions, /openSelectedMapEditor/);
 assert.match(documentActions, /<DocumentMode[\s\S]*<DetailsToggle[\s\S]*<EntryActions/);

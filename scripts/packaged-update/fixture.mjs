@@ -64,15 +64,21 @@ export function stage(root, work, origin, identifier, productName) {
     // Run a second copy of this exact installed executable. Stop before
     // WebView2 initialization so the peer never opens the test project.
     const flag = JSON.stringify(path.join(work, "peer.running"));
-    patch(path.join(native, "src/main.rs"), "fn main() {", `fn main() {
+    patch(
+      path.join(native, "src/main.rs"),
+      "fn main() {",
+      `fn main() {
       if std::env::var_os("DAENA_FIXTURE_PEER").is_some() {
         for _ in 0..600 {
           if !std::path::Path::new(${flag}).exists() { return; }
           std::thread::sleep(std::time::Duration::from_millis(100));
         }
         std::process::exit(1);
-      }`);
-    fs.appendFileSync(shell, `
+      }`,
+    );
+    fs.appendFileSync(
+      shell,
+      `
       #[tauri::command]
       fn fixture_peer(start: bool) {
         static PEER: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
@@ -88,14 +94,18 @@ export function stage(root, work, origin, identifier, productName) {
           assert!(child.wait().unwrap().success());
         }
       }
-    `);
+    `,
+    );
   }
-  fs.appendFileSync(shell, `
+  fs.appendFileSync(
+    shell,
+    `
     #[tauri::command]
     fn fixture_case() -> String {
       std::env::var("DAENA_FIXTURE_CASE").unwrap_or_default()
     }
-  `);
+  `,
+  );
   patch(
     shell,
     setup,

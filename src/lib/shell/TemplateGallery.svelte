@@ -70,7 +70,9 @@ function searchKey(event: KeyboardEvent) {
     if (first) onChoose(first.key);
   } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
-    rows().at(event.key === "ArrowDown" ? 0 : -1)?.focus();
+    rows()
+      .at(event.key === "ArrowDown" ? 0 : -1)
+      ?.focus();
   }
 }
 

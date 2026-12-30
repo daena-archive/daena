@@ -38,7 +38,8 @@ let {
         onclick={() => onmove?.(1)}>
         {$pluginText("Down")}
       </EditorButton>
-      <EditorButton secondary danger ariaLabel={`Remove ${title}`} onclick={() => onremove?.()}>{$pluginText("Remove")}</EditorButton>
+      <EditorButton secondary danger ariaLabel={`Remove ${title}`} onclick={() => onremove?.()}
+        >{$pluginText("Remove")}</EditorButton>
     {/if}
   </div>
   {@render children?.()}

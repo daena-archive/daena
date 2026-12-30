@@ -70,14 +70,17 @@ function source(id?: string) {
       </p>
     {/each}
     <p>
-      {$ui("End of date · {0}", preview.final.components
-        .filter(
-          (c) =>
-            preview.sameDay.some((row) => row.change.value.patches.some((p) => p.componentId === c.id)) ||
-            edit.target?.value.patches.some((p) => p.componentId === c.id),
-        )
-        .map((c) => c.name + " " + (formatProfileValue(c) || $ui("Unset")))
-        .join(", "))}
+      {$ui(
+        "End of date · {0}",
+        preview.final.components
+          .filter(
+            (c) =>
+              preview.sameDay.some((row) => row.change.value.patches.some((p) => p.componentId === c.id)) ||
+              edit.target?.value.patches.some((p) => p.componentId === c.id),
+          )
+          .map((c) => c.name + " " + (formatProfileValue(c) || $ui("Unset")))
+          .join(", "),
+      )}
     </p>
   {/if}
   {#if preview.later.length}
@@ -92,7 +95,12 @@ function source(id?: string) {
       {/each}
     </details>
   {/if}
-  <p>{$ui("Latest · {0}", preview.latest.map((d) => d.name + " " + d.from + " → " + d.to).join(", ") || $ui("unchanged"))}</p>
+  <p>
+    {$ui(
+      "Latest · {0}",
+      preview.latest.map((d) => d.name + " " + d.from + " → " + d.to).join(", ") || $ui("unchanged"),
+    )}
+  </p>
 </div>
 
 <style>

@@ -29,7 +29,12 @@ let orderedItems = $derived(groups.flatMap((group) => group.items));
 
 // A late search result or namesake excerpt can change the order under the cursor.
 let activeIndex = $derived(
-  orderedItems.length ? Math.max(0, orderedItems.findIndex((item) => item.id === activeId)) : -1,
+  orderedItems.length
+    ? Math.max(
+        0,
+        orderedItems.findIndex((item) => item.id === activeId),
+      )
+    : -1,
 );
 
 $effect(() => {
@@ -207,7 +212,10 @@ function enterHint(intent: OpenIntent, mac: boolean) {
         </div>{/if}
     </div>
     <footer>
-      <span><kbd aria-hidden="true">↑</kbd><kbd aria-hidden="true">↓</kbd><span class="sr-only">{$ui("Up")} / {$ui("Down")}</span> {$ui("Navigate")}</span>
+      <span
+        ><kbd aria-hidden="true">↑</kbd><kbd aria-hidden="true">↓</kbd><span class="sr-only"
+          >{$ui("Up")} / {$ui("Down")}</span>
+        {$ui("Navigate")}</span>
       <span>{@render enter("current")} {$ui("Open")}</span>
       <span>{@render enter("new-tab")} {$ui("New tab")}</span>
       {#if supportsSide(orderedItems[activeIndex])}

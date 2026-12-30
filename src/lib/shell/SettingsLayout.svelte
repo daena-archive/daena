@@ -3,7 +3,15 @@ import { ChevronLeft } from "@lucide/svelte";
 import type { Snippet } from "svelte";
 import { ui } from "$lib/i18n/ui";
 
-let { kind, title, scope, sections, navigation, children, onBack }: {
+let {
+  kind,
+  title,
+  scope,
+  sections,
+  navigation,
+  children,
+  onBack,
+}: {
   kind: "settings" | "project";
   title: string;
   scope: string;
@@ -16,9 +24,13 @@ let { kind, title, scope, sections, navigation, children, onBack }: {
 
 <section class={kind === "settings" ? "settings-view" : "project-center"} aria-label={title}>
   <header>
-    <div><h1>{title}</h1><p>{scope}</p></div>
+    <div>
+      <h1>{title}</h1>
+      <p>{scope}</p>
+    </div>
     <button type="button" class="quiet-button" onclick={onBack}>
-      <ChevronLeft size={14} aria-hidden="true" /> {$ui("Back")}
+      <ChevronLeft size={14} aria-hidden="true" />
+      {$ui("Back")}
     </button>
   </header>
   <div class="{kind}-layout">
@@ -35,7 +47,8 @@ section {
   background: var(--canvas);
   --inset: clamp(12px, 3cqw, 30px);
 }
-header, header div {
+header,
+header div {
   display: flex;
   align-items: center;
   gap: 8px 20px;
@@ -47,9 +60,18 @@ header {
   padding: 18px var(--inset);
   border-bottom: 1px solid var(--line-strong);
 }
-header div { flex: 1 1 220px; }
-h1 { margin: 0; font: var(--type-subject); }
-p { margin: 0; color: var(--secondary-ink); font: var(--type-control); }
+header div {
+  flex: 1 1 220px;
+}
+h1 {
+  margin: 0;
+  font: var(--type-subject);
+}
+p {
+  margin: 0;
+  color: var(--secondary-ink);
+  font: var(--type-control);
+}
 section > div {
   display: grid;
   grid-template-columns: 174px minmax(0, 1fr);
@@ -79,20 +101,48 @@ nav :global(button) {
   font-weight: 600;
   cursor: pointer;
 }
-nav :global(button:hover) { background: var(--selection-bg); color: var(--ink); }
-nav :global(button[aria-current="page"]) { background: var(--action-bg); color: var(--action-ink); }
-section > div > div { min-width: 0; }
+nav :global(button:hover) {
+  background: var(--selection-bg);
+  color: var(--ink);
+}
+nav :global(button[aria-current="page"]) {
+  background: var(--action-bg);
+  color: var(--action-ink);
+}
+section > div > div {
+  min-width: 0;
+}
 @container workbench (max-width: 760px) {
-  section { padding: 8px 12px 28px; --inset: 0px; }
-  header { padding-block: 12px; }
-  section > div { grid-template-columns: minmax(0, 1fr); gap: 22px; padding-top: 18px; }
-  nav { position: static; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); }
+  section {
+    padding: 8px 12px 28px;
+    --inset: 0px;
+  }
+  header {
+    padding-block: 12px;
+  }
+  section > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+    padding-top: 18px;
+  }
+  nav {
+    position: static;
+    grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  }
 }
 @media (max-height: 600px) {
-  nav { position: static; }
+  nav {
+    position: static;
+  }
   @container workbench (max-width: 760px) {
-    nav { display: flex; overflow-x: auto; padding: 5px; }
-    nav :global(button) { flex: none; }
+    nav {
+      display: flex;
+      overflow-x: auto;
+      padding: 5px;
+    }
+    nav :global(button) {
+      flex: none;
+    }
   }
 }
 </style>

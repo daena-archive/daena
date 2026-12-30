@@ -70,7 +70,8 @@ export const ja = {
     dismissUpdate: (version: string) => `${version} の更新通知を閉じる`,
     downloadPage: "ダウンロードページを開く",
     downloadUpdate: "アップデートをダウンロード",
-    previewBackup: "プレビュー版を試す前に、プロジェクトセンター → データと復旧でプロジェクトをバックアップしてください。",
+    previewBackup:
+      "プレビュー版を試す前に、プロジェクトセンター → データと復旧でプロジェクトをバックアップしてください。",
     unsupported: "この環境ではアプリ内で更新できません。リリースページから手動でダウンロードしてください。",
     missing: "このリリースには、アプリ内でダウンロードできる対応版がありません。リリースページをご確認ください。",
     downloading: "アップデートをダウンロード中…",
@@ -85,15 +86,19 @@ export const ja = {
     installUpdate: "インストールして再起動",
     later: "後で",
     installTitle: (tag: string) => `Daena Archive ${tag} をインストールしますか？`,
-    installPrompt: "作業を保存し、開いているプロジェクトを閉じて Daena を再起動します。「後で」を選ぶと、終了するまでダウンロードを保持します。",
-    installLauncherPrompt: "更新をインストールするために Daena を再起動します。「後で」を選ぶと、終了するまでダウンロードを保持します。",
+    installPrompt:
+      "作業を保存し、開いているプロジェクトを閉じて Daena を再起動します。「後で」を選ぶと、終了するまでダウンロードを保持します。",
+    installLauncherPrompt:
+      "更新をインストールするために Daena を再起動します。「後で」を選ぶと、終了するまでダウンロードを保持します。",
     installingUpdate: "アップデートをインストールして再起動しています…",
     updateInterrupted: "インストールを中止しました。未保存の変更を確認してから、もう一度お試しください。",
-    updateOtherInstance: "ほかの Daena ウィンドウで作業を保存し、そのウィンドウを閉じてから、もう一度インストールをお試しください。",
+    updateOtherInstance:
+      "ほかの Daena ウィンドウで作業を保存し、そのウィンドウを閉じてから、もう一度インストールをお試しください。",
     updateHandoff: "更新を開始できませんでした。リリースページから手動でダウンロードしてください。",
     updateInstalled: (tag: string) => `Daena Archive ${tag} に更新しました。`,
     incompleteTitle: "更新が完了していません",
-    incompleteUpdate: (version: string) => `現在のバージョンは v${version} です。前回の更新を確認できませんでした。GitHub から手動でダウンロードできます。`,
+    incompleteUpdate: (version: string) =>
+      `現在のバージョンは v${version} です。前回の更新を確認できませんでした。GitHub から手動でダウンロードできます。`,
     updateAvailable: (version: string, channel: string | null) =>
       `アップデートがあります（${version}${channel ? `、${channel}版` : ""}）`,
     upToDate: (version: string, channel: string | null) =>

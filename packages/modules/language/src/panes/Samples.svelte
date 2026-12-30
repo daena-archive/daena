@@ -210,7 +210,13 @@ async function saveSample(): Promise<"ok" | "text" | "error" | "none"> {
 
 async function deleteSample() {
   if (!selectedLanguage || !sampleEditing) return;
-  if (!(await confirm($pluginText("Delete sample"), formatText("Delete “{name}”?", { name: sampleTitle(sampleEditing.value) })))) return;
+  if (
+    !(await confirm(
+      $pluginText("Delete sample"),
+      formatText("Delete “{name}”?", { name: sampleTitle(sampleEditing.value) }),
+    ))
+  )
+    return;
   const ownerLanguageId = selectedLanguage.id;
   error = "";
   try {
@@ -262,7 +268,7 @@ async function handleSubmit(event: SubmitEvent) {
   <div class="language-toolbar-actions">
     {#if samples.length && !sampleEditorOpen && !paneLoading}
       <button type="button" class="language-button" disabled={!selectedLanguage} onclick={() => addSample()}
-      >{$pluginText("Add sample")}</button>
+        >{$pluginText("Add sample")}</button>
     {/if}
   </div>
 </div>
@@ -289,7 +295,8 @@ async function handleSubmit(event: SubmitEvent) {
         name="text"
         rows={4}
         bind:this={textInput}
-        {...languageInput} bind:value={sampleDraft.text}
+        {...languageInput}
+        bind:value={sampleDraft.text}
         placeholder={$pluginText("Write the sample exactly as it appears in the language.")}></textarea>
     </label>
     <label class="language-field">
@@ -309,18 +316,21 @@ async function handleSubmit(event: SubmitEvent) {
         <div>
           <h3>{$pluginText("Interlinear tokens")}</h3>
           <p>
-            {$pluginText("Tokenize splits the sample on whitespace. Matching surface forms keep their glosses, grammar tags, and lexeme links.")}
+            {$pluginText(
+              "Tokenize splits the sample on whitespace. Matching surface forms keep their glosses, grammar tags, and lexeme links.",
+            )}
           </p>
         </div>
         <div class="samples-token-actions">
-          <button type="button" class="language-button secondary" onclick={tokenize}>{$pluginText("Tokenize text")}</button>
+          <button type="button" class="language-button secondary" onclick={tokenize}
+            >{$pluginText("Tokenize text")}</button>
           <button type="button" class="language-button secondary" onclick={addToken}>{$pluginText("Add token")}</button>
         </div>
       </div>
       {#if sampleDraft.tokens.length === 0}
         <div class="language-empty-card">
           <p class="language-empty" role="status">
-            {$pluginText("No tokens defined. Use \"Tokenize text\" to split on whitespace, or add tokens manually.")}
+            {$pluginText('No tokens defined. Use "Tokenize text" to split on whitespace, or add tokens manually.')}
           </p>
         </div>
       {:else}
@@ -338,15 +348,26 @@ async function handleSubmit(event: SubmitEvent) {
               <span class="samples-tokens-col samples-token-number">{index + 1}</span>
               <label class="samples-tokens-col">
                 <span class="visually-hidden">{$pluginText("Form")}</span>
-                <input name={`token-text-${index}`} {...languageInput} bind:value={token.text} placeholder={$pluginText("Word")} />
+                <input
+                  name={`token-text-${index}`}
+                  {...languageInput}
+                  bind:value={token.text}
+                  placeholder={$pluginText("Word")} />
               </label>
               <label class="samples-tokens-col">
                 <span class="visually-hidden">{$pluginText("Gloss")}</span>
-                <input name={`token-gloss-${index}`} {...languageInput} bind:value={token.gloss} placeholder={$pluginText("Translation")} />
+                <input
+                  name={`token-gloss-${index}`}
+                  {...languageInput}
+                  bind:value={token.gloss}
+                  placeholder={$pluginText("Translation")} />
               </label>
               <label class="samples-tokens-col">
                 <span class="visually-hidden">{$pluginText("Grammar")}</span>
-                <input name={`token-grammar-${index}`} bind:value={token.grammar} placeholder={$pluginText("e.g. N, V")} />
+                <input
+                  name={`token-grammar-${index}`}
+                  bind:value={token.grammar}
+                  placeholder={$pluginText("e.g. N, V")} />
               </label>
               <label class="samples-tokens-col">
                 <span class="visually-hidden">{$pluginText("Lexeme")}</span>
@@ -414,17 +435,22 @@ async function handleSubmit(event: SubmitEvent) {
   <div class="language-empty-card language-error-card">
     <p class="language-status error" role="alert">{error}</p>
     {#if selectedLanguage}
-      <button type="button" class="language-button secondary" onclick={() => void loadSamples()}>{$pluginText("Try again")}</button>
+      <button type="button" class="language-button secondary" onclick={() => void loadSamples()}
+        >{$pluginText("Try again")}</button>
     {/if}
   </div>
 {:else if !selectedLanguage}
   <div class="language-empty-card">
-    <p class="language-empty" role="status">{$pluginText("Select a language to collect sample sentences and paragraphs.")}</p>
+    <p class="language-empty" role="status">
+      {$pluginText("Select a language to collect sample sentences and paragraphs.")}
+    </p>
   </div>
 {:else if samples.length === 0}
   <div class="language-empty-card">
     <p class="language-empty" role="status">
-      {$pluginText("No analyzed samples yet. Add a sentence or paragraph to test vocabulary and grammar in context. Writing-system display examples live in Writing.")}
+      {$pluginText(
+        "No analyzed samples yet. Add a sentence or paragraph to test vocabulary and grammar in context. Writing-system display examples live in Writing.",
+      )}
     </p>
     <button type="button" class="language-button" onclick={() => addSample()}>{$pluginText("Add first sample")}</button>
   </div>
@@ -432,19 +458,32 @@ async function handleSubmit(event: SubmitEvent) {
   <div class="samples-search-row">
     <label class="language-field">
       <span>{$pluginText("Search samples")}</span>
-      <input type="search" bind:value={sampleSearch} placeholder={$pluginText("Search text, translation, gloss, or grammar…")} />
+      <input
+        type="search"
+        bind:value={sampleSearch}
+        placeholder={$pluginText("Search text, translation, gloss, or grammar…")} />
     </label>
     {#if sampleSearch}
-      <button type="button" class="language-button secondary" onclick={() => (sampleSearch = "")}>{$pluginText("Clear")}</button>
+      <button type="button" class="language-button secondary" onclick={() => (sampleSearch = "")}
+        >{$pluginText("Clear")}</button>
     {/if}
   </div>
   <p class="language-pane-summary">
-    {#if sampleSearch}{$pluginText("Showing {count} of {total} samples", { count: visibleSamples.length, total: samples.length })}{:else}{$pluginText(samples.length === 1 ? "{count} sample" : "{count} samples", { count: samples.length })}{/if} {$pluginText("· grouped by kind for quick browsing.")}
+    {#if sampleSearch}{$pluginText("Showing {count} of {total} samples", {
+        count: visibleSamples.length,
+        total: samples.length,
+      })}{:else}{$pluginText(samples.length === 1 ? "{count} sample" : "{count} samples", {
+        count: samples.length,
+      })}{/if}
+    {$pluginText("· grouped by kind for quick browsing.")}
   </p>
   {#if visibleSamples.length === 0}
     <div class="language-empty-card">
-      <p class="language-empty" role="status">{$pluginText("No samples match “{query}”.", { query: sampleSearch.trim() })}</p>
-      <button type="button" class="language-button secondary" onclick={() => (sampleSearch = "")}>{$pluginText("Clear search")}</button>
+      <p class="language-empty" role="status">
+        {$pluginText("No samples match “{query}”.", { query: sampleSearch.trim() })}
+      </p>
+      <button type="button" class="language-button secondary" onclick={() => (sampleSearch = "")}
+        >{$pluginText("Clear search")}</button>
     </div>
   {:else}<div class="language-panes">
       {#each groups as group (group.id)}
@@ -455,7 +494,11 @@ async function handleSubmit(event: SubmitEvent) {
                 >{$pluginText("Add")} {group.label.toLowerCase()}</button>
             </div>
             {#if group.samples.length === 0}
-              <p class="language-empty" role="status">{$pluginText("No")} {group.label.toLowerCase()} {$pluginText("yet.")}</p>
+              <p class="language-empty" role="status">
+                {$pluginText("No")}
+                {group.label.toLowerCase()}
+                {$pluginText("yet.")}
+              </p>
             {:else}
               <ul class="lexeme-list">
                 {#each group.samples as record (record.id)}
@@ -467,8 +510,13 @@ async function handleSubmit(event: SubmitEvent) {
                       onclick={() => openSampleEditor(record)}>
                       <strong>{sampleTitle(record.value)}</strong>
                       <span
-                        >{record.value.translation || record.value.text.trim().split("\n")[0] || $pluginText("No text yet")}</span>
-                      <small>{$pluginText(record.value.tokens.length === 1 ? "{count} token" : "{count} tokens", { count: record.value.tokens.length })}</small>
+                        >{record.value.translation ||
+                          record.value.text.trim().split("\n")[0] ||
+                          $pluginText("No text yet")}</span>
+                      <small
+                        >{$pluginText(record.value.tokens.length === 1 ? "{count} token" : "{count} tokens", {
+                          count: record.value.tokens.length,
+                        })}</small>
                     </button>
                   </li>
                 {/each}

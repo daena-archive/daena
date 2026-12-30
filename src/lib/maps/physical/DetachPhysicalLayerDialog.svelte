@@ -85,7 +85,14 @@ function trapFocus(event: KeyboardEvent) {
     aria-labelledby="detach-title"
     onkeydown={trapFocus}>
     <h2 id="detach-title">{$ui("Detach {0} for editing?", sourceLayerName)}</h2>
-    <p> {$ui("Daena will copy {0} generated features from {1} into a new authored layer and hide {2}. The copy will no longer follow epoch changes or physical re-derivation. The accepted physical world will not be changed.", count, epoch, sourceLayerName)} </p>
+    <p>
+      {$ui(
+        "Daena will copy {0} generated features from {1} into a new authored layer and hide {2}. The copy will no longer follow epoch changes or physical re-derivation. The accepted physical world will not be changed.",
+        count,
+        epoch,
+        sourceLayerName,
+      )}
+    </p>
     {#if hasSelectionChoice}
       <label
         ><input
@@ -97,7 +104,8 @@ function trapFocus(event: KeyboardEvent) {
           bind:group={scope} />
         {$ui("Selected features ({0})", selectedFeatureCount)}</label>
       <label
-        ><input class="choice-input" type="radio" name="detach-scope" value="layer" bind:group={scope} /> {$ui("Entire layer ({0})", totalSourceLayerFeatureCount)}</label>
+        ><input class="choice-input" type="radio" name="detach-scope" value="layer" bind:group={scope} />
+        {$ui("Entire layer ({0})", totalSourceLayerFeatureCount)}</label>
     {:else}<p>{$ui("Entire layer ({0})", totalSourceLayerFeatureCount)}</p>{/if}
     {#if error}<p class="error" role="alert">{$nativeErrorText(error)}</p>{/if}
     <div class="actions">

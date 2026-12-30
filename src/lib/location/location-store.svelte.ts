@@ -571,7 +571,9 @@ export class LocationStore {
     const browsing = this.layoutMode === "browse" || !prefs.content;
     const recoverList =
       !prefs.collection &&
-      Boolean(this.collectionError || this.collectionQuery.textSearch.trim() || this.collectionQuery.excludedTypes.length);
+      Boolean(
+        this.collectionError || this.collectionQuery.textSearch.trim() || this.collectionQuery.excludedTypes.length,
+      );
     const needsList =
       !this.selected && (compact || recoverList || (this.section !== "maps" && this.section !== "language"));
     const listOnly = !panel && (browsing || needsList);
@@ -621,9 +623,15 @@ export class LocationStore {
     ].filter(Boolean),
   );
 
-  readonly writingSurface = $derived.by(() =>
-    this.section === "writing" && this.ctx.ready && !this.projectHomeOpen && !this.showSettings &&
-      !this.hostView && !this.sandboxView && !this.loreWikiOpen,
+  readonly writingSurface = $derived.by(
+    () =>
+      this.section === "writing" &&
+      this.ctx.ready &&
+      !this.projectHomeOpen &&
+      !this.showSettings &&
+      !this.hostView &&
+      !this.sandboxView &&
+      !this.loreWikiOpen,
   );
 
   /**
@@ -2978,8 +2986,13 @@ export class LocationStore {
   async switchSection(next: WorkspaceSection, fromSidebar = false) {
     // History and new tabs supply their own destination. Only a sidebar
     // return to Events should resume the event this pane was reading.
-    const resume = fromSidebar && !this.restoring && next === "timeline" && this.section !== next
-      && this.timelineView === "events" && this.lastTimelineEventId;
+    const resume =
+      fromSidebar &&
+      !this.restoring &&
+      next === "timeline" &&
+      this.section !== next &&
+      this.timelineView === "events" &&
+      this.lastTimelineEventId;
     const event = resume ? await this.resolveShellEntity(resume) : null;
     const resumeEvent = event?.entity_type === "daena.timeline:event" ? event : null;
     // A tree keeps its root even across sections. Home and settings can also
@@ -3785,8 +3798,16 @@ export class LocationStore {
       const draft = this.physicalDraft?.();
       const id = this.mapSessionKey();
       return [
-        id, session, this.physicalDraft, draft?.preview, draft?.creating, this.mapPickPending,
-        id && this.mapSaveStates[id], session?.isDirty(), session?.saving?.(), session?.pendingTask?.(),
+        id,
+        session,
+        this.physicalDraft,
+        draft?.preview,
+        draft?.creating,
+        this.mapPickPending,
+        id && this.mapSaveStates[id],
+        session?.isDirty(),
+        session?.saving?.(),
+        session?.pendingTask?.(),
         ...(session?.closeState?.() ?? []),
       ];
     };

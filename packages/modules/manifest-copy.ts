@@ -9,7 +9,24 @@ import maps from "./maps/manifest.json" with { type: "json" };
 import timeline from "./timeline/manifest.json" with { type: "json" };
 import writing from "./writing/manifest.json" with { type: "json" };
 
-type CopyKind = "module" | "type" | "option" | "metadata" | "metadataOption" | "variant" | "field" | "template" | "templateDescription" | "timelineGroup" | "timelineLabel" | "view" | "component" | "command" | "theme" | "importer" | "importerDescription";
+type CopyKind =
+  | "module"
+  | "type"
+  | "option"
+  | "metadata"
+  | "metadataOption"
+  | "variant"
+  | "field"
+  | "template"
+  | "templateDescription"
+  | "timelineGroup"
+  | "timelineLabel"
+  | "view"
+  | "component"
+  | "command"
+  | "theme"
+  | "importer"
+  | "importerDescription";
 const bundled = [houses, language, lore, maps, timeline, writing] as unknown as ModuleManifest[];
 
 export interface PackageLocalization {
@@ -57,7 +74,11 @@ function declaredCopy(manifest: ModuleManifest) {
   for (const view of manifest.views ?? []) {
     remember("view", view.id, view.title);
     for (const part of view.components ?? []) {
-      remember("component", view.id + "/" + part.id, "text" in part ? part.text : "title" in part ? part.title : part.label);
+      remember(
+        "component",
+        view.id + "/" + part.id,
+        "text" in part ? part.text : "title" in part ? part.title : part.label,
+      );
     }
   }
   for (const command of manifest.commands ?? []) remember("command", command.id, command.title);
@@ -71,17 +92,20 @@ function declaredCopy(manifest: ModuleManifest) {
 
 const bundledCopy = new Map<string, Set<string>>(bundled.map((manifest) => [manifest.id, declaredCopy(manifest)]));
 /** Apply editorial copy and sentence casing only to text still owned by a bundled module. */
-export function isBundledLabel(moduleId: string, kind: "type" | "field" | "template" | "templateDescription", id: string, value: string) {
+export function isBundledLabel(
+  moduleId: string,
+  kind: "type" | "field" | "template" | "templateDescription",
+  id: string,
+  value: string,
+) {
   return bundledCopy.get(moduleId)?.has(JSON.stringify([kind, localCopyId(moduleId, id), value])) ?? false;
 }
 
-export function createManifestLabels(
-  displayLanguage: Readable<string>,
-  ui: Readable<(source: string) => string>,
-) {
+export function createManifestLabels(displayLanguage: Readable<string>, ui: Readable<(source: string) => string>) {
   const externalCopy = writable(new Map<string, RegisteredPackage>());
 
-  type DisplayManifest = Pick<ModuleManifest, "id"> & Partial<Pick<ModuleManifest, "schemas">> & { localization?: PackageLocalization };
+  type DisplayManifest = Pick<ModuleManifest, "id"> &
+    Partial<Pick<ModuleManifest, "schemas">> & { localization?: PackageLocalization };
   const projectManifests = writable<readonly DisplayManifest[]>([]);
 
   function setPackageLocalizations(modules: readonly DisplayManifest[]) {
@@ -96,21 +120,23 @@ export function createManifestLabels(
   }
 
   /** Match the package definition before translating. Project-specific labels stay verbatim. */
-  const manifestText = derived([ui, displayLanguage, externalCopy], ([translate, language, external]) =>
-    (moduleId: string | null | undefined, kind: CopyKind, id: string, value: string): string => {
-      if (!moduleId) return value;
-      const key = JSON.stringify([kind, localCopyId(moduleId, id), value]);
-      const plugin = external.get(moduleId);
-      if (plugin?.originals.has(key)) return translatePluginMessage(plugin.catalogs, language, value);
-      return bundledCopy.get(moduleId)?.has(key) ? translate(value) : value;
-    },
+  const manifestText = derived(
+    [ui, displayLanguage, externalCopy],
+    ([translate, language, external]) =>
+      (moduleId: string | null | undefined, kind: CopyKind, id: string, value: string): string => {
+        if (!moduleId) return value;
+        const key = JSON.stringify([kind, localCopyId(moduleId, id), value]);
+        const plugin = external.get(moduleId);
+        if (plugin?.originals.has(key)) return translatePluginMessage(plugin.catalogs, language, value);
+        return bundledCopy.get(moduleId)?.has(key) ? translate(value) : value;
+      },
   );
 
   /** Rebuild the display index when the project schema or the display language changes. */
   const schemaLabels = derived([projectManifests, manifestText, ui], ([installed, translate, text]) => {
     const types = new Map<string, string>();
     const relations = new Map<string, string>();
-    const manifests = new Map<string, DisplayManifest>(bundled.map(module => [module.id, module]));
+    const manifests = new Map<string, DisplayManifest>(bundled.map((module) => [module.id, module]));
     for (const module of installed) manifests.set(module.id, module);
     for (const module of manifests.values()) {
       for (const schema of module.schemas ?? module.localization?.source.schemas ?? []) {

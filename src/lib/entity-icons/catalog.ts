@@ -233,7 +233,8 @@ export function validateUserSvg(svg: string): string | null {
         return localizeUi("SVG contains an external or active value.");
     }
     for (const child of element.childNodes)
-      if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim()) return localizeUi("SVG icons cannot contain text.");
+      if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim())
+        return localizeUi("SVG icons cannot contain text.");
   }
   return null;
 }

@@ -180,10 +180,14 @@ function onTabKeydown(event: KeyboardEvent) {
     </div>
     {#if dialogEl && onOpenEntity}
       {#key currentTab?.id}
-        <EntityHoverCard owner={dialogEl} {entities} {isMac} onOpen={(entity, intent) => {
-          onClose();
-          onOpenEntity?.(entity, intent);
-        }} />
+        <EntityHoverCard
+          owner={dialogEl}
+          {entities}
+          {isMac}
+          onOpen={(entity, intent) => {
+            onClose();
+            onOpenEntity?.(entity, intent);
+          }} />
       {/key}
     {/if}
     <div class="footer">
@@ -219,17 +223,30 @@ function onTabKeydown(event: KeyboardEvent) {
   background: var(--surface);
   box-shadow: var(--shadow-lg);
 }
-.heading, .footer {
+.heading,
+.footer {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
   padding: 20px 24px 8px;
 }
-.heading-copy { min-width: 0; overflow-wrap: anywhere; }
-.heading strong { font: var(--type-subject); color: var(--ink); }
-.subtitle, .save-hint { margin: 4px 0 0; font: var(--type-control); color: var(--secondary-ink); }
-.close, .tab {
+.heading-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.heading strong {
+  font: var(--type-subject);
+  color: var(--ink);
+}
+.subtitle,
+.save-hint {
+  margin: 4px 0 0;
+  font: var(--type-control);
+  color: var(--secondary-ink);
+}
+.close,
+.tab {
   min-height: var(--control-min-height);
   padding: 0;
   border: 0;
@@ -238,7 +255,12 @@ function onTabKeydown(event: KeyboardEvent) {
   font: var(--type-control);
   cursor: pointer;
 }
-.close { display: grid; place-items: center; min-width: var(--control-min-height); align-self: start; }
+.close {
+  display: grid;
+  place-items: center;
+  min-width: var(--control-min-height);
+  align-self: start;
+}
 .tabs {
   display: flex;
   flex: none;
@@ -247,17 +269,50 @@ function onTabKeydown(event: KeyboardEvent) {
   padding: 0 24px;
   border-bottom: 1px solid var(--line);
 }
-.tab { border-bottom: 2px solid transparent; padding-block: 10px; }
-.tab.selected { color: var(--link-ink); border-color: currentColor; font-weight: 600; }
-.close:hover, .tab:hover { color: var(--ink); }
-.body { min-height: min(260px, 30vh); overflow: auto; padding: 0 16px 20px; }
-.footer-actions { margin-inline-start: auto; }
-.footer { padding: 14px 24px; border-top: 1px solid var(--line); }
+.tab {
+  border-bottom: 2px solid transparent;
+  padding-block: 10px;
+}
+.tab.selected {
+  color: var(--link-ink);
+  border-color: currentColor;
+  font-weight: 600;
+}
+.close:hover,
+.tab:hover {
+  color: var(--ink);
+}
+.body {
+  min-height: min(260px, 30vh);
+  overflow: auto;
+  padding: 0 16px 20px;
+}
+.footer-actions {
+  margin-inline-start: auto;
+}
+.footer {
+  padding: 14px 24px;
+  border-top: 1px solid var(--line);
+}
 @media (max-width: 600px), (max-height: 550px) {
-  .modal-backdrop { padding: 8px; }
-  .heading, .tabs, .footer { padding-inline: 16px; }
-  .body { padding-inline: 6px; min-height: 0; }
-  .tabs { column-gap: 12px; }
-  .dialog { max-height: calc(100dvh - 16px); overflow: auto; }
+  .modal-backdrop {
+    padding: 8px;
+  }
+  .heading,
+  .tabs,
+  .footer {
+    padding-inline: 16px;
+  }
+  .body {
+    padding-inline: 6px;
+    min-height: 0;
+  }
+  .tabs {
+    column-gap: 12px;
+  }
+  .dialog {
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+  }
 }
 </style>

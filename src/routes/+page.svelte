@@ -208,12 +208,7 @@ import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
 import { DEFAULT_TYPE_COLOR } from "$lib/entity-colors/presets";
 import { FALLBACK_ICON } from "$lib/entity-icons/catalog";
 import { trapModalTab } from "$lib/shell/modalFocus";
-import {
-  quickOpenCreation,
-  quickOpenDestination,
-  rankQuickOpenItems,
-  type QuickOpenItem,
-} from "$lib/quick-open/model";
+import { quickOpenCreation, quickOpenDestination, rankQuickOpenItems, type QuickOpenItem } from "$lib/quick-open/model";
 import SchemaFieldInput from "$lib/schema-workbench/SchemaFieldInput.svelte";
 import {
   overlayValidationStatus,
@@ -332,12 +327,13 @@ let projectThemePack = $state<ReturnType<typeof normalizeProjectThemePack>>({ mo
 let themePacks = $state<InstalledThemePack[]>([]);
 const appUpdates = new AppUpdates({
   projectRoot: () => projectInfo?.root ?? null,
-  confirm: (tag) => confirmDialog({
-    title: $messages.settings.installTitle(tag),
-    message: ready ? $messages.settings.installPrompt : $messages.settings.installLauncherPrompt,
-    confirmLabel: $messages.settings.installUpdate,
-    cancelLabel: $messages.settings.later,
-  }),
+  confirm: (tag) =>
+    confirmDialog({
+      title: $messages.settings.installTitle(tag),
+      message: ready ? $messages.settings.installPrompt : $messages.settings.installLauncherPrompt,
+      confirmLabel: $messages.settings.installUpdate,
+      cancelLabel: $messages.settings.later,
+    }),
   prepare: prepareUpdateInstall,
   finish: finishUpdateInstall,
 });
@@ -917,7 +913,10 @@ function manifestForWorkspaceSection(target: WorkspaceSection): ModuleManifest |
 function sectionEntityTypeDefs(target: WorkspaceSection) {
   return (
     manifestForWorkspaceSection(target)?.schemas.flatMap((schema) =>
-      schema.entityTypes.map((entityType) => ({ id: entityType.id, name: $manifestText(workspaceModuleId(target), "type", entityType.id, entityType.name) })),
+      schema.entityTypes.map((entityType) => ({
+        id: entityType.id,
+        name: $manifestText(workspaceModuleId(target), "type", entityType.id, entityType.name),
+      })),
     ) ?? []
   );
 }
@@ -930,7 +929,8 @@ function builtinCollectionLabel(id: string, label: string) {
 }
 function collectionTabsFor(target: WorkspaceSection) {
   return workspaceCollectionTabs(target, sectionEntityTypeDefs(target)).map((tab) => ({
-    ...tab, label: builtinCollectionLabel(tab.id, tab.label),
+    ...tab,
+    label: builtinCollectionLabel(tab.id, tab.label),
   }));
 }
 function activeCollectionTab(
@@ -954,7 +954,10 @@ function workspaceViewNavItems(loc: LocationStore) {
       label: view.id === "tree" ? $messages.workspace.tree : $messages.sections.houses,
     }));
   }
-  return views.map((view) => ({ ...view, label: view.id === "timeline" ? $ui("Timeline") : builtinCollectionLabel(view.id, view.label) }));
+  return views.map((view) => ({
+    ...view,
+    label: view.id === "timeline" ? $ui("Timeline") : builtinCollectionLabel(view.id, view.label),
+  }));
 }
 function enabledWorkspaceSections() {
   return workspaceSectionOrder.filter((target) =>
@@ -1123,16 +1126,22 @@ function editTypeWarning(): string | null {
   if (from === to) return null;
   // Maps and physical events have locked provider fields
   if (from === "daena.maps:world-map" || to === "daena.maps:world-map") {
-    return $ui("Maps store provider fields that only apply to maps. Changing away will hide map layers and source, changing into a map cannot restore them.");
+    return $ui(
+      "Maps store provider fields that only apply to maps. Changing away will hide map layers and source, changing into a map cannot restore them.",
+    );
   }
   if (from === "daena.language:language" || to === "daena.language:language") {
-    return $ui("Languages own lexemes, phonemes and grammar records. Those records require the language type and will become read-only if the type changes.");
+    return $ui(
+      "Languages own lexemes, phonemes and grammar records. Those records require the language type and will become read-only if the type changes.",
+    );
   }
   // Generic field/relationship hiding
   const hasPopulated =
     Object.entries(loc.fields).some(([, v]) => !isEmptyFieldValue(v)) || loc.relationships.length > 0;
   if (hasPopulated)
-    return $ui("Fields and relationships that don't apply to the new type will be hidden but preserved. You can revert the type to restore them.");
+    return $ui(
+      "Fields and relationships that don't apply to the new type will be hidden but preserved. You can revert the type to restore them.",
+    );
   return $ui("The entry will move to the collection for the new type.");
 }
 const definitions = (loc: LocationStore = focusedLocation()) => {
@@ -1181,7 +1190,7 @@ function createGroups(): TemplateGroup[] {
   }
   // Installed manifests can arrive in a different order from the rail.
   const order = workspaceSectionOrder.map(workspaceModuleId);
-  const rank = (group: TemplateGroup) => order.includes(group.id) ? order.indexOf(group.id) : order.length;
+  const rank = (group: TemplateGroup) => (order.includes(group.id) ? order.indexOf(group.id) : order.length);
   return [...groups.values()].sort((a, b) => rank(a) - rank(b));
 }
 function templateName(option: CreateOption) {
@@ -1204,24 +1213,28 @@ function homeCreation(): HomeCreation {
     const { module, template } = option;
     const id = template.id.replace(module.id + ":", "");
     const copy = template.description;
-    const preset = defaults.find(([owner, name]) =>
-      owner === module.id && name === id && template.entityType === owner + ":" + name,
+    const preset = defaults.find(
+      ([owner, name]) => owner === module.id && name === id && template.entityType === owner + ":" + name,
     );
     return {
       key: option.key,
       group: $manifestText(module.id, "module", module.id, module.name),
       name: templateName(option),
       label: $messages.workspace.newNamed(templateActionName(option)),
-      description: preset && copy && isBundledLabel(module.id, "templateDescription", id, copy)
-        ? preset[2]
-        : templateDescription(option),
+      description:
+        preset && copy && isBundledLabel(module.id, "templateDescription", id, copy)
+          ? preset[2]
+          : templateDescription(option),
       ...iconForCreateOption(option),
     };
   });
   const shortcuts = defaults.flatMap(([moduleId, id]) => {
     const qualified = moduleId + ":" + id;
-    const index = options.findIndex(({ module, template }) =>
-      module.id === moduleId && (template.id === id || template.id === qualified) && template.entityType === qualified,
+    const index = options.findIndex(
+      ({ module, template }) =>
+        module.id === moduleId &&
+        (template.id === id || template.id === qualified) &&
+        template.entityType === qualified,
     );
     return index < 0 ? [] : [templates[index]];
   });
@@ -1229,7 +1242,9 @@ function homeCreation(): HomeCreation {
     templates,
     shortcuts,
     hasTemplates: templates.length > 0,
-    canLinkPerson: canLinkPersonFromWriting() && entities.some((entry) => !entry.deleted && entry.entity_type === PERSON_TYPE) &&
+    canLinkPerson:
+      canLinkPersonFromWriting() &&
+      entities.some((entry) => !entry.deleted && entry.entity_type === PERSON_TYPE) &&
       options.some(({ module, template }) => module.id === "daena.writing" && isManuscriptType(template.entityType)),
   };
 }
@@ -1254,11 +1269,17 @@ function selectedCreateOption() {
 }
 function defaultCreateOption(options: CreateOption[], loc: LocationStore = focusedLocation()) {
   const moduleId = workspaceModuleId(loc.section);
-  if (loc.section === "language" || (loc.section === "timeline" && (loc.timelineView === "events" || loc.projectionSandboxOpen("timeline")))) {
+  if (
+    loc.section === "language" ||
+    (loc.section === "timeline" && (loc.timelineView === "events" || loc.projectionSandboxOpen("timeline")))
+  ) {
     const type = loc.section === "language" ? "language" : "event";
-    return options.find(({ module, template }) =>
-      module.id === moduleId && (template.entityType === type || template.entityType === moduleId + ":" + type),
-    ) ?? null;
+    return (
+      options.find(
+        ({ module, template }) =>
+          module.id === moduleId && (template.entityType === type || template.entityType === moduleId + ":" + type),
+      ) ?? null
+    );
   }
   const tabTypes =
     loc.section === "timeline" || loc.section === "writing"
@@ -1332,7 +1353,9 @@ function optionalFieldHint(option: CreateOption, fields: CreateField[]) {
   return $ui("{0}. You can edit these later in Details.", list);
 }
 function missingRequiredValues(option: CreateOption) {
-  return createFieldsFor(option).some(({ required, field }) => required && !isCreateValuePopulated(createFieldValues[field.key]));
+  return createFieldsFor(option).some(
+    ({ required, field }) => required && !isCreateValuePopulated(createFieldValues[field.key]),
+  );
 }
 function chronologyCreateFields(option: CreateOption | null = selectedCreateOption()) {
   const items = createFieldsFor(option).filter((item) => isChronologyPropertyField(item.field));
@@ -1346,7 +1369,10 @@ function createChronologyWarnings() {
   return chronologyWarnings(
     chronologyCreateFields()
       .filter((item) => item.field.type === "date")
-      .map((item) => ({ label: $manifestText(moduleId, "field", item.field.key, item.field.label), value: createFieldValues[item.field.key] })),
+      .map((item) => ({
+        label: $manifestText(moduleId, "field", item.field.key, item.field.label),
+        value: createFieldValues[item.field.key],
+      })),
     createEraContexts,
     calendarDefinitions,
   );
@@ -1361,8 +1387,13 @@ function updateCreateEnumField(key: string, event: Event, multiple: boolean) {
 function hasCreateValues() {
   const option = selectedCreateOption();
   if (!option) return false;
-  return Boolean(name.trim()) || createDocumentBody !== (option.template.document ?? "") ||
-    createFieldsFor(option).some(({ field }) => createFieldChanged(field, option.template, createFieldValues[field.key]));
+  return (
+    Boolean(name.trim()) ||
+    createDocumentBody !== (option.template.document ?? "") ||
+    createFieldsFor(option).some(({ field }) =>
+      createFieldChanged(field, option.template, createFieldValues[field.key]),
+    )
+  );
 }
 function requestCreateDiscard(action: () => void) {
   if (!hasCreateValues()) {
@@ -2259,7 +2290,8 @@ function projectSectionLabel(destination: ProjectSection) {
 }
 
 function sectionLabel(loc: LocationStore = focusedLocation()) {
-  if (loc.showSettings) return loc.settingsSurface === "application" ? $messages.common.settings : projectSectionLabel(loc.projectSection);
+  if (loc.showSettings)
+    return loc.settingsSurface === "application" ? $messages.common.settings : projectSectionLabel(loc.projectSection);
   if (loc.projectHomeOpen) return $messages.workspace.home;
   return workspaceSectionLabel(loc.section, $messages.sections);
 }
@@ -2343,16 +2375,18 @@ function inactiveTabPresentation(tab: ShellTab) {
 }
 
 function contextualTemplateLabel(loc: LocationStore) {
-  if (loc.section === "houses")
-    return createOptionKeyForEntityType(HOUSE_TYPE) ? $ui("house") : null;
+  if (loc.section === "houses") return createOptionKeyForEntityType(HOUSE_TYPE) ? $ui("house") : null;
   const option = defaultCreateOption(createOptions(), loc);
   return option ? templateActionName(option) : null;
 }
 
 function canLinkPersonFromWriting() {
   const lore = modules.find((module) => module.enabled && module.id === "daena.lore");
-  return !!lore && (lore.templates.some((template) => template.entityType === PERSON_TYPE) ||
-    entities.some((entry) => !entry.deleted && entry.entity_type === PERSON_TYPE));
+  return (
+    !!lore &&
+    (lore.templates.some((template) => template.entityType === PERSON_TYPE) ||
+      entities.some((entry) => !entry.deleted && entry.entity_type === PERSON_TYPE))
+  );
 }
 
 function createLabel(loc: LocationStore = focusedLocation()) {
@@ -2825,8 +2859,9 @@ async function setProjectAiEnabled(enabled: boolean) {
   if (enabled) {
     const confirmed = await confirmDialog({
       title: $ui("Enable AI for this project?"),
-      message:
-        $ui("AI features become available in this project. Requests run through the configured provider; remote providers still require per-project consent before any context leaves this machine."),
+      message: $ui(
+        "AI features become available in this project. Requests run through the configured provider; remote providers still require per-project consent before any context leaves this machine.",
+      ),
       confirmLabel: $ui("Enable AI"),
     });
     if (!confirmed) return;
@@ -2956,7 +2991,14 @@ async function rebuildAiIndex() {
       message: null,
     };
     showAiIndexMessage(
-      $ui(result.chunkCount === 1 ? "Indexed {0} chunk ({1} embedded, {2} reused)." : "Indexed {0} chunks ({1} embedded, {2} reused).", result.chunkCount, result.embeddedCount, result.reusedCount),
+      $ui(
+        result.chunkCount === 1
+          ? "Indexed {0} chunk ({1} embedded, {2} reused)."
+          : "Indexed {0} chunks ({1} embedded, {2} reused).",
+        result.chunkCount,
+        result.embeddedCount,
+        result.reusedCount,
+      ),
     );
   } catch (cause) {
     if (!current()) return;
@@ -3433,7 +3475,12 @@ function statusCenterItems(): StatusCenterItem[] {
             id: "checkpoint",
             label: $ui("Checkpoint pending"),
             popoverOnly: true,
-            detail: $ui(sync.dirty_count === 1 ? "{0} portable change waiting to be written." : "{0} portable changes waiting to be written.", sync.dirty_count),
+            detail: $ui(
+              sync.dirty_count === 1
+                ? "{0} portable change waiting to be written."
+                : "{0} portable changes waiting to be written.",
+              sync.dirty_count,
+            ),
             tone: "busy",
             actionLabel: $ui("Project data"),
             onAction: () => openStatusDestination("data"),
@@ -3451,28 +3498,34 @@ function statusCenterItems(): StatusCenterItem[] {
   const conflicts = gitStatus?.unmerged_paths.length ?? 0;
   items.push({
     id: "snapshot",
-    label: !gitStatus ? $ui("Snapshots") : conflicts
-      ? $ui("Snapshot conflicts")
-      : gitStatus?.repository
-        ? $ui("Snapshots ready")
-        : $ui("Snapshots not configured"),
-    detail: !gitStatus ? $ui("Could not check history. Open Snapshots to try again.") : conflicts
-      ? $ui(
-          conflicts === 1
-            ? "{0} unresolved Git conflict. Review it in Snapshots."
-            : "{0} unresolved Git conflicts. Review them in Snapshots.",
-          conflicts,
-        )
-      : gitStatus?.repository
-        ? `${
-            gitStatus.head
-              ? $ui("Latest snapshot · {0}.", gitStatus.head.slice(0, 10))
-              : $ui("No local snapshots yet.")
-          } ${$ui(
-            gitStatus.canonical_changes.length === 1 ? "{0} project change outside snapshots." : "{0} project changes outside snapshots.",
-            gitStatus.canonical_changes.length,
-          )}`
-        : $ui("Set up project history when you are ready to preserve milestones."),
+    label: !gitStatus
+      ? $ui("Snapshots")
+      : conflicts
+        ? $ui("Snapshot conflicts")
+        : gitStatus?.repository
+          ? $ui("Snapshots ready")
+          : $ui("Snapshots not configured"),
+    detail: !gitStatus
+      ? $ui("Could not check history. Open Snapshots to try again.")
+      : conflicts
+        ? $ui(
+            conflicts === 1
+              ? "{0} unresolved Git conflict. Review it in Snapshots."
+              : "{0} unresolved Git conflicts. Review them in Snapshots.",
+            conflicts,
+          )
+        : gitStatus?.repository
+          ? `${
+              gitStatus.head
+                ? $ui("Latest snapshot · {0}.", gitStatus.head.slice(0, 10))
+                : $ui("No local snapshots yet.")
+            } ${$ui(
+              gitStatus.canonical_changes.length === 1
+                ? "{0} project change outside snapshots."
+                : "{0} project changes outside snapshots.",
+              gitStatus.canonical_changes.length,
+            )}`
+          : $ui("Set up project history when you are ready to preserve milestones."),
     tone: conflicts || (gitStatus?.repository && gitStatus.canonical_changes.length) ? "warning" : "neutral",
     popoverOnly: !conflicts,
     actionLabel: gitStatus && !gitStatus.repository ? $ui("Set up Snapshots") : $ui("Open Snapshots"),
@@ -3777,15 +3830,18 @@ async function switchProjectDirectory(path: string, intent: "create" | "open", r
   // Ask before the overlay hides the Language webview. Native code validates the
   // identity again and keeps the current session until the destination is ready.
   if (!(await prepareProjectClose())) return;
-  await runProjectTransition(intent === "create" ? $messages.projectSwitcher.creating : $messages.projectSwitcher.opening, async () => {
-    if (intent === "create") {
-      const info = await project.create(path);
-      resetProjectSessionState();
-      await finishOpening(info);
-    } else {
-      await openExistingProject(path, expectedId ?? undefined, recent?.root);
-    }
-  });
+  await runProjectTransition(
+    intent === "create" ? $messages.projectSwitcher.creating : $messages.projectSwitcher.opening,
+    async () => {
+      if (intent === "create") {
+        const info = await project.create(path);
+        resetProjectSessionState();
+        await finishOpening(info);
+      } else {
+        await openExistingProject(path, expectedId ?? undefined, recent?.root);
+      }
+    },
+  );
 }
 
 async function pickAndOpenProject(intent: "create" | "open") {
@@ -3823,7 +3879,11 @@ async function openRecentProject(path: string) {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
   try {
-    await switchProjectDirectory(path, "open", recentProjects.find((entry) => entry.root === path));
+    await switchProjectDirectory(
+      path,
+      "open",
+      recentProjects.find((entry) => entry.root === path),
+    );
   } catch (cause) {
     error = friendlyError(cause);
   }
@@ -3844,7 +3904,11 @@ async function unlinkMapLocation(location: MapLocation, loc: LocationStore = foc
     !loc.selected ||
     !(await confirmDialog({
       title: $ui("Unlink this location?"),
-      message: $ui("{0} will be unlinked from {1}. The entity and map feature will remain.", location.label || $ui("This location"), loc.selected.name),
+      message: $ui(
+        "{0} will be unlinked from {1}. The entity and map feature will remain.",
+        location.label || $ui("This location"),
+        loc.selected.name,
+      ),
       confirmLabel: $ui("Unlink"),
       danger: true,
     }))
@@ -3924,7 +3988,12 @@ function openEntityWithIntent(entity: Entity, intent: OpenIntent, loc: LocationS
   if (loc.projectHomeOpen) {
     const open = (target: LocationStore) => target.selectSearchResult(entity);
     if (intent === "current") void open(loc);
-    else void openInNewTab(open, { group: intent === "side" ? "other" : "same", destination: "search", entityId: entity.id }, loc);
+    else
+      void openInNewTab(
+        open,
+        { group: intent === "side" ? "other" : "same", destination: "search", entityId: entity.id },
+        loc,
+      );
   } else if (intent === "side") {
     const section = loc.section;
     void openInNewTab(
@@ -4107,7 +4176,11 @@ async function createWithOption(
           fields: [],
         });
       } catch (cause) {
-        openingNoteError = $ui("{0} was created, but its opening note was not saved: {1}", created.name, friendlyError(cause));
+        openingNoteError = $ui(
+          "{0} was created, but its opening note was not saved: {1}",
+          created.name,
+          friendlyError(cause),
+        );
       }
     }
     recordShellDeparture(departure, loc);
@@ -4700,7 +4773,9 @@ $effect(() => {
     if (document.activeElement !== document.body && document.activeElement !== pending.previous) return;
     const rows = loc.collectionListElement?.querySelectorAll<HTMLElement>("[data-collection-id]");
     const row = rows?.[Math.min(pending.index, rows.length - 1)];
-    const start = document.getElementById(panelId(activeGroup(shellTabs)))?.querySelector<HTMLElement>(".workspace-start button:enabled");
+    const start = document
+      .getElementById(panelId(activeGroup(shellTabs)))
+      ?.querySelector<HTMLElement>(".workspace-start button:enabled");
     (row ?? loc.collectionPaneElement?.querySelector("input") ?? start)?.focus();
   });
 });
@@ -4745,11 +4820,7 @@ async function archiveEntity(
     await tick();
     if (!archived) {
       options?.returnFocus?.focus();
-    } else if (
-      loc === focusedLocation() &&
-      loc.section === section &&
-      (loc.layout.collection || !loc.selected)
-    ) {
+    } else if (loc === focusedLocation() && loc.section === section && (loc.layout.collection || !loc.selected)) {
       archiveFocus = { tab: activeTab(shellTabs).id, index, previous: document.activeElement };
     } else {
       focusTabControl(activeTab(shellTabs).id);
@@ -4765,7 +4836,8 @@ async function commitArchive(target: Entity, loc: LocationStore) {
   const result = await loc.entityMutation.run(async () => {
     const loaded = await project.getEntity(target.id);
     const current = loaded && !loaded.deleted ? loaded : (entities.find((entity) => entity.id === target.id) ?? target);
-    if (!current.revision) throw new Error($ui("The entity revision is unavailable. Reload the project and try again."));
+    if (!current.revision)
+      throw new Error($ui("The entity revision is unavailable. Reload the project and try again."));
     if (loc.selected?.id === target.id && !locations.draftsClean([loc]))
       throw new Error($ui("The entry changed while archiving. Save your edits and try again."));
     await owning.entities.delete(current.id as UUID, { expectedRevision: current.revision });
@@ -4918,8 +4990,10 @@ function relationshipMetadataSummary(relationship: Relationship, definition: Fie
           if (formatted !== "Undated") return `${label}: ${formatted}`;
         }
       }
-      const display = (field?.type === "enum" || field?.type === "oneof") && typeof value === "string"
-        ? $manifestText(owner, "metadataOption", path, value) : fieldDisplayValue(value);
+      const display =
+        (field?.type === "enum" || field?.type === "oneof") && typeof value === "string"
+          ? $manifestText(owner, "metadataOption", path, value)
+          : fieldDisplayValue(value);
       return `${label}: ${display}`;
     })
     .join(" · ");
@@ -5298,7 +5372,10 @@ async function reassignSchemaEntities(fromTypeId: string, toTypeId: string) {
   for (const store of locations.all()) store.bumpCollectionRefresh();
   if (moved > 0) {
     moduleSchemaMessageIsError = false;
-    moduleSchemaMessage = $ui(moved === 1 ? "Reassigned {0} entity to the chosen type." : "Reassigned {0} entities to the chosen type.", moved);
+    moduleSchemaMessage = $ui(
+      moved === 1 ? "Reassigned {0} entity to the chosen type." : "Reassigned {0} entities to the chosen type.",
+      moved,
+    );
   }
 }
 function selectSchemaPlugin(moduleId: string | null) {
@@ -5394,8 +5471,9 @@ async function saveModuleSchemaOverlay(overlay: ModuleSchemaOverlay, options?: {
   } catch (cause) {
     if (isRevisionConflict(cause)) {
       moduleSchemaConflict = true;
-      moduleSchemaMessage =
-        $ui("Compare current vs draft, reload current values, or reapply the draft onto the current revision.");
+      moduleSchemaMessage = $ui(
+        "Compare current vs draft, reload current values, or reapply the draft onto the current revision.",
+      );
     } else {
       moduleSchemaConflict = false;
       moduleSchemaMessageIsError = true;
@@ -5569,11 +5647,7 @@ async function confirmRollback(plugin: PluginAdminEntry, version: string) {
       await refreshAdmin();
       modules = await project.listModuleManifests();
       extensionNotice = {
-        message: $ui(
-          "Rolled {0} back to {1}.",
-          $manifestText(plugin.id, "module", plugin.id, plugin.name),
-          version,
-        ),
+        message: $ui("Rolled {0} back to {1}.", $manifestText(plugin.id, "module", plugin.id, plugin.name), version),
       };
     },
   );
@@ -6682,9 +6756,10 @@ function panelId(group: ShellTabGroup) {
         <span class="project-transition-spinner" aria-hidden="true"></span>
         <strong>{projectTransitionMessage}</strong>
         {#if !appUpdates.installing}<small
-          >{projectTransitionClosing
-            ? $messages.projectSwitcher.returningToLauncher
-            : $messages.projectSwitcher.projectWillBeReady}</small>{/if}
+            >{projectTransitionClosing
+              ? $messages.projectSwitcher.returningToLauncher
+              : $messages.projectSwitcher.projectWillBeReady}</small
+          >{/if}
       </div>
     </div>
   {/if}
@@ -6895,21 +6970,33 @@ function panelId(group: ShellTabGroup) {
             {@const optionalFields = optionalCreateFields(createOption)}
             {@const hasNote = createOption.template.document !== undefined}
             {@const invalidName = !!name && !name.trim()}
-            {@const fieldProblem = populationError(createOption.template.entityType, createFieldValues.population) ||
+            {@const fieldProblem =
+              populationError(createOption.template.entityType, createFieldValues.population) ||
               chronologyRangeError(createFieldValues, calendarDefinitions)}
-            {@const parentId = isManuscriptType(createOption.template.entityType) && createRelationshipValues("parent")[0]}
+            {@const parentId =
+              isManuscriptType(createOption.template.entityType) && createRelationshipValues("parent")[0]}
             <form class="create-dialog-form" onsubmit={createEntity}>
               <section class="create-form-panel">
                 <h2 id="create-dialog-title">{$messages.workspace.newNamed(label)}</h2>
                 {#if parentId}
                   <div class="create-parent">
-                    <strong>{$ui("Inside {0}", entities.find((entry) => entry.id === parentId)?.name ?? $ui("Manuscript"))}</strong>
-                    <button type="button" class="quiet-button" onclick={async () => {
-                      createMoreDetailsOpen = true;
-                      await tick();
-                      document.querySelector<HTMLElement>('.create-dialog [data-field-key="parent"] input')?.focus();
-                    }}>{$ui("Change")}</button>
-                    <button type="button" class="quiet-button" onclick={() => setCreateRelationshipValues("parent", [])}>
+                    <strong
+                      >{$ui(
+                        "Inside {0}",
+                        entities.find((entry) => entry.id === parentId)?.name ?? $ui("Manuscript"),
+                      )}</strong>
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      onclick={async () => {
+                        createMoreDetailsOpen = true;
+                        await tick();
+                        document.querySelector<HTMLElement>('.create-dialog [data-field-key="parent"] input')?.focus();
+                      }}>{$ui("Change")}</button>
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      onclick={() => setCreateRelationshipValues("parent", [])}>
                       {$ui("Remove parent")}
                     </button>
                   </div>
@@ -6933,7 +7020,9 @@ function panelId(group: ShellTabGroup) {
                   <SchemaFieldInput
                     field={item.field}
                     pluginId={createOption.module.id}
-                    min={createOption.template.entityType === "daena.lore:place" && item.field.key === "population" ? 0 : undefined}
+                    min={createOption.template.entityType === "daena.lore:place" && item.field.key === "population"
+                      ? 0
+                      : undefined}
                     required={item.required}
                     idPrefix="create"
                     class="create-input-field"
@@ -6980,10 +7069,15 @@ function panelId(group: ShellTabGroup) {
                     <strong>{$ui("More details")}</strong>
                     <small>
                       {#if hasNote}
-                        {optionalFields.length === 0 ? $ui("Opening note") : optionalFields.length === 1
-                          ? $ui("Optional field and opening note") : $ui("{0} optional fields and an opening note", optionalFields.length)}
+                        {optionalFields.length === 0
+                          ? $ui("Opening note")
+                          : optionalFields.length === 1
+                            ? $ui("Optional field and opening note")
+                            : $ui("{0} optional fields and an opening note", optionalFields.length)}
                       {:else}
-                        {optionalFields.length === 1 ? $ui("{0} optional field", 1) : $ui("{0} optional fields", optionalFields.length)}
+                        {optionalFields.length === 1
+                          ? $ui("{0} optional field", 1)
+                          : $ui("{0} optional fields", optionalFields.length)}
                       {/if}
                     </small>
                   </button>
@@ -7051,7 +7145,9 @@ function panelId(group: ShellTabGroup) {
           tabindex="-1"
           onkeydown={(event) => trapModalTab(event, discardDialog)}>
           <h2 id="discard-create-title">{$ui("Discard this creation?")}</h2>
-          <p id="discard-create-body">{$ui("Your entered values will be cleared. Cancel to return without losing them.")}</p>
+          <p id="discard-create-body">
+            {$ui("Your entered values will be cleared. Cancel to return without losing them.")}
+          </p>
           <div class="discard-actions">
             <button type="button" class="quiet-button" onclick={keepCreateEditing}>{$ui("Cancel")}</button>
             <button type="button" class="danger-button" onclick={discardCreateValues}>{$ui("Discard")}</button>
@@ -7063,7 +7159,10 @@ function panelId(group: ShellTabGroup) {
       {@const review = installReview.review}
       <ExtensionDialog
         trigger={extensionTrigger}
-        title={$ui("Do you trust the publisher of {0}?", $manifestText(review.pluginId, "module", review.pluginId, review.name))}
+        title={$ui(
+          "Do you trust the publisher of {0}?",
+          $manifestText(review.pluginId, "module", review.pluginId, review.name),
+        )}
         intro={$ui("{0} · Version {1}", review.publisher, review.version)}
         busy={installing}
         cancel={closeInstallReview}
@@ -7074,20 +7173,26 @@ function panelId(group: ShellTabGroup) {
           {#if review.trustStatus === "trusted-publisher"}
             {$ui("Daena verified the signature with the publisher’s registered key. This does not guarantee safety.")}
           {:else if review.signed}
-            {$ui("The signature is valid, but Daena doesn’t recognize the key and cannot confirm who signed this package.")}
+            {$ui(
+              "The signature is valid, but Daena doesn’t recognize the key and cannot confirm who signed this package.",
+            )}
           {:else}
             {$ui("This package is unsigned. Daena cannot verify the publisher.")}
           {/if}
         </p>
         {#if review.hasCode}
           <p>
-            {$ui("Daena runs extension code in isolation. It has no direct access to your files, system commands or the internet. Daena checks requests against the permissions you grant for each project.")}
+            {$ui(
+              "Daena runs extension code in isolation. It has no direct access to your files, system commands or the internet. Daena checks requests against the permissions you grant for each project.",
+            )}
           </p>
         {:else}
           <p>{$ui("This package contains data only. It has no executable extension code.")}</p>
         {/if}
         {#if review.content.length}
-          <p>{$ui("Enabling it in a project adds {0}.", new Intl.ListFormat($displayLanguage).format(review.content))}</p>
+          <p>
+            {$ui("Enabling it in a project adds {0}.", new Intl.ListFormat($displayLanguage).format(review.content))}
+          </p>
         {/if}
         {#if review.themes.length}
           <p>{$ui("Available themes · {0}. Choose a theme in Appearance to apply it.", review.themes.join(", "))}</p>
@@ -7097,11 +7202,17 @@ function panelId(group: ShellTabGroup) {
           <ExtensionPermissions capabilities={review.capabilities} />
           <p>
             {review.capabilities.some((c) => /write|delete/.test(c))
-              ? $ui("A bug or misuse of this access could expose private information on screen or change or erase data.")
+              ? $ui(
+                  "A bug or misuse of this access could expose private information on screen or change or erase data.",
+                )
               : $ui("A bug or misuse of this access could expose private information on screen.")}
           </p>
         {:else}<p>{$ui("No project permissions requested.")}</p>{/if}
-        <p>{$ui("Installation adds this version to your profile. You choose separately whether to use it in this project.")}</p>
+        <p>
+          {$ui(
+            "Installation adds this version to your profile. You choose separately whether to use it in this project.",
+          )}
+        </p>
         <details>
           <summary>{$ui("Package identity and digest")}</summary>
           <p>{review.pluginId}</p>
@@ -7146,10 +7257,14 @@ function panelId(group: ShellTabGroup) {
           <ul>
             {#each plan.migrations.migrationIds as id}<li>{id}</li>{/each}
           </ul>
-          <p class="warning">{$ui("Daena backs up your data first. After migration, you cannot roll back the code alone.")}</p>
+          <p class="warning">
+            {$ui("Daena backs up your data first. After migration, you cannot roll back the code alone.")}
+          </p>
         {:else}
           <p>
-            {$ui("No migrations required. Keep the previous version installed to allow rollback. Rollback cannot undo edits.")}
+            {$ui(
+              "No migrations required. Keep the previous version installed to allow rollback. Rollback cannot undo edits.",
+            )}
           </p>
         {/if}
       </ExtensionDialog>
@@ -7168,7 +7283,9 @@ function panelId(group: ShellTabGroup) {
         {#if confirmAction.missingProjects?.length}
           <h3>{$ui("Missing project locations")}</h3>
           <p>
-            {$ui("These projects used this version. If a drive is disconnected, cancel and reconnect it first. If you moved or deleted the projects, you can forget these locations. You may need to reinstall this version later.")}
+            {$ui(
+              "These projects used this version. If a drive is disconnected, cancel and reconnect it first. If you moved or deleted the projects, you can forget these locations. You may need to reinstall this version later.",
+            )}
           </p>
           <ul>
             {#each confirmAction.missingProjects as path}<li><code>{path}</code></li>{/each}
@@ -7187,7 +7304,9 @@ function panelId(group: ShellTabGroup) {
       <ExtensionDialog
         trigger={extensionTrigger}
         title={$ui("Delete {0} data?", $manifestText(deleteTarget.id, "module", deleteTarget.id, deleteTarget.name))}
-        intro={$ui("Daena creates a backup, then deletes this extension’s fields, records, assets and settings in this project. Local drafts are also deleted and are excluded from the backup. The extension stays installed.")}
+        intro={$ui(
+          "Daena creates a backup, then deletes this extension’s fields, records, assets and settings in this project. Local drafts are also deleted and are excluded from the backup. The extension stays installed.",
+        )}
         cancel={() => (deleteTarget = null)}
         confirm={confirmDeleteData}
         busy={deleteBusy}
@@ -7203,7 +7322,9 @@ function panelId(group: ShellTabGroup) {
       <ExtensionDialog
         trigger={extensionTrigger}
         title={$ui("Extension data deleted")}
-        intro={$ui("To recover this project as it was before deletion, go to Project → Data & recovery → Extension backups. The backup stays in this project.")}
+        intro={$ui(
+          "To recover this project as it was before deletion, go to Project → Data & recovery → Extension backups. The backup stays in this project.",
+        )}
         cancel={() => (deleteBackupPath = "")}>
         <code>{deleteBackupPath}</code>
       </ExtensionDialog>
@@ -7796,7 +7917,10 @@ function panelId(group: ShellTabGroup) {
   gap: 8px;
   font: var(--type-control);
 }
-.create-parent strong { flex: 1 1 160px; overflow-wrap: anywhere; }
+.create-parent strong {
+  flex: 1 1 160px;
+  overflow-wrap: anywhere;
+}
 .create-dialog-heading {
   display: flex;
   flex: none;
@@ -8013,5 +8137,4 @@ function panelId(group: ShellTabGroup) {
     padding: 18px;
   }
 }
-
 </style>

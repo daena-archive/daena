@@ -647,14 +647,16 @@ onMount(() => {
           disabled={!entityId}
           title={!entityId ? $ui("No entry selected") : ""}
           onclick={() => (activeTab = "mine")}
-          >{$ui("This entry")} {#if myAssets.length}· {myAssets.length}{/if}</button>
+          >{$ui("This entry")}
+          {#if myAssets.length}· {myAssets.length}{/if}</button>
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === "shared"}
           class:active={activeTab === "shared"}
           onclick={() => (activeTab = "shared")}
-          >{$ui("Shared files")} {#if sharedAssets.length}· {sharedAssets.length}{/if}</button>
+          >{$ui("Shared files")}
+          {#if sharedAssets.length}· {sharedAssets.length}{/if}</button>
         <button
           type="button"
           role="tab"
@@ -684,7 +686,9 @@ onMount(() => {
             <p class="error">{$nativeErrorText(myError)}</p>
           {:else if filteredMy.length === 0}
             <p class="empty">
-              {entityId ? $ui("No attachments on this entry. Try Shared files or Upload new.") : $ui("No entry selected.")}
+              {entityId
+                ? $ui("No attachments on this entry. Try Shared files or Upload new.")
+                : $ui("No entry selected.")}
             </p>
           {:else}
             {#each filteredMy as asset (asset.id)}
@@ -716,7 +720,9 @@ onMount(() => {
           {:else if sharedError}
             <p class="error">{$nativeErrorText(sharedError)}</p>
           {:else if filteredShared.length === 0}
-            <p class="empty">{$ui("No shared files yet. Upload a file and mark it as shared to reuse across entries.")}</p>
+            <p class="empty">
+              {$ui("No shared files yet. Upload a file and mark it as shared to reuse across entries.")}
+            </p>
           {:else}
             {#each filteredShared as asset (asset.id)}
               <button
@@ -748,7 +754,9 @@ onMount(() => {
             </div>
             <label class="share-row">
               <input type="checkbox" bind:checked={shareNew} />
-              <span>{$ui("Share with other entries")} <small>{$ui("Others can pick this file from Shared files.")}</small></span>
+              <span
+                >{$ui("Share with other entries")}
+                <small>{$ui("Others can pick this file from Shared files.")}</small></span>
             </label>
             {#if uploadError}<p class="error">{$nativeErrorText(uploadError)}</p>{/if}
             {#if pickedFileLabel}<p class="picked">{$ui("Last picked: {0}", pickedFileLabel)}</p>{/if}
@@ -799,7 +807,9 @@ onMount(() => {
             </div>
             <label class="share-row">
               <input type="checkbox" bind:checked={shareNew} />
-              <span>{$ui("Share with other entries")} <small>{$ui("Others can pick this file from Shared files.")}</small></span>
+              <span
+                >{$ui("Share with other entries")}
+                <small>{$ui("Others can pick this file from Shared files.")}</small></span>
             </label>
             {#if uploadError}<p class="error">{$nativeErrorText(uploadError)}</p>{/if}
             <div class="upload-actions upload-actions--staged">
@@ -843,7 +853,8 @@ onMount(() => {
       {#if isImageContext()}
         <div class="image-edit-section">
           <div class="image-edit-header">
-            <span class="image-edit-header-title"><ImageIcon size={14} strokeWidth={1.8} /> {$ui("Image details")}</span>
+            <span class="image-edit-header-title"
+              ><ImageIcon size={14} strokeWidth={1.8} /> {$ui("Image details")}</span>
             <span class="image-edit-header-hint">{$ui("Applied on insert")}</span>
           </div>
 
@@ -859,7 +870,8 @@ onMount(() => {
           </label>
 
           <label class="image-edit-field">
-            <span class="field-label">{$ui("Hover title")} <span class="field-badge field-badge--optional">{$ui("optional")}</span></span>
+            <span class="field-label"
+              >{$ui("Hover title")} <span class="field-badge field-badge--optional">{$ui("optional")}</span></span>
             <input
               type="text"
               placeholder={$ui("Tooltip on hover — leave empty to use alt text")}
@@ -879,7 +891,9 @@ onMount(() => {
                 aria-pressed={draftAlign === "" || draftAlign === "left"}
                 title={$ui("Align left (default)")}
                 onclick={() => (draftAlign = "left")}>
-                <AlignLeftIcon size={14} strokeWidth={1.8} /> {$ui("Left")} </button>
+                <AlignLeftIcon size={14} strokeWidth={1.8} />
+                {$ui("Left")}
+              </button>
               <button
                 type="button"
                 class="align-btn"
@@ -887,7 +901,9 @@ onMount(() => {
                 aria-pressed={draftAlign === "center"}
                 title={$ui("Center image")}
                 onclick={() => (draftAlign = "center")}>
-                <AlignCenterIcon size={14} strokeWidth={1.8} /> {$ui("Center")} </button>
+                <AlignCenterIcon size={14} strokeWidth={1.8} />
+                {$ui("Center")}
+              </button>
               <button
                 type="button"
                 class="align-btn"
@@ -895,13 +911,16 @@ onMount(() => {
                 aria-pressed={draftAlign === "right"}
                 title={$ui("Align right")}
                 onclick={() => (draftAlign = "right")}>
-                <AlignRightIcon size={14} strokeWidth={1.8} /> {$ui("Right")} </button>
+                <AlignRightIcon size={14} strokeWidth={1.8} />
+                {$ui("Right")}
+              </button>
             </div>
             <span class="field-hint">{$ui("Paragraph alignment — center is most common for standalone images.")}</span>
           </div>
 
           <div class="image-edit-dim-group">
-            <span class="field-label">{$ui("Size")} <span class="field-optional">{$ui("pixels · empty = auto")}</span></span>
+            <span class="field-label"
+              >{$ui("Size")} <span class="field-optional">{$ui("pixels · empty = auto")}</span></span>
             <div class="image-edit-dim-row">
               <label class="dim-input" class:dim-input--oversized={isWidthOversized}
                 ><span class="dim-label">{$ui("W")}</span><input
@@ -953,7 +972,12 @@ onMount(() => {
                   >{$ui("Upscaling — larger than natural")} <strong>{draftNaturalW}×{draftNaturalH}</strong>
                   {#if isWidthOversized && isHeightOversized}
                     ({draftWidth}×{draftHeight})
-                  {:else if isWidthOversized} {$ui("(width {0} > {1})", draftWidth, draftNaturalW)} {:else} {$ui("(height {0} > {1})", draftHeight, draftNaturalH)} {/if} {$ui("may look blurry.")}</span>
+                  {:else if isWidthOversized}
+                    {$ui("(width {0} > {1})", draftWidth, draftNaturalW)}
+                  {:else}
+                    {$ui("(height {0} > {1})", draftHeight, draftNaturalH)}
+                  {/if}
+                  {$ui("may look blurry.")}</span>
               </div>
             {/if}
             {#if draftNaturalW && draftNaturalH}

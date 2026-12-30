@@ -60,7 +60,10 @@ function openOnMiddleClick(event: MouseEvent, id: string) {
 <aside class:has-query={query.trim()} class="kb-sidebar" aria-label={$ui("Wiki navigation")}>
   <div class="sidebar-search">
     <Search size={14} strokeWidth={1.8} aria-hidden="true" />
-    <input bind:value={query} placeholder={$ui("Search the knowledge base")} aria-label={$ui("Search the knowledge base")} />
+    <input
+      bind:value={query}
+      placeholder={$ui("Search the knowledge base")}
+      aria-label={$ui("Search the knowledge base")} />
     {#if searching}<span class="search-dot" aria-label={$ui("Searching")}></span>{/if}
   </div>
 
@@ -89,7 +92,10 @@ function openOnMiddleClick(event: MouseEvent, id: string) {
     {/if}
 
     <section class="sidebar-section categories">
-      <h2><BookOpen size={12} strokeWidth={1.8} /> {query.trim() ? $ui("Search results") : $ui("Browse by category")}</h2>
+      <h2>
+        <BookOpen size={12} strokeWidth={1.8} />
+        {query.trim() ? $ui("Search results") : $ui("Browse by category")}
+      </h2>
       {#if groups.length === 0}
         <p class="sidebar-empty">
           {searching ? $ui("Searching…") : query.trim() ? $ui("No matching pages.") : $ui("No wiki pages yet.")}

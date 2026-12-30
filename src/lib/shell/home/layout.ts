@@ -86,7 +86,10 @@ function validLayout(layout: HomeLayout) {
     else if (section.kind === "note") {
       if (typeof section.text !== "string") return false;
     } else if (section.kind === "templates" || section.kind === "buttons") {
-      if (!Array.isArray(section.items) || !section.items.every((item) => validItem(item, section.kind === "templates")))
+      if (
+        !Array.isArray(section.items) ||
+        !section.items.every((item) => validItem(item, section.kind === "templates"))
+      )
         return false;
     } else return false;
   }

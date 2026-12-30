@@ -365,11 +365,14 @@ function onKeydown(event: KeyboardEvent) {
       <div class="body" inert={busy}>
         <p>{$ui("Project preset · Changes apply to future Profiles only.")}</p>
         {#if saving}<p>
-            {$ui("Review defaults before saving. Copied defaults are kept even if the original preset changed. Older Profiles use the current preset or fall back to field minimums and unset values. History and personal scores are excluded.")}
+            {$ui(
+              "Review defaults before saving. Copied defaults are kept even if the original preset changed. Older Profiles use the current preset or fall back to field minimums and unset values. History and personal scores are excluded.",
+            )}
           </p>{/if}
         <div class="metadata">
           <label>
-            {$ui("Name")} {$ui("(required)")}
+            {$ui("Name")}
+            {$ui("(required)")}
             <input bind:this={nameInput} aria-label={$ui("Preset name")} bind:value={name} required maxlength="80" />
           </label>
           <label>
@@ -423,11 +426,8 @@ function onKeydown(event: KeyboardEvent) {
               name += " copy";
             }}>{$ui("Save as copy")}</button>
         {/if}
-        <button
-          class="primary-button"
-          type="button"
-          disabled={busy || !valid}
-          onclick={() => saveForm()}>{busy ? $ui("Saving…") : $ui("Save preset")}</button>
+        <button class="primary-button" type="button" disabled={busy || !valid} onclick={() => saveForm()}
+          >{busy ? $ui("Saving…") : $ui("Save preset")}</button>
       </footer>
     {:else}
       <div class="body" inert={!!pending || busy}>
@@ -438,7 +438,8 @@ function onKeydown(event: KeyboardEvent) {
           placeholder={$ui("Search project presets")}
           bind:value={filter} />
         {#if savedId && onUse && presets.some((p) => p.id === savedId && !p.document.hidden)}
-          <button class="primary-button" type="button" onclick={() => usePreset(savedId)}>{$ui("Use this preset")}</button>
+          <button class="primary-button" type="button" onclick={() => usePreset(savedId)}
+            >{$ui("Use this preset")}</button>
         {/if}
         {#each managerGroups as group (group.genre ?? "")}
           <section class="genre" aria-label={group.genre ? $ui("{0} presets", group.genre) : $ui("Presets")}>
@@ -472,7 +473,8 @@ function onKeydown(event: KeyboardEvent) {
                           type="button"
                           class="quiet-button"
                           disabled={busy}
-                          onclick={() => openDraft(duplicatedProfilePreset(preset.document))}>{$ui("Duplicate")}</button>
+                          onclick={() => openDraft(duplicatedProfilePreset(preset.document))}
+                          >{$ui("Duplicate")}</button>
                         <button
                           type="button"
                           class="quiet-button"
@@ -484,8 +486,11 @@ function onKeydown(event: KeyboardEvent) {
                           <button type="button" class="quiet-button" disabled={busy} onclick={() => resetPreset(preset)}
                             >{$ui("Reset")}</button>
                         {:else}
-                          <button type="button" class="danger-button" disabled={busy} onclick={() => removePreset(preset)}
-                            >{$ui("Delete")}</button>
+                          <button
+                            type="button"
+                            class="danger-button"
+                            disabled={busy}
+                            onclick={() => removePreset(preset)}>{$ui("Delete")}</button>
                         {/if}
                       </div>
                     </details>
@@ -506,7 +511,8 @@ function onKeydown(event: KeyboardEvent) {
         <h3 id="preset-confirm-title">{pending.title}</h3>
         <p>{pending.message}</p>
         <div class="actions">
-          <button class="quiet-button" type="button" disabled={busy} onclick={() => (pending = null)}>{$ui("Cancel")}</button>
+          <button class="quiet-button" type="button" disabled={busy} onclick={() => (pending = null)}
+            >{$ui("Cancel")}</button>
           <button class="danger-button" type="button" disabled={busy} onclick={() => void runPending()}
             >{pending.confirmLabel}</button>
         </div>
@@ -673,7 +679,9 @@ ul {
   font: var(--type-control);
   text-align: end;
 }
-li:has(.preset-actions[open]) { flex-wrap: wrap; }
+li:has(.preset-actions[open]) {
+  flex-wrap: wrap;
+}
 li {
   display: flex;
   justify-content: space-between;

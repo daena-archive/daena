@@ -1279,13 +1279,35 @@ assert.match(fromMapper.target.querySelector(".pick-overlay").textContent, /-63.
 await unmount(fromMapper.component);
 // A single drawn feature stays one region on either repeated copy of the world.
 for (const offset of [-360, 0, 360]) {
-  const ring = [[170, -10], [190, -10], [190, 10], [170, 10], [170, -10]];
+  const ring = [
+    [170, -10],
+    [190, -10],
+    [190, 10],
+    [170, 10],
+    [170, -10],
+  ];
   const region = drawnRegion({ type: "Polygon", coordinates: [ring.map(([x, y]) => [x + offset, y])] });
   assert.deepEqual(region, {
     type: "MultiPolygon",
     coordinates: [
-      [[[170, -10], [180, -10], [180, 10], [170, 10], [170, -10]]],
-      [[[-180, -10], [-170, -10], [-170, 10], [-180, 10], [-180, -10]]],
+      [
+        [
+          [170, -10],
+          [180, -10],
+          [180, 10],
+          [170, 10],
+          [170, -10],
+        ],
+      ],
+      [
+        [
+          [-180, -10],
+          [-170, -10],
+          [-170, 10],
+          [-180, 10],
+          [-180, -10],
+        ],
+      ],
     ],
   });
 }
@@ -1512,12 +1534,25 @@ for (const offset of [-360, 0, 360]) {
   await click("Show layer");
   assert.ok(api.exportView().activeLayerIds.includes(layer.id));
   await click("Polygon");
-  draw().appendCoordinates([[-100, 0], [100, 0], [100, 10]].map((point) => fromLonLat(point)));
+  draw().appendCoordinates(
+    [
+      [-100, 0],
+      [100, 0],
+      [100, 10],
+    ].map((point) => fromLonLat(point)),
+  );
   draw().finishDrawing();
   await settle();
   assert.match(target.textContent, /Region not added.*180°/);
   assert.ok(draw(), "the author can immediately redraw");
-  draw().appendCoordinates([[170, -10], [190, -10], [190, 10], [170, 10]].map((point) => fromLonLat(point)));
+  draw().appendCoordinates(
+    [
+      [170, -10],
+      [190, -10],
+      [190, 10],
+      [170, 10],
+    ].map((point) => fromLonLat(point)),
+  );
   draw().finishDrawing();
   await settle();
   assert.equal(drawn.geometry.type, "MultiPolygon");
@@ -1526,10 +1561,20 @@ for (const offset of [-360, 0, 360]) {
   saved = true;
   target.querySelector(".region-name").focus();
   await settle();
-  project.listMapPins = async () => [{
-    id: "pin", entityId: "place", role: "region", label: "East Reach",
-    anchor: { kind: "provider-feature", provider: "daena-physical", featureKind: "geojson-feature", featureId: region.id },
-  }];
+  project.listMapPins = async () => [
+    {
+      id: "pin",
+      entityId: "place",
+      role: "region",
+      label: "East Reach",
+      anchor: {
+        kind: "provider-feature",
+        provider: "daena-physical",
+        featureKind: "geojson-feature",
+        featureId: region.id,
+      },
+    },
+  ];
   await click("Place");
   await dialogClick(".dialog-confirm");
   const panel = target.querySelector(".map-link-panel");

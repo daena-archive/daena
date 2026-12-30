@@ -27,7 +27,7 @@ export function attachRuler(canvas: HTMLElement, chart: Timeline, calendar: Cale
     let prior: HTMLElement | undefined;
     let lastYear = divisions.firstYear;
     for (const tick of divisions.ticks) {
-      const x = (tick.time - +start) * bounds.width / (+end - +start);
+      const x = ((tick.time - +start) * bounds.width) / (+end - +start);
       if (x < 0 || x >= bounds.width) continue;
       const label = document.createElement("span");
       label.dataset.time = String(tick.time);
@@ -37,9 +37,7 @@ export function attachRuler(canvas: HTMLElement, chart: Timeline, calendar: Cale
       if (prior) prior.style.width = left + x - parseFloat(prior.style.left) + "px";
       label.style.width = bounds.width - x + "px";
       const text = document.createElement("b");
-      text.textContent = tick.month
-        ? (showYear ? tick.year + " · " : "") + tick.month.name
-        : String(tick.year);
+      text.textContent = tick.month ? (showYear ? tick.year + " · " : "") + tick.month.name : String(tick.year);
       label.append(text);
       prior = label;
       lastYear = tick.year;

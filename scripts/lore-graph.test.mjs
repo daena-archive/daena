@@ -7,11 +7,7 @@ import cytoscape from "cytoscape";
 import { relationshipDescription } from "../packages/modules/relationship-copy.ts";
 import { appendMapAction } from "../packages/modules/map-action.ts";
 import { bindGraphNavigation } from "../packages/modules/lore/src/graph-navigation.ts";
-import {
-  connectionLabel,
-  graphCounts,
-  relationTypeLabel,
-} from "../packages/modules/lore/src/graphFilters.ts";
+import { connectionLabel, graphCounts, relationTypeLabel } from "../packages/modules/lore/src/graphFilters.ts";
 
 for (const verb of ["created", "owned"]) {
   assert.equal(connectionLabel(verb + "_by", "Nora", "Lantern", true), `Lantern · ${verb} by · Nora`);
@@ -67,7 +63,8 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     schemaLabels: { relationship: relationTypeLabel, type: (id) => id },
     messages: { loreTypes: {} },
     loreTypeLabel: (_catalog, _id, fallback) => fallback,
-    headless: ({ elements }) => (graph = cytoscape({ headless: true, layout: { name: "preset" }, elements: structuredClone(elements) })),
+    headless: ({ elements }) =>
+      (graph = cytoscape({ headless: true, layout: { name: "preset" }, elements: structuredClone(elements) })),
   };
   const program = source
     .replace(/^import .*$/gm, "")
@@ -90,7 +87,7 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     listEntities: async () => entries,
     listRelationships: async () => links,
     mapsNavigationEnabled: () => enabled,
-    listLocations: async (id) => id === "b" ? locations : [],
+    listLocations: async (id) => (id === "b" ? locations : []),
     focusEntity: async () => {
       if (!locations.length) throw Error("not-on-map");
       if (locations.length === 1) return { mapEntityId: "one", linkId: "l1" };
@@ -136,7 +133,10 @@ assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
     const pan = { ...graph.pan() };
     for (const input of root.querySelectorAll('input[type="checkbox"]')) input.click();
     assert.match(details.textContent, /0 connections/);
-    assert.deepEqual(graph.nodes().map((node) => node.position()), before);
+    assert.deepEqual(
+      graph.nodes().map((node) => node.position()),
+      before,
+    );
     assert.deepEqual(graph.pan(), pan);
     assert.equal(graph.nodes(".selected")[0].id(), "b");
     assert.match(subtitle, /0 of 2 links/);

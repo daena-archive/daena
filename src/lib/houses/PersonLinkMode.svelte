@@ -4,8 +4,10 @@ let { mode = $bindable(), disabled }: { mode: "link" | "create"; disabled: boole
 </script>
 
 <div role="group" aria-label={$ui("Person")}>
-  <button type="button" {disabled} aria-pressed={mode === "link"} onclick={() => (mode = "link")}>{$ui("Link existing")}</button>
-  <button type="button" {disabled} aria-pressed={mode === "create"} onclick={() => (mode = "create")}>{$ui("Create person")}</button>
+  <button type="button" {disabled} aria-pressed={mode === "link"} onclick={() => (mode = "link")}
+    >{$ui("Link existing")}</button>
+  <button type="button" {disabled} aria-pressed={mode === "create"} onclick={() => (mode = "create")}
+    >{$ui("Create person")}</button>
 </div>
 
 <style>
@@ -32,5 +34,7 @@ button[aria-pressed="true"] {
   color: var(--ink);
   font-weight: 700;
 }
-button:focus-visible { outline: 2px solid var(--focus-ring-strong); }
+button:focus-visible {
+  outline: 2px solid var(--focus-ring-strong);
+}
 </style>

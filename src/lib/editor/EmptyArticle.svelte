@@ -9,6 +9,12 @@ let { onEdit, editable }: { onEdit: () => void; editable: boolean } = $props();
 </div>
 
 <style>
-.empty-article { padding: 24px 0; color: var(--secondary-ink); font: var(--type-row); }
-.empty-article p { margin: 0 0 12px; }
+.empty-article {
+  padding: 24px 0;
+  color: var(--secondary-ink);
+  font: var(--type-row);
+}
+.empty-article p {
+  margin: 0 0 12px;
+}
 </style>

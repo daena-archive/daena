@@ -35,9 +35,7 @@ let {
   {#if aiEnabled && onFillAi}
     <div class="heading-actions">
       <button class="ai-action" type="button" onclick={onFillAi} disabled={aiBusy}
-        >{aiBusy
-          ? $messages.inspector.finding
-          : $messages.inspector.fillWithAi}</button>
+        >{aiBusy ? $messages.inspector.finding : $messages.inspector.fillWithAi}</button>
     </div>
   {/if}
 </div>
@@ -127,7 +125,9 @@ let {
   gap: 2px 8px;
 }
 @container details-links (max-width: 270px) {
-  .chips { grid-template-columns: 1fr; }
+  .chips {
+    grid-template-columns: 1fr;
+  }
 }
 .chip {
   justify-content: space-between;

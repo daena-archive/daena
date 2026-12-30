@@ -87,7 +87,9 @@ export function physicalOffset(value: unknown): number | null {
 }
 
 export function relativeOffsetLabel(year: number): string {
-  return t(Math.abs(year) === 1 ? "{offset} year from accepted source" : "{offset} years from accepted source", { offset: `${year >= 0 ? "+" : ""}${year}` });
+  return t(Math.abs(year) === 1 ? "{offset} year from accepted source" : "{offset} years from accepted source", {
+    offset: `${year >= 0 ? "+" : ""}${year}`,
+  });
 }
 
 export function groupForEvent(event: TimelineEvent): TimelineGroupId {

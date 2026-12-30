@@ -47,7 +47,8 @@ const problem = $derived(!busy && reviewing && proposal.trim() && validateAiProp
       {#if busy}
         <span class="sr-only" role="status" aria-live="polite"
           >{cancelling ? $ui("Cancellation requested") : progressMessage}</span>
-        <pre class="ai-proposal-output">{streamText || (cancelling ? $ui("Stopping generation…") : progressMessage)}</pre>
+        <pre class="ai-proposal-output">{streamText ||
+            (cancelling ? $ui("Stopping generation…") : progressMessage)}</pre>
       {:else}
         <textarea class="ai-proposal-editor" rows="9" bind:value={proposal} aria-label={$ui("Editable AI proposal")}
         ></textarea>

@@ -95,8 +95,15 @@ const markerKind = $derived.by(() => {
 });
 // Separate the dashed run from a solid sibling or co-parent stroke.
 const points = $derived(
-  familyPath([sourceX, sourceY], [targetX, targetY], sideways, host.cards, source, target,
-    data?.role === "direct-parent" && dash ? -10 : 0),
+  familyPath(
+    [sourceX, sourceY],
+    [targetX, targetY],
+    sideways,
+    host.cards,
+    source,
+    target,
+    data?.role === "direct-parent" && dash ? -10 : 0,
+  ),
 );
 const path = $derived("M " + points.map(([x, y]) => x + " " + y).join(" L "));
 const middle = $derived(points.length / 2);

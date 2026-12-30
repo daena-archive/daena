@@ -218,7 +218,11 @@ function statusCopy() {
     <p>{$ui("AI tools are optional. Sending project text to a remote provider requires separate permission.")}</p>
     {#if aiIndexMessage}<p role="status">{aiIndexMessage}</p>{/if}
     {#if remote && enabled}
-      {@const remoteAccessCopy = $ui("Allow {0} at {1} to receive this project's instructions, selections, snapshot changes and retrieved text.", provider.name || provider.id, "\u0000").split("\u0000")}
+      {@const remoteAccessCopy = $ui(
+        "Allow {0} at {1} to receive this project's instructions, selections, snapshot changes and retrieved text.",
+        provider.name || provider.id,
+        "\u0000",
+      ).split("\u0000")}
       <div class="sub-operation">
         <div class="split-heading">
           <div>
@@ -227,7 +231,9 @@ function statusCopy() {
               {remoteAccessCopy[0]}<bdi>{provider.endpoint}</bdi>{remoteAccessCopy[1] ?? ""}
               {$ui("The selected model is {0}.", provider.model || $ui("not yet set"))}
               {#if !messages}{$ui("Building the semantic index sends eligible passages for embedding.")}{/if}
-              {$ui("This permission excludes images. Approving another address for the same provider replaces this grant.")}
+              {$ui(
+                "This permission excludes images. Approving another address for the same provider replaces this grant.",
+              )}
             </p>
           </div>
           <span class:ok={remoteConsent} class="state-pill">{remoteConsent ? $ui("Allowed") : $ui("Not allowed")}</span>
@@ -246,10 +252,12 @@ function statusCopy() {
 
   <details>
     <summary>
-      <span><strong>{$ui("Project provider")}</strong>
-        <small>{provider.endpoint
-          ? [provider.name || provider.id, provider.model].filter(Boolean).join(" · ")
-          : $ui("Choose a connection and models for text.")}</small>
+      <span
+        ><strong>{$ui("Project provider")}</strong>
+        <small
+          >{provider.endpoint
+            ? [provider.name || provider.id, provider.model].filter(Boolean).join(" · ")
+            : $ui("Choose a connection and models for text.")}</small>
       </span>
       <ChevronRight size={16} />
     </summary>
@@ -314,7 +322,9 @@ function statusCopy() {
           </label>
           {#if messages && !canUseSchema}
             <p>
-              {$ui("Connect to check for native structured output. Daena still validates suggestions when using a JSON prompt.")}
+              {$ui(
+                "Connect to check for native structured output. Daena still validates suggestions when using a JSON prompt.",
+              )}
             </p>
           {/if}
         </div>
@@ -353,7 +363,11 @@ function statusCopy() {
             {$ui("Update automatically after saves")}
           </label>
           {#if remote}
-            <p>{$ui("Automatic updates send changed text to this provider and may incur charges. Remote consent is required.")}</p>
+            <p>
+              {$ui(
+                "Automatic updates send changed text to this provider and may incur charges. Remote consent is required.",
+              )}
+            </p>
           {/if}
           {#if indexProblem}<p>{$ui(indexProblem)}</p>{/if}
           <p role="status">
@@ -363,8 +377,13 @@ function statusCopy() {
         <div class="action-row">
           <button type="button" class="quiet-button" onclick={onAiIndexRefresh}>{$ui("Refresh")}</button>
           <button type="button" class="primary-button" disabled={updating || !!indexProblem} onclick={onAiIndexRebuild}
-            >{updating ? $ui("Building index…") : needsRetry ? $ui("Retry indexing") : $ui("Build semantic index")}</button>
-          {#if updating}<button type="button" class="quiet-button" onclick={onAiIndexCancel}>{$ui("Cancel")}</button>{/if}
+            >{updating
+              ? $ui("Building index…")
+              : needsRetry
+                ? $ui("Retry indexing")
+                : $ui("Build semantic index")}</button>
+          {#if updating}<button type="button" class="quiet-button" onclick={onAiIndexCancel}>{$ui("Cancel")}</button
+            >{/if}
         </div>
       </section>
     {/if}
@@ -372,7 +391,14 @@ function statusCopy() {
 
   <details>
     <summary>
-      <span><strong>{$ui("ComfyUI")}</strong><small>{$ui(imageProvider.enabled ? "Local image generation is on for this computer." : "Local image generation is off for this computer.")}</small></span>
+      <span
+        ><strong>{$ui("ComfyUI")}</strong><small
+          >{$ui(
+            imageProvider.enabled
+              ? "Local image generation is on for this computer."
+              : "Local image generation is off for this computer.",
+          )}</small
+        ></span>
       <ChevronRight size={16} />
     </summary>
     <div class="operation-card">
@@ -382,7 +408,9 @@ function statusCopy() {
 
   <details>
     <summary>
-      <span><strong>{$ui("Prompt templates")}</strong><small>{$ui("Edit the instructions used by AI tools.")}</small></span>
+      <span
+        ><strong>{$ui("Prompt templates")}</strong><small>{$ui("Edit the instructions used by AI tools.")}</small
+        ></span>
       <ChevronRight size={16} />
     </summary>
 
@@ -412,11 +440,14 @@ function statusCopy() {
           <div class="template-editor">
             <label class="field"
               >{$ui("Name")}
-              <input value={promptTemplateCopy($ui, selectedTemplate, "label")} onchange={(event) => renameSelected(event.currentTarget)} />
+              <input
+                value={promptTemplateCopy($ui, selectedTemplate, "label")}
+                onchange={(event) => renameSelected(event.currentTarget)} />
             </label>
             {#if renameError}<p role="alert">{$ui(renameError)}</p>{/if}
             <label class="field"
-              >{$ui("Instruction")} <textarea
+              >{$ui("Instruction")}
+              <textarea
                 rows="7"
                 value={promptTemplateCopy($ui, selectedTemplate, "instruction")}
                 oninput={(event) => updateSelected({ instruction: event.currentTarget.value })}></textarea>
@@ -426,20 +457,25 @@ function statusCopy() {
                 <input
                   type="checkbox"
                   checked={selectedTemplate.enabled !== false}
-                  onchange={(event) => updateSelected({ enabled: event.currentTarget.checked })} /> {$ui("Show in menus")} </label>
+                  onchange={(event) => updateSelected({ enabled: event.currentTarget.checked })} />
+                {$ui("Show in menus")}
+              </label>
               {#if selectedTemplate.kind === "editor"}
                 <label class="check-chip">
                   <input
                     type="checkbox"
                     checked={selectedTemplate.requiresSelection === true}
-                    onchange={(event) => updateSelected({ requiresSelection: event.currentTarget.checked })} /> {$ui("Requires a selection")} </label>
+                    onchange={(event) => updateSelected({ requiresSelection: event.currentTarget.checked })} />
+                  {$ui("Requires a selection")}
+                </label>
               {/if}
             </div>
             <div class="action-row">
               {#if selectedTemplate.bundled}
                 <button type="button" class="quiet-button" onclick={restoreSelected}>{$ui("Restore default")}</button>
               {:else}
-                <button type="button" class="quiet-button" onclick={removeSelected}><Trash2 size={14} /> {$ui("Remove")}</button>
+                <button type="button" class="quiet-button" onclick={removeSelected}
+                  ><Trash2 size={14} /> {$ui("Remove")}</button>
               {/if}
             </div>
           </div>
@@ -452,7 +488,8 @@ function statusCopy() {
         </div>
         {#if duplicateCustom}<p role="alert">{$ui(duplicateName)}</p>{/if}
         <label class="field"
-          >{$ui("Instruction")} <textarea rows="3" bind:value={customInstruction} placeholder={$ui("Write in this project's voice.")}
+          >{$ui("Instruction")}
+          <textarea rows="3" bind:value={customInstruction} placeholder={$ui("Write in this project's voice.")}
           ></textarea
           ></label>
         <button
@@ -473,17 +510,29 @@ function statusCopy() {
   font: var(--type-row);
   overflow-wrap: anywhere;
 }
-.ai-state { padding-bottom: 30px; }
-.ai-state h2 { margin: 0; font: var(--type-section); }
-.ai-state .split-heading { align-items: center; flex-wrap: wrap; }
+.ai-state {
+  padding-bottom: 30px;
+}
+.ai-state h2 {
+  margin: 0;
+  font: var(--type-section);
+}
+.ai-state .split-heading {
+  align-items: center;
+  flex-wrap: wrap;
+}
 .ai-state > p {
   margin: 12px 0 0;
   max-width: 54ch;
   color: var(--secondary-ink);
   line-height: 1.6;
 }
-.ai-state .sub-operation { margin-top: 14px; }
-details { border-bottom: 1px solid var(--line); }
+.ai-state .sub-operation {
+  margin-top: 14px;
+}
+details {
+  border-bottom: 1px solid var(--line);
+}
 summary {
   list-style: none;
   display: flex;
@@ -493,9 +542,16 @@ summary {
   padding: 20px 0;
   cursor: pointer;
 }
-summary::-webkit-details-marker { display: none; }
-summary:hover strong, summary :global(svg) { color: var(--link-ink); }
-details[open] summary :global(svg) { transform: rotate(90deg); }
+summary::-webkit-details-marker {
+  display: none;
+}
+summary:hover strong,
+summary :global(svg) {
+  color: var(--link-ink);
+}
+details[open] summary :global(svg) {
+  transform: rotate(90deg);
+}
 summary small {
   display: block;
   margin-top: 4px;
@@ -506,7 +562,8 @@ summary small {
   font-size: 12px;
   font-weight: 700;
 }
-.operation-card p, .sub-operation p {
+.operation-card p,
+.sub-operation p {
   margin: 0;
   color: var(--secondary-ink);
   font-size: 13px;

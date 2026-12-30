@@ -56,9 +56,13 @@ $effect(() => {
 {#if !ready}
   <div class="startup-actions">
     <button class="rail-button startup-primary" onclick={onCreateProject}
-      ><span class="rail-icon"><FolderPlus size={16} strokeWidth={1.8} /></span><span>{$messages.projectSwitcher.create}</span></button>
+      ><span class="rail-icon"><FolderPlus size={16} strokeWidth={1.8} /></span><span
+        >{$messages.projectSwitcher.create}</span
+      ></button>
     <button class="rail-button" onclick={onOpenProject}
-      ><span class="rail-icon"><FolderOpen size={16} strokeWidth={1.8} /></span><span>{$messages.projectSwitcher.open}</span></button>
+      ><span class="rail-icon"><FolderOpen size={16} strokeWidth={1.8} /></span><span
+        >{$messages.projectSwitcher.open}</span
+      ></button>
   </div>
   {#if recentProjects.length === 0}
     <p class="startup-hint">{$messages.projectSwitcher.hint}</p>
@@ -96,16 +100,24 @@ $effect(() => {
         ><ChevronDown size={14} strokeWidth={1.8} aria-hidden="true" /></span>
     </button>
     {#if menuOpen}
-      {#if collapsed}<button class="rail-backdrop" aria-label={$messages.projectSwitcher.closeMenu} onclick={() => onMenuChange(false)}></button
+      {#if collapsed}<button
+          class="rail-backdrop"
+          aria-label={$messages.projectSwitcher.closeMenu}
+          onclick={() => onMenuChange(false)}></button
         >{/if}
       <div class="project-menu" role="menu" data-shell-popover="project-menu">
         <button class="rail-button" role="menuitem" onclick={onCreateProject}
-          ><span class="rail-icon"><FolderPlus size={16} strokeWidth={1.8} /></span><span>{$messages.projectSwitcher.create}</span></button>
+          ><span class="rail-icon"><FolderPlus size={16} strokeWidth={1.8} /></span><span
+            >{$messages.projectSwitcher.create}</span
+          ></button>
         <button class="rail-button" role="menuitem" onclick={onOpenProject}
-          ><span class="rail-icon"><FolderOpen size={16} strokeWidth={1.8} /></span><span>{$messages.projectSwitcher.openAnother}</span
+          ><span class="rail-icon"><FolderOpen size={16} strokeWidth={1.8} /></span><span
+            >{$messages.projectSwitcher.openAnother}</span
           ></button>
         <button class="rail-button" role="menuitem" onclick={onCloseProject}
-          ><span class="rail-icon"><LogOut size={16} strokeWidth={1.8} /></span><span>{$messages.projectSwitcher.close}</span></button>
+          ><span class="rail-icon"><LogOut size={16} strokeWidth={1.8} /></span><span
+            >{$messages.projectSwitcher.close}</span
+          ></button>
       </div>
     {/if}
   </div>

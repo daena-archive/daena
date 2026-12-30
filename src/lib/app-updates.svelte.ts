@@ -48,7 +48,9 @@ export class AppUpdates {
   notice = $state("");
   installing = $state(false);
   installError = $state<"interrupted" | "otherInstance" | "handoff" | "">("");
-  transfer = $state<"idle" | "running" | "cancelling" | "cancelled" | "network" | "verification" | "missing" | "stale" | "verified">("idle");
+  transfer = $state<
+    "idle" | "running" | "cancelling" | "cancelled" | "network" | "verification" | "missing" | "stale" | "verified"
+  >("idle");
   progress = $state<DownloadProgress | null>(null);
   locked = $derived(this.transfer === "running" || this.transfer === "cancelling" || this.transfer === "verified");
   private attempt = 0;

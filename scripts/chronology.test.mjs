@@ -13,7 +13,12 @@ import { normalizeCalendarDefinition, partsToCalendarDate } from "../packages/mo
 assert.match(chronologyRangeError({ startsAt: "2025-1-1", endsAt: "2024-1-1" }), /End date/);
 for (const endsAt of ["2025-1-1", "2026-1-1", ""])
   assert.equal(chronologyRangeError({ startsAt: "2025-1-1", endsAt }), "");
-for (const [startsAt, endsAt] of [["2026-2-28", "2025"], ["2026-2", "2026-1"], ["-44", "-45"], ["2026-1-2T12", "2026-1-2T11"]])
+for (const [startsAt, endsAt] of [
+  ["2026-2-28", "2025"],
+  ["2026-2", "2026-1"],
+  ["-44", "-45"],
+  ["2026-1-2T12", "2026-1-2T11"],
+])
   assert.match(chronologyRangeError({ startsAt, endsAt }), /End date/);
 for (const endsAt of ["2026", "2026-2", "2026-2-28", "2026-2-28T15"])
   assert.equal(chronologyRangeError({ startsAt: "2026-2-28T15:30", endsAt }), "");

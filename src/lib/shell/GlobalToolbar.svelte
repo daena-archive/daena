@@ -62,7 +62,10 @@ let {
         <button
           class="switch-group"
           type="button"
-          aria-label={$ui(foldedCount === 1 ? "Switch to other side ({0} tab)" : "Switch to other side ({0} tabs)", foldedCount)}
+          aria-label={$ui(
+            foldedCount === 1 ? "Switch to other side ({0} tab)" : "Switch to other side ({0} tabs)",
+            foldedCount,
+          )}
           title={$ui("Switch to other side")}
           onclick={onSwitchGroup}><Columns2 size={15} aria-hidden="true" />{foldedCount}</button>
       {/if}

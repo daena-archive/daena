@@ -293,7 +293,11 @@ function openEntity(event: MouseEvent) {
     data-entity-id={id}
     data-is-custom={custom ? "true" : undefined}
     title={status}
-    aria-label={archived ? $ui("{0} · Archived", label) : missing && custom ? $ui("{0} · Missing entry", label) : undefined}
+    aria-label={archived
+      ? $ui("{0} · Archived", label)
+      : missing && custom
+        ? $ui("{0} · Missing entry", label)
+        : undefined}
     onclick={openEntity}
     onauxclick={openEntity}>
     {#if custom}

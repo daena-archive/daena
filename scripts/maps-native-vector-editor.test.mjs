@@ -14,16 +14,32 @@ import {
 import { lonLatToEquirectangular } from "../src/lib/maps/physical/equirectangular.ts";
 
 const corners = (type, coordinates) => featureVertexCount({ geometry: { type, coordinates } });
-const square = [[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]];
-const hole = [[1, 1], [2, 2], [2, 1], [1, 1]];
+const square = [
+  [0, 0],
+  [4, 0],
+  [4, 4],
+  [0, 4],
+  [0, 0],
+];
+const hole = [
+  [1, 1],
+  [2, 2],
+  [2, 1],
+  [1, 1],
+];
 assert.equal(corners("Polygon", [square]), 4);
 assert.equal(corners("Polygon", [square, hole]), 7);
 assert.equal(corners("MultiPolygon", [[square, hole], [square]]), 11);
 assert.equal(corners("LineString", square), 5);
 assert.equal(corners("MultiLineString", [square, hole]), 9);
 assert.equal(corners("Point", [1, 2, 3]), 1);
-assert.equal(corners("MultiPoint", [[1, 2], [3, 4]]), 2);
-
+assert.equal(
+  corners("MultiPoint", [
+    [1, 2],
+    [3, 4],
+  ]),
+  2,
+);
 
 const menus = readFileSync(new URL("../src/lib/maps/MapCreationOptions.svelte", import.meta.url), "utf8");
 assert.match(menus, /provider: "canvas"[\s\S]*?New canvas/);

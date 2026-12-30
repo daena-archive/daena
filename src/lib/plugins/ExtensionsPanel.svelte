@@ -145,7 +145,8 @@ async function openLink(url: string) {
   <header>
     <ProjectSectionHeading title={$ui("Extensions")} />
     <button class:primary={section !== "Discover" || !firstVisit} onclick={actions.installFromPicker} disabled={busy}>
-      <FileUp size={16} aria-hidden="true" /> {$ui("Install from file")}
+      <FileUp size={16} aria-hidden="true" />
+      {$ui("Install from file")}
     </button>
   </header>
   <div class="sections" role="group" aria-label={$ui("Extension views")}>
@@ -161,7 +162,11 @@ async function openLink(url: string) {
   <div role="status" aria-atomic="true">
     {#if installing || adminBusy || pluginActionId}
       <p class="note">
-        {installing ? $ui("Checking package…") : pluginActionId ? $ui("Updating extension…") : $ui("Loading extensions…")}
+        {installing
+          ? $ui("Checking package…")
+          : pluginActionId
+            ? $ui("Updating extension…")
+            : $ui("Loading extensions…")}
       </p>
     {:else if extensionNotice}
       <p class="note" class:warning={extensionNotice.error}>{extensionNotice.message}</p>
@@ -171,7 +176,9 @@ async function openLink(url: string) {
     {#if adminPlugins && missingPlugins.length}
       <section class="missing" aria-label={$ui("Missing extensions")}>
         <h3>{$ui("Missing extensions")}</h3>
-        <p>{$ui("This project uses versions that aren’t installed in your profile. Your project data is preserved.")}</p>
+        <p>
+          {$ui("This project uses versions that aren’t installed in your profile. Your project data is preserved.")}
+        </p>
         {#each missingPlugins as missing (missing.id)}
           {@const listing = registryCatalog.find((entry) => entry.id === missing.id)}
           {@const name = listing?.name || missing.id}
@@ -187,14 +194,16 @@ async function openLink(url: string) {
                   aria-label={$ui("Review {0} {1} from Discover", name, missing.version)}
                   disabled={busy || registryBusy}
                   onclick={() => actions.installFromCatalog(listing)}>
-                  <ShieldCheck size={15} aria-hidden="true" /> {$ui("Review v{0}", missing.version)}
+                  <ShieldCheck size={15} aria-hidden="true" />
+                  {$ui("Review v{0}", missing.version)}
                 </button>
               {/if}
               <button
                 aria-label={$ui("Install {0} {1} from file", name, missing.version)}
                 disabled={busy}
                 onclick={actions.installFromPicker}>
-                <FileUp size={15} aria-hidden="true" /> {$ui("Install from file")}
+                <FileUp size={15} aria-hidden="true" />
+                {$ui("Install from file")}
               </button>
             </div>
           </div>
@@ -213,19 +222,23 @@ async function openLink(url: string) {
       </label>
       <label class="select"
         ><select aria-label={$ui("Filter by project state")} bind:value={stateFilter}>
-          <option value="">{$ui("All states")}</option><option value="enabled">{$ui("Enabled")}</option><option value="disabled"
-            >{$ui("Disabled")}</option>
+          <option value="">{$ui("All states")}</option><option value="enabled">{$ui("Enabled")}</option><option
+            value="disabled">{$ui("Disabled")}</option>
         </select><ChevronDown size={15} aria-hidden="true" /></label>
       <label class="select"
         ><select aria-label={$ui("Filter by origin")} bind:value={origin}>
-          <option value="">{$ui("All origins")}</option><option value="bundled">{$ui("Included with Daena")}</option><option
-            value="installed">{$ui("Profile installs")}</option>
+          <option value="">{$ui("All origins")}</option><option value="bundled">{$ui("Included with Daena")}</option
+          ><option value="installed">{$ui("Profile installs")}</option>
         </select><ChevronDown size={15} aria-hidden="true" /></label>
     </div>
     {#if adminPlugins}
       <div class="row results">
         <span role="status"
-          >{$ui(plugins.length === 1 ? "{0} of {1} extension" : "{0} of {1} extensions", filtered.length, plugins.length)}</span>
+          >{$ui(
+            plugins.length === 1 ? "{0} of {1} extension" : "{0} of {1} extensions",
+            filtered.length,
+            plugins.length,
+          )}</span>
         {#if query || stateFilter || origin}
           <button
             class="link"
@@ -249,8 +262,10 @@ async function openLink(url: string) {
               <div class="copy">
                 <div class="line">
                   <h3>{plugin.name}</h3>
-                  <span class="version-label">v{missingSelection ? plugin.version : (plugin.selectedVersion ?? plugin.version)}</span>
-                  {#if plugin.stability && plugin.stability !== "stable"}<span class="badge">{$ui(plugin.stability)}</span
+                  <span class="version-label"
+                    >v{missingSelection ? plugin.version : (plugin.selectedVersion ?? plugin.version)}</span>
+                  {#if plugin.stability && plugin.stability !== "stable"}<span class="badge"
+                      >{$ui(plugin.stability)}</span
                     >{/if}
                 </div>
                 <p>{plugin.publisher} · {bundled ? $ui("Included with Daena") : $ui("Installed in profile")}</p>
@@ -260,7 +275,8 @@ async function openLink(url: string) {
                     disabled={busy}
                     aria-label={$ui("Review update to {0} for {1}", update.version, plugin.name)}
                     onclick={() => actions.previewUpgrade(plugin, update.version)}>
-                    <ArrowUpCircle size={14} aria-hidden="true" /> {$ui("Review update to {0}", update.version)}
+                    <ArrowUpCircle size={14} aria-hidden="true" />
+                    {$ui("Review update to {0}", update.version)}
                   </button>
                 {/if}
               </div>
@@ -282,7 +298,8 @@ async function openLink(url: string) {
                 aria-expanded={expanded}
                 aria-label={$ui("Manage {0}", plugin.name)}
                 onclick={() => (managing = expanded ? null : plugin.id)}>
-                {$ui("Manage")} <ChevronDown size={15} aria-hidden="true" />
+                {$ui("Manage")}
+                <ChevronDown size={15} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -307,7 +324,10 @@ async function openLink(url: string) {
               </p>
               <p>{plugin.lifecycle.lastError ? $nativeErrorText(plugin.lifecycle.lastError) : ""}</p>
               {#if plugin.lifecycle.state === "quarantined"}
-                <button disabled={busy} aria-label={$ui("Retry {0}", plugin.name)} onclick={() => actions.retryPlugin(plugin)}
+                <button
+                  disabled={busy}
+                  aria-label={$ui("Retry {0}", plugin.name)}
+                  onclick={() => actions.retryPlugin(plugin)}
                   ><RefreshCw size={15} aria-hidden="true" /> {$ui("Retry")}</button>
               {/if}
             </div>
@@ -334,16 +354,34 @@ async function openLink(url: string) {
                 {dependencies.join(" → ") ||
                   (plugin.dependencyState.resolved
                     ? $ui("None")
-                    : (plugin.dependencyState.error ? $nativeErrorText(plugin.dependencyState.error) : ""))}
+                    : plugin.dependencyState.error
+                      ? $nativeErrorText(plugin.dependencyState.error)
+                      : "")}
               </p>
               <details>
                 <summary aria-label={$ui("Technical details for {0}", plugin.name)}>{$ui("Technical details")}</summary>
-                <p>{$ui("{0} · {1} · Host API {2} · Data format {3}", plugin.id, $ui(plugin.kind), plugin.hostApi, plugin.dataVersion)}</p>
+                <p>
+                  {$ui(
+                    "{0} · {1} · Host API {2} · Data format {3}",
+                    plugin.id,
+                    $ui(plugin.kind),
+                    plugin.hostApi,
+                    plugin.dataVersion,
+                  )}
+                </p>
                 {#if plugin.namespaces.length}<p>{$ui("Namespaces · {0}", plugin.namespaces.join(", "))}</p>{/if}
-                {#each plugin.services.provides as service}<p>{$ui("Provides {0}@{1}", service.name, service.major)}</p>{/each}
-                {#each plugin.services.consumes as service}<p>{$ui("Uses {0}@{1}", service.name, service.major)}</p>{/each}
-                {#each plugin.events.publishes as event}<p>{$ui("Publishes {0}@{1}", event.name, event.version)}</p>{/each}
-                {#each plugin.events.subscribes as event}<p>{$ui("Subscribes to {0}@{1}", event.name, event.version)}</p>{/each}
+                {#each plugin.services.provides as service}<p>
+                    {$ui("Provides {0}@{1}", service.name, service.major)}
+                  </p>{/each}
+                {#each plugin.services.consumes as service}<p>
+                    {$ui("Uses {0}@{1}", service.name, service.major)}
+                  </p>{/each}
+                {#each plugin.events.publishes as event}<p>
+                    {$ui("Publishes {0}@{1}", event.name, event.version)}
+                  </p>{/each}
+                {#each plugin.events.subscribes as event}<p>
+                    {$ui("Subscribes to {0}@{1}", event.name, event.version)}
+                  </p>{/each}
                 {#each plugin.migrations as migration}
                   <p>
                     {$ui(
@@ -358,7 +396,9 @@ async function openLink(url: string) {
               {#if plugin.distribution.canUninstall}
                 <p>
                   {plugin.enabled
-                    ? $ui("Uninstalling removes code from your profile and keeps project data. Disable this extension to remove the selected version.")
+                    ? $ui(
+                        "Uninstalling removes code from your profile and keeps project data. Disable this extension to remove the selected version.",
+                      )
                     : $ui("Uninstalling removes code from your profile and keeps project data.")}
                 </p>
               {/if}
@@ -367,7 +407,9 @@ async function openLink(url: string) {
                   <div class="identity">
                     <strong>{v.isSelected ? $ui("{0} · Selected", v.version) : v.version}</strong>
                     {#if v.rollbackBlockedByMigration}
-                      <p>{$ui("Data migrated. Go to Data & recovery → Extension backups to restore a separate project.")}</p>
+                      <p>
+                        {$ui("Data migrated. Go to Data & recovery → Extension backups to restore a separate project.")}
+                      </p>
                     {/if}
                     {#if !v.bundled}
                       <p>{v.signed ? $ui("Signed") : $ui("Unsigned")} · {installedAtLabel(v.installedAt)}</p>
@@ -399,7 +441,9 @@ async function openLink(url: string) {
               <div class="removal">
                 <h4>{$ui("Project data")}</h4>
                 <p>
-                  {$ui("Deleting data leaves the extension installed and disabled. Find the backup in Data & recovery → Extension backups.")}
+                  {$ui(
+                    "Deleting data leaves the extension installed and disabled. Find the backup in Data & recovery → Extension backups.",
+                  )}
                 </p>
                 {#if plugin.enabled}<p>{$ui("Disable the extension before deleting its data.")}</p>
                 {:else}
@@ -415,7 +459,9 @@ async function openLink(url: string) {
           {/if}
         </article>
       {:else}
-        <p class="note">{plugins.length ? $ui("No extensions match these filters.") : $ui("No extensions installed.")}</p>
+        <p class="note">
+          {plugins.length ? $ui("No extensions match these filters.") : $ui("No extensions installed.")}
+        </p>
       {/each}
     {/if}
   {:else if section === "Discover"}
@@ -486,7 +532,9 @@ async function openLink(url: string) {
           {$ui("Check GitHub when you open Discover, at most once every 24 hours across all projects on this device.")}
         </p>
         {#if refresh.storageError}
-          <p role="alert" class="note warning">{$ui("Could not save this preference. Automatic refresh is off for this session.")}</p>
+          <p role="alert" class="note warning">
+            {$ui("Could not save this preference. Automatic refresh is off for this session.")}
+          </p>
         {/if}
       </div>
     </div>
@@ -512,7 +560,10 @@ async function openLink(url: string) {
             <p>
               {entry.downloads == null
                 ? $ui("GitHub downloads unknown")
-                : $ui(entry.downloads === 1 ? "{0} GitHub download" : "{0} GitHub downloads", entry.downloads.toLocaleString())} ·
+                : $ui(
+                    entry.downloads === 1 ? "{0} GitHub download" : "{0} GitHub downloads",
+                    entry.downloads.toLocaleString(),
+                  )} ·
               {entry.compatible == null
                 ? $ui("Compatibility checked during review")
                 : entry.compatible
@@ -550,13 +601,15 @@ async function openLink(url: string) {
               class="link"
               aria-label={$ui("Source for {0} on GitHub", entry.name)}
               onclick={() => openLink(links.source)}>
-              {$ui("Source")} <ExternalLink size={13} aria-hidden="true" />
+              {$ui("Source")}
+              <ExternalLink size={13} aria-hidden="true" />
             </button>
             <button
               class="link"
               aria-label={$ui("Release for {0} on GitHub", entry.name)}
               onclick={() => openLink(links.release)}>
-              {$ui("Release")} <ExternalLink size={13} aria-hidden="true" />
+              {$ui("Release")}
+              <ExternalLink size={13} aria-hidden="true" />
             </button>
           </div>
         {/if}
@@ -690,7 +743,9 @@ button[aria-disabled="true"] {
   border-color: transparent;
   background: transparent;
 }
-.sections button:hover { background: var(--surface-muted); }
+.sections button:hover {
+  background: var(--surface-muted);
+}
 .sections [aria-pressed="true"] {
   color: var(--action-ink);
   background: var(--action-bg);
@@ -718,7 +773,9 @@ button[aria-disabled="true"] {
 }
 .intro h3 {
   max-width: 100%;
-  font: 500 24px/1.25 Georgia, serif;
+  font:
+    500 24px/1.25 Georgia,
+    serif;
 }
 .intro .row > p {
   max-width: min(100%, 46ch);
@@ -767,7 +824,9 @@ button[aria-disabled="true"] {
   }
 }
 @keyframes spin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 .count {
   display: inline-grid;

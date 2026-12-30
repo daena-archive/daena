@@ -125,10 +125,12 @@ function step(field: ProfileComponent, delta: number) {
               {/if}
             </div>
             {#if field.kind === "derived" && inputs(field)}
-              <small class="inputs">{field.override === undefined ? $ui("Uses {0}", inputs(field)) : inputs(field)}</small>
+              <small class="inputs"
+                >{field.override === undefined ? $ui("Uses {0}", inputs(field)) : inputs(field)}</small>
             {/if}
             {#if field.kind === "derived" || readonly}
-              <output aria-label={field.name}>{formatProfileValue(field, evaluated.get(field.id)) || $ui("Unset")}</output>
+              <output aria-label={field.name}
+                >{formatProfileValue(field, evaluated.get(field.id)) || $ui("Unset")}</output>
             {:else if value.type === "number"}
               <div class="step">
                 <button type="button" aria-label={$ui("Decrease {0}", field.name)} onclick={() => step(field, -1)}
@@ -167,7 +169,8 @@ function step(field: ProfileComponent, delta: number) {
                     type: "boolean",
                     value: e.currentTarget.value === "" ? null : e.currentTarget.value === "true",
                   })}>
-                <option value="">{$ui("Unset")}</option><option value="true">{$ui("Yes")}</option><option value="false">{$ui("No")}</option>
+                <option value="">{$ui("Unset")}</option><option value="true">{$ui("Yes")}</option><option value="false"
+                  >{$ui("No")}</option>
               </select>
             {:else if value.type === "rank" || value.type === "enum"}
               <select

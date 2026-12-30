@@ -17,7 +17,8 @@ import type {
 } from "./types.ts";
 
 type Translate = (source: string, values?: Record<string, string | number>) => string;
-const english: Translate = (source, values) => source.replace(/\{(\w+)\}/g, (match, key) => String(values?.[key] ?? match));
+const english: Translate = (source, values) =>
+  source.replace(/\{(\w+)\}/g, (match, key) => String(values?.[key] ?? match));
 
 const STATUS_LABEL: Record<GrammarStatus, string> = {
   unconfigured: "Not configured",
@@ -40,10 +41,16 @@ function join(parts: (string | undefined)[]) {
   return parts.filter(Boolean).join(" · ");
 }
 
-export function summarizeSystem(systemId: GrammarSystemId, record: GrammarSystemRecord | undefined, translate: Translate = english): string {
+export function summarizeSystem(
+  systemId: GrammarSystemId,
+  record: GrammarSystemRecord | undefined,
+  translate: Translate = english,
+): string {
   if (!record || record.status === "unconfigured") return translate(STATUS_LABEL.unconfigured);
   if (record.status === "not-used") {
-    return record.notes ? `${translate(STATUS_LABEL["not-used"])} · ${record.notes}` : translate(STATUS_LABEL["not-used"]);
+    return record.notes
+      ? `${translate(STATUS_LABEL["not-used"])} · ${record.notes}`
+      : translate(STATUS_LABEL["not-used"]);
   }
   const choice = summarizeChoice(systemId, record.config);
   if (choice) return choice;
@@ -59,13 +66,16 @@ export function summarizeSystem(systemId: GrammarSystemId, record: GrammarSystem
     case "nouns.number": {
       const value = config as NumberConfig;
       return (
-        join([labels(value.categories), value.markingStrategies?.[0]?.replaceAll("-", " ")]) || translate(STATUS_LABEL.configured)
+        join([labels(value.categories), value.markingStrategies?.[0]?.replaceAll("-", " ")]) ||
+        translate(STATUS_LABEL.configured)
       );
     }
     case "nouns.case": {
       const value = config as CaseConfig;
       const count = value.cases?.length ?? 0;
-      return count ? translate(count === 1 ? "{count} case" : "{count} cases", { count }) : translate(STATUS_LABEL.configured);
+      return count
+        ? translate(count === 1 ? "{count} case" : "{count} cases", { count })
+        : translate(STATUS_LABEL.configured);
     }
     case "nouns.classes": {
       const value = config as NounClassesConfig;
@@ -100,13 +110,23 @@ export function sectionCardSummary(
   const section = grammarSectionDescriptor(sectionId)!;
   if (sectionId === "agreement") {
     if (index.sectionStates.get("agreement")?.value.recordKind === "section-state") {
-      return { id: sectionId, label: section.label, detail: translate("Not used"), configured: 0, notUsed: 1, total: 0 };
+      return {
+        id: sectionId,
+        label: section.label,
+        detail: translate("Not used"),
+        configured: 0,
+        notUsed: 1,
+        total: 0,
+      };
     }
     const count = index.agreements.length;
     return {
       id: sectionId,
       label: section.label,
-      detail: count === 0 ? translate("None configured") : translate(count === 1 ? "{count} system configured" : "{count} systems configured", { count }),
+      detail:
+        count === 0
+          ? translate("None configured")
+          : translate(count === 1 ? "{count} system configured" : "{count} systems configured", { count }),
       configured: count,
       notUsed: 0,
       total: count,
@@ -117,7 +137,10 @@ export function sectionCardSummary(
     return {
       id: sectionId,
       label: section.label,
-      detail: count === 0 ? translate("No custom rules") : translate(count === 1 ? "{count} custom rule" : "{count} custom rules", { count }),
+      detail:
+        count === 0
+          ? translate("No custom rules")
+          : translate(count === 1 ? "{count} custom rule" : "{count} custom rules", { count }),
       configured: count,
       notUsed: 0,
       total: count,
@@ -139,7 +162,9 @@ export function sectionCardSummary(
         ? translate("None configured")
         : configured === 0
           ? translate("{count} not used", { count: notUsed })
-          : translate(configured === 1 ? "{count} system configured" : "{count} systems configured", { count: configured }),
+          : translate(configured === 1 ? "{count} system configured" : "{count} systems configured", {
+              count: configured,
+            }),
     configured,
     notUsed,
     total: systems.length,
@@ -152,7 +177,9 @@ export function grammarGlance(index: IndexedGrammar, translate: Translate = engl
   const row = (systemId: GrammarSystemId, label: string): GlanceRow => {
     const record = index.systems.get(systemId)?.value;
     const value =
-      record?.recordKind === "system" ? summarizeSystem(systemId, record, translate) : translate(grammarStatusLabel("unconfigured"));
+      record?.recordKind === "system"
+        ? summarizeSystem(systemId, record, translate)
+        : translate(grammarStatusLabel("unconfigured"));
     return { label, value };
   };
   return [
@@ -170,7 +197,11 @@ function matches(haystack: string, needle: string) {
   return haystack.toLowerCase().includes(needle);
 }
 
-export function searchGrammar(query: string, index: IndexedGrammar, translate: Translate = english): GrammarSearchHit[] {
+export function searchGrammar(
+  query: string,
+  index: IndexedGrammar,
+  translate: Translate = english,
+): GrammarSearchHit[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
   const hits: GrammarSearchHit[] = [];
@@ -178,7 +209,14 @@ export function searchGrammar(query: string, index: IndexedGrammar, translate: T
     const record = index.systems.get(system.id)?.value;
     const status = systemStatus(index, system.id);
     const summary = record?.recordKind === "system" ? summarizeSystem(system.id, record) : grammarStatusLabel(status);
-    const blob = [system.label, system.hint, translate(system.label), translate(system.hint), system.searchAliases.join(" "), summary].join("\n");
+    const blob = [
+      system.label,
+      system.hint,
+      translate(system.label),
+      translate(system.hint),
+      system.searchAliases.join(" "),
+      summary,
+    ].join("\n");
     if (matches(blob, needle)) {
       hits.push({
         kind: "system",

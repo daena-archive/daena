@@ -296,7 +296,8 @@ function removeTime() {
     </div>
   {:else}
     {#if !canTime}
-      <small id={hintId} class="precision-hint">{$ui("Year or year and month are enough. Time needs a full date.")}</small>
+      <small id={hintId} class="precision-hint"
+        >{$ui("Year or year and month are enough. Time needs a full date.")}</small>
     {/if}
     <button
       type="button"
@@ -331,9 +332,16 @@ function removeTime() {
   background: var(--surface-muted);
   overflow: visible;
 }
-.precision-hint { color: var(--secondary-ink); font: var(--type-secondary); }
-.date-editor:has([role="alert"]) { border-color: var(--danger); }
-.date-editor [role="alert"] { color: var(--danger); }
+.precision-hint {
+  color: var(--secondary-ink);
+  font: var(--type-secondary);
+}
+.date-editor:has([role="alert"]) {
+  border-color: var(--danger);
+}
+.date-editor [role="alert"] {
+  color: var(--danger);
+}
 .date-editor-head {
   display: flex;
   align-items: center;

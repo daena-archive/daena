@@ -140,7 +140,9 @@ let rerootCandidate = $state<{ id: string; name: string } | null>(null);
 let truncationLowerBound = $state(0);
 let recentMenu = $state<{ id: string; name: string }[]>([]);
 let secondaryField = $state(DEFAULT_SECONDARY_FIELD);
-let secondaryFields = $state<{ key: string; label: string }[]>([{ key: DEFAULT_SECONDARY_FIELD, label: $ui("Occupation") }]);
+let secondaryFields = $state<{ key: string; label: string }[]>([
+  { key: DEFAULT_SECONDARY_FIELD, label: $ui("Occupation") },
+]);
 let limits = $state<TreeLimits>(readTreeLimits());
 let settingsOpen = $state(false);
 let settingsEl = $state<HTMLElement | null>(null);
@@ -1099,8 +1101,8 @@ function applyRelationshipDelete(id: string) {
   onkeydown={onSurfaceKeydown}>
   <WorkspaceHeader title={workspaceTitle ?? $ui("Houses")} description={subtitle} {nav} />
   {#if rootId}
-  <div class="family-topbar" role="banner">
-    <div class="family-topbar-main">
+    <div class="family-topbar" role="banner">
+      <div class="family-topbar-main">
         <button
           type="button"
           class="family-topbar-back"
@@ -1109,16 +1111,23 @@ function applyRelationshipDelete(id: string) {
           title={$ui("Back to people and houses")}>
           <ArrowLeft size={15} strokeWidth={1.8} aria-hidden="true" />
         </button>
-      <span class="family-mark" aria-hidden="true"><UsersRound size={16} strokeWidth={1.8} /></span>
-      <div class="family-copy">
-        <strong>{houseId ? houseName || $ui("House") : rootId ? (people.get(rootId)?.name ?? $ui("Houses")) : $ui("Houses")}</strong>
-        <small title={subtitle}>{subtitle}</small>
+        <span class="family-mark" aria-hidden="true"><UsersRound size={16} strokeWidth={1.8} /></span>
+        <div class="family-copy">
+          <strong
+            >{houseId
+              ? houseName || $ui("House")
+              : rootId
+                ? (people.get(rootId)?.name ?? $ui("Houses"))
+                : $ui("Houses")}</strong>
+          <small title={subtitle}>{subtitle}</small>
+        </div>
+        {#if loading && positioned}
+          <span class="topbar-busy" aria-live="polite" aria-label={$ui("Updating family tree")}>
+            <span class="busy-dot" aria-hidden="true"></span>
+            {$ui("Updating…")}
+          </span>
+        {/if}
       </div>
-      {#if loading && positioned}
-        <span class="topbar-busy" aria-live="polite" aria-label={$ui("Updating family tree")}>
-          <span class="busy-dot" aria-hidden="true"></span> {$ui("Updating…")} </span>
-      {/if}
-    </div>
       <div class="family-topbar-actions" role="toolbar" aria-label={$ui("Tree view actions")}>
         <div class="toolbar-group" role="group" aria-label={$ui("Navigation")}>
           {#if houseId}
@@ -1134,11 +1143,15 @@ function applyRelationshipDelete(id: string) {
         </div>
         <div class="toolbar-group" role="group" aria-label={$ui("View")}>
           <button type="button" class="workspace-topbar-action" onclick={fitView} title={$ui("Fit to view")}>
-            <Maximize2 size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Fit")} </button>
+            <Maximize2 size={14} strokeWidth={1.8} aria-hidden="true" />
+            {$ui("Fit")}
+          </button>
         </div>
         <div class="toolbar-group" role="group" aria-label={$ui("Expansion")}>
           <button type="button" class="workspace-topbar-action" onclick={resetView} title={$ui("Reset branches")}>
-            <RotateCcw size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Reset")} </button>
+            <RotateCcw size={14} strokeWidth={1.8} aria-hidden="true" />
+            {$ui("Reset")}
+          </button>
         </div>
         <div class="settings" bind:this={settingsEl}>
           <button
@@ -1180,7 +1193,8 @@ function applyRelationshipDelete(id: string) {
                     <span>{$ui("Secondary")}</span>
                     <select aria-label={$ui("Secondary field")} value={secondaryField} onchange={onSecondaryChange}>
                       {#each secondaryFields as field (field.key)}
-                        <option value={field.key}>{$manifestText("daena.lore", "field", field.key, field.label)}</option>
+                        <option value={field.key}
+                          >{$manifestText("daena.lore", "field", field.key, field.label)}</option>
                       {/each}
                     </select>
                   </label>
@@ -1235,7 +1249,9 @@ function applyRelationshipDelete(id: string) {
                 <div class="settings-footnote">
                   {#if !houseId}
                     <small
-                      >{$ui("Partners and siblings are included with each visible person. Raising the cap keeps more of the neighborhood in view.")}</small>
+                      >{$ui(
+                        "Partners and siblings are included with each visible person. Raising the cap keeps more of the neighborhood in view.",
+                      )}</small>
                   {:else}
                     <small>{TREE_SCOPES.membersOnly.description}</small>
                     <small>{TREE_SCOPES.membersPlusImmediateFamily.description}</small>
@@ -1245,9 +1261,10 @@ function applyRelationshipDelete(id: string) {
                   {/if}
                   {#if truncated}
                     <small
-                      >{$ui("Relationship query truncated — counts show a lower bound ({0}).", truncationLowerBound
-                        ? `${truncationLowerBound}+`
-                        : "99+")}</small>
+                      >{$ui(
+                        "Relationship query truncated — counts show a lower bound ({0}).",
+                        truncationLowerBound ? `${truncationLowerBound}+` : "99+",
+                      )}</small>
                   {/if}
                 </div>
                 {#if warnings.length > 0}
@@ -1256,7 +1273,9 @@ function applyRelationshipDelete(id: string) {
                       type="button"
                       class="quiet-button ghost small"
                       aria-expanded={warningsOpen}
-                      onclick={() => (warningsOpen = !warningsOpen)}> {$ui(warnings.length === 1 ? "{0} data warning" : "{0} data warnings", warnings.length)} </button>
+                      onclick={() => (warningsOpen = !warningsOpen)}>
+                      {$ui(warnings.length === 1 ? "{0} data warning" : "{0} data warnings", warnings.length)}
+                    </button>
                     {#if warningsOpen}
                       <ul class="warnings-list" aria-label={$ui("Tree data warnings")}>
                         {#each warnings as warning, index (`${warning.relationshipId ?? warning.entityId ?? "w"}-${index}`)}
@@ -1271,10 +1290,14 @@ function applyRelationshipDelete(id: string) {
           {/if}
         </div>
       </div>
-  </div>
+    </div>
     <div class="family-subbar" role="toolbar" aria-label={$ui("Tree legend")}>
       <div class="subbar-legend" id="tree-legend">
-        <span class="legend-swatch solid"></span> {$ui("Parent")} <span class="legend-swatch dash-adopt"></span> {$ui("Adoptive")} <span class="legend-swatch double"></span> {$ui("Partner")} {#if houseId}
+        <span class="legend-swatch solid"></span>
+        {$ui("Parent")} <span class="legend-swatch dash-adopt"></span>
+        {$ui("Adoptive")} <span class="legend-swatch double"></span>
+        {$ui("Partner")}
+        {#if houseId}
           <span class="legend-sep" aria-hidden="true">·</span>
           <span>{TREE_LEGEND.member}</span>
           {#if houseScope === TREE_SCOPES.membersPlusImmediateFamily.id}
@@ -1295,7 +1318,8 @@ function applyRelationshipDelete(id: string) {
             {linkNotice.warning || $ui("Person created and linked. Open in Lore to add dates, portrait, and details.")}
           </span>
           {#if person}
-            <button type="button" class="quiet-button pill" onclick={() => onOpenEntity(person.id)}>{$ui("Open in Lore")}</button>
+            <button type="button" class="quiet-button pill" onclick={() => onOpenEntity(person.id)}
+              >{$ui("Open in Lore")}</button>
           {/if}
           <button type="button" class="quiet-button pill" onclick={() => (linkNotice = null)}>{$ui("Dismiss")}</button>
         </div>
@@ -1335,7 +1359,8 @@ function applyRelationshipDelete(id: string) {
       <WorkbenchState kind="error" title={$ui("Could not load family")} message={error}>
         {#snippet actions()}
           {#if rerootCandidate}
-            <button type="button" class="quiet-button" onclick={acceptReroot}>{$ui("Make {0} root", rerootCandidate.name)}</button>
+            <button type="button" class="quiet-button" onclick={acceptReroot}
+              >{$ui("Make {0} root", rerootCandidate.name)}</button>
           {/if}
           <button type="button" class="quiet-button" onclick={() => (error = "")}>{$ui("Dismiss")}</button>
         {/snippet}
@@ -1382,7 +1407,9 @@ function applyRelationshipDelete(id: string) {
             <div class="family-groups-banner" role="status">{TREE_LEGEND.disconnectedGroups(familyGroupCount)}</div>
           {/if}
           {#if scopeTruncated}
-            <div class="scope-cap-banner" role="status"> {$ui("Immediate family hit the visible-people cap. Some relatives outside the house were omitted.")} </div>
+            <div class="scope-cap-banner" role="status">
+              {$ui("Immediate family hit the visible-people cap. Some relatives outside the house were omitted.")}
+            </div>
           {/if}
           <TreeCanvas
             layout={positioned}

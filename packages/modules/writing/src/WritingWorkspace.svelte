@@ -141,7 +141,15 @@ const sync = createDraftSync({
 });
 
 const editable = $derived(shellEditable && !loading && !conflict && view !== null && aiDialog === null);
-const statusLabel = $derived(pending ? $pluginText("Unsaved changes") : awaitingSave ? $pluginText("Saving…") : savedNote ? $pluginText("Saved") : "");
+const statusLabel = $derived(
+  pending
+    ? $pluginText("Unsaved changes")
+    : awaitingSave
+      ? $pluginText("Saving…")
+      : savedNote
+        ? $pluginText("Saved")
+        : "",
+);
 
 /** True while the editor holds text the shell has not received, or held back after an earlier load. */
 function textWouldBeLost(): boolean {
@@ -353,7 +361,8 @@ async function prepareAiRun(): Promise<string | null> {
   await sync.publishNow();
   if (aiDialog !== dialog || !view || view.token !== dialog.token) return null;
   // The shell's own path stops when it cannot save first; a draft the shell did not get is still waiting here.
-  if (sync.hasUnsent()) throw new Error($pluginText("Your latest changes could not be sent to be saved. Try again in a moment."));
+  if (sync.hasUnsent())
+    throw new Error($pluginText("Your latest changes could not be sent to be saved. Try again in a moment."));
   aiSnapshot = { entityId: view.entityId, token: view.token, markdown: view.markdown };
   return view.markdown;
 }
@@ -617,14 +626,17 @@ onMount(() => {
         <div class="writing-conflict" role="alert">
           <div class="writing-conflict-copy">
             <strong
-              >{conflict.canOverwrite ? $pluginText("This entry changed elsewhere") : $pluginText("Canonical source needs attention")}</strong>
+              >{conflict.canOverwrite
+                ? $pluginText("This entry changed elsewhere")
+                : $pluginText("Canonical source needs attention")}</strong>
             <p>{conflict.message}</p>
           </div>
           <div class="writing-conflict-actions">
             <button type="button" onclick={() => chooseConflict("reload")}>{$pluginText("Reload disk")}</button>
             <button type="button" disabled={!conflict.canOverwrite} onclick={() => chooseConflict("overwrite")}
               >{$pluginText("Keep mine (overwrite)")}</button>
-            <button type="button" onclick={() => chooseConflict("recovery")}>{$pluginText("Save recovery copy")}</button>
+            <button type="button" onclick={() => chooseConflict("recovery")}
+              >{$pluginText("Save recovery copy")}</button>
           </div>
         </div>
       {/if}
@@ -635,11 +647,13 @@ onMount(() => {
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="writing-scroll" onclick={handleArticleClick}>
           {#if !source.markdown.trim() && !loading && !saveError && !conflict}
-            <EmptyArticle {editable} onEdit={async () => {
-              setMode("edit");
-              await tick();
-              editorRef?.focusEditor();
-            }} />
+            <EmptyArticle
+              {editable}
+              onEdit={async () => {
+                setMode("edit");
+                await tick();
+                editorRef?.focusEditor();
+              }} />
           {:else}
             {#key source}
               <MarkdownArticle

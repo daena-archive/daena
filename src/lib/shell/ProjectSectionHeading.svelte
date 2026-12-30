@@ -1,5 +1,9 @@
 <script lang="ts">
-let { title, description, element = $bindable() }: {
+let {
+  title,
+  description,
+  element = $bindable(),
+}: {
   title: string;
   description?: string;
   element?: HTMLElement;
@@ -12,7 +16,18 @@ let { title, description, element = $bindable() }: {
 </div>
 
 <style>
-.project-section-heading { min-width: 0; overflow-wrap: anywhere; }
-h2 { margin: 0; font: var(--type-section); color: var(--ink); }
-p { margin: 5px 0 0; font: var(--type-row); color: var(--secondary-ink); }
+.project-section-heading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+h2 {
+  margin: 0;
+  font: var(--type-section);
+  color: var(--ink);
+}
+p {
+  margin: 5px 0 0;
+  font: var(--type-row);
+  color: var(--secondary-ink);
+}
 </style>

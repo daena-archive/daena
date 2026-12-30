@@ -79,7 +79,9 @@ let {
 
 const cards = $derived(layout.nodes.filter((node) => node.kind === "person"));
 setTreeCanvasHost({
-  get cards() { return cards; },
+  get cards() {
+    return cards;
+  },
   get avatar() {
     return avatar;
   },

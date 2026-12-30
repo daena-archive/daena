@@ -60,7 +60,10 @@ export function cacheUpdateChannelPreference(
 
 export function formatUpdateMessage(
   result: AppUpdateCheck,
-  copy: Pick<typeof en.settings, "updateAvailable" | "upToDate" | "beta" | "alpha" | "stable" | "preview"> = en.settings,
+  copy: Pick<
+    typeof en.settings,
+    "updateAvailable" | "upToDate" | "beta" | "alpha" | "stable" | "preview"
+  > = en.settings,
 ): string {
   if (result.newer) {
     const preview = result.latestPrerelease && !result.latest.split("+")[0].includes("-");

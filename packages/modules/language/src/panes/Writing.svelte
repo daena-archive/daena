@@ -215,7 +215,10 @@ async function saveOrthography(): Promise<"ok" | "name" | "error" | "none"> {
 async function deleteOrthography() {
   if (!selectedLanguage || !orthographyEditing) return;
   if (
-    !(await confirm("Delete writing system", formatText("Delete “{name}” and its mappings and samples?", { name: orthographyEditing.value.name })))
+    !(await confirm(
+      "Delete writing system",
+      formatText("Delete “{name}” and its mappings and samples?", { name: orthographyEditing.value.name }),
+    ))
   )
     return;
   const ownerLanguageId = selectedLanguage.id;
@@ -390,7 +393,8 @@ function soundLabel(phoneme: PhonemeOption) {
             <p>{$pluginText("Map Unicode written forms to existing Sounds or explicit ad-hoc IPA values.")}</p>
           </div>
           <div class="writing-section-actions">
-            <button type="button" class="language-button secondary" onclick={() => addMapping()}>{$pluginText("Add character")}</button>
+            <button type="button" class="language-button secondary" onclick={() => addMapping()}
+              >{$pluginText("Add character")}</button>
             <button
               type="button"
               class="language-button"
@@ -410,9 +414,18 @@ function soundLabel(phoneme: PhonemeOption) {
             <span>{$pluginText("You can still add characters manually and use ad-hoc IPA values.")}</span>
           </div>
         {:else}
-          <div class="coverage" aria-label={$pluginText("{0} of {1} sounds represented", { 0: String(coverage.represented), 1: String(coverage.total) })}>
+          <div
+            class="coverage"
+            aria-label={$pluginText("{0} of {1} sounds represented", {
+              0: String(coverage.represented),
+              1: String(coverage.total),
+            })}>
             <div>
-              <strong>{$pluginText("{covered} of {total} sounds represented", { covered: coverage.represented, total: coverage.total })}</strong>
+              <strong
+                >{$pluginText("{covered} of {total} sounds represented", {
+                  covered: coverage.represented,
+                  total: coverage.total,
+                })}</strong>
               <span
                 >{coverage.unmapped.length === 0
                   ? $pluginText("All defined sounds are represented.")
@@ -447,7 +460,8 @@ function soundLabel(phoneme: PhonemeOption) {
               <button type="button" class="language-button secondary" onclick={() => addMapping()}
                 >{$pluginText("Add character")}</button>
               {#if phonemeOptions.length > 0}
-                <button type="button" class="language-button" onclick={openAddFromSounds}>{$pluginText("Add from Sounds")}</button>
+                <button type="button" class="language-button" onclick={openAddFromSounds}
+                  >{$pluginText("Add from Sounds")}</button>
               {/if}
             </div>
           </div>
@@ -466,24 +480,29 @@ function soundLabel(phoneme: PhonemeOption) {
                     </div>
                     <div
                       class="row-action-buttons"
-                      aria-label={$pluginText("Actions for {0}", { 0: String(mapping.writtenForm || `character ${index + 1}`) })}>
+                      aria-label={$pluginText("Actions for {0}", {
+                        0: String(mapping.writtenForm || `character ${index + 1}`),
+                      })}>
                       <button
                         type="button"
                         title={$pluginText("Move earlier")}
                         onclick={() => moveMapping(index, -1)}
                         disabled={index === 0}
-                        aria-label={$pluginText("Move {0} earlier", { 0: String(mapping.writtenForm || "mapping") })}>↑</button>
+                        aria-label={$pluginText("Move {0} earlier", { 0: String(mapping.writtenForm || "mapping") })}
+                        >↑</button>
                       <button
                         type="button"
                         title={$pluginText("Move later")}
                         onclick={() => moveMapping(index, 1)}
                         disabled={index === orthographyDraft.mappings.length - 1}
-                        aria-label={$pluginText("Move {0} later", { 0: String(mapping.writtenForm || "mapping") })}>↓</button>
+                        aria-label={$pluginText("Move {0} later", { 0: String(mapping.writtenForm || "mapping") })}
+                        >↓</button>
                       <button
                         type="button"
                         class="remove"
                         onclick={() => removeMapping(index)}
-                        aria-label={$pluginText("Remove {0}", { 0: String(mapping.writtenForm || "mapping") })}>{$pluginText("Remove")}</button>
+                        aria-label={$pluginText("Remove {0}", { 0: String(mapping.writtenForm || "mapping") })}
+                        >{$pluginText("Remove")}</button>
                     </div>
                   </header>
                   <div class="character-card-grid">
@@ -492,7 +511,8 @@ function soundLabel(phoneme: PhonemeOption) {
                         <span>{$pluginText("Written form")}</span>
                         <input
                           id={`written-form-${mapping.id}`}
-                          {...languageInput} bind:value={mapping.writtenForm}
+                          {...languageInput}
+                          bind:value={mapping.writtenForm}
                           required
                           placeholder={$pluginText("e.g. sh")} />
                       </label>
@@ -517,7 +537,8 @@ function soundLabel(phoneme: PhonemeOption) {
                         <span>{$pluginText("Romanization (optional)")}</span>
                         <input
                           id={`romanization-${mapping.id}`}
-                          {...languageInput} bind:value={mapping.romanization}
+                          {...languageInput}
+                          bind:value={mapping.romanization}
                           placeholder={$pluginText("e.g. sh")} />
                       </label>
                       <label class="language-field">
@@ -549,7 +570,8 @@ function soundLabel(phoneme: PhonemeOption) {
           <div class="writing-empty-card">
             <p>{$pluginText("No samples yet.")}</p>
             <span>{$pluginText("Add a word, phrase, or sentence to show the writing system in use.")}</span>
-            <button type="button" class="language-button secondary" onclick={addSample}>{$pluginText("Add sample")}</button>
+            <button type="button" class="language-button secondary" onclick={addSample}
+              >{$pluginText("Add sample")}</button>
           </div>
         {:else}
           <div class="sample-list">
@@ -568,13 +590,18 @@ function soundLabel(phoneme: PhonemeOption) {
                       onclick={() => moveSample(index, 1)}
                       disabled={index === orthographyDraft.samples.length - 1}
                       aria-label={$pluginText("Move sample {0} later", { 0: String(index + 1) })}>↓</button>
-                    <button type="button" class="remove" onclick={() => removeSample(index)}>{$pluginText("Remove")}</button>
+                    <button type="button" class="remove" onclick={() => removeSample(index)}
+                      >{$pluginText("Remove")}</button>
                   </div>
                 </div>
                 <label class="language-field">
                   <span>{$pluginText("Written text")}</span>
-                  <textarea rows={3} {...languageInput} bind:value={sample.writtenText} required placeholder={$pluginText("Text in this writing system")}
-                  ></textarea>
+                  <textarea
+                    rows={3}
+                    {...languageInput}
+                    bind:value={sample.writtenText}
+                    required
+                    placeholder={$pluginText("Text in this writing system")}></textarea>
                 </label>
                 <IpaInput
                   label={$pluginText("Pronunciation (optional)")}
@@ -633,13 +660,15 @@ function soundLabel(phoneme: PhonemeOption) {
   <div class="language-empty-card">
     <p class="language-empty" role="status">{$pluginText("No writing systems yet.")}</p>
     <span>{$pluginText("Create a writing system to describe how this language is written.")}</span>
-    <button type="button" class="language-button" onclick={addOrthography}>{$pluginText("Create writing system")}</button>
+    <button type="button" class="language-button" onclick={addOrthography}
+      >{$pluginText("Create writing system")}</button>
   </div>
 {:else}
   <section class="language-pane-section">
     <h3>{$pluginText("Writing systems")}</h3>
     <p>
-      {$pluginText(orthographies.length === 1 ? "{count} system" : "{count} systems", { count: orthographies.length })} {$pluginText("· each has its own character mappings and samples.")}
+      {$pluginText(orthographies.length === 1 ? "{count} system" : "{count} systems", { count: orthographies.length })}
+      {$pluginText("· each has its own character mappings and samples.")}
     </p>
     <ul class="writing-system-list">
       {#each orthographies as record (record.id)}
@@ -663,7 +692,14 @@ function soundLabel(phoneme: PhonemeOption) {
                     ? $pluginText("Vertical")
                     : $pluginText("Direction unspecified")}</small>
             <span
-              >{$pluginText(record.value.mappings.length === 1 ? "{count} character" : "{count} characters", { count: record.value.mappings.length })} · {$pluginText("{covered} of {total} sounds represented", { covered: systemCoverage.represented, total: systemCoverage.total })} · {$pluginText(record.value.samples.length === 1 ? "{count} sample" : "{count} samples", { count: record.value.samples.length })}</span>
+              >{$pluginText(record.value.mappings.length === 1 ? "{count} character" : "{count} characters", {
+                count: record.value.mappings.length,
+              })} · {$pluginText("{covered} of {total} sounds represented", {
+                covered: systemCoverage.represented,
+                total: systemCoverage.total,
+              })} · {$pluginText(record.value.samples.length === 1 ? "{count} sample" : "{count} samples", {
+                count: record.value.samples.length,
+              })}</span>
           </button>
         </li>
       {/each}
@@ -685,7 +721,9 @@ function soundLabel(phoneme: PhonemeOption) {
         <div>
           <h3 id="bulk-title">{$pluginText("Add from Sounds")}</h3>
           <p>
-            {$pluginText("Unmapped sounds are selected by default. Selecting an already represented sound intentionally creates another blank spelling.")}
+            {$pluginText(
+              "Unmapped sounds are selected by default. Selecting an already represented sound intentionally creates another blank spelling.",
+            )}
           </p>
         </div>
         <button type="button" class="language-button secondary" onclick={() => (addFromSoundsOpen = false)}
@@ -700,7 +738,8 @@ function soundLabel(phoneme: PhonemeOption) {
               onchange={(event) => toggleBulkSound(phoneme.id, event.currentTarget.checked)} />
             <strong>/{soundLabel(phoneme)}/</strong>
             <span>{$pluginText(phoneme.kind)}</span>
-            <small>{representedIds.has(phoneme.id) ? $pluginText("Already represented") : $pluginText("Unmapped")}</small>
+            <small
+              >{representedIds.has(phoneme.id) ? $pluginText("Already represented") : $pluginText("Unmapped")}</small>
           </label>
         {/each}
       </div>

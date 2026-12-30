@@ -104,10 +104,12 @@ async function applyRemoval(result: InventoryMutation) {
             applySystemMutation(draft, moveNumberCategory(draft, item.id, delta));
           }}
           onremove={() => applyRemoval(removeNumberCategory(draft, item.id, { referenced: referencedIds }))}>
-          <Field label={$pluginText("Label")}><input name="label" type="text" bind:value={item.label} disabled={locked} /></Field>
+          <Field label={$pluginText("Label")}
+            ><input name="label" type="text" bind:value={item.label} disabled={locked} /></Field>
           <Field label={$pluginText("Meaning")}
             ><input name="meaning" type="text" bind:value={item.meaning} disabled={locked} /></Field>
-          <Field label={$pluginText("Marker")}><input name="marker" type="text" bind:value={item.marker} disabled={locked} /></Field>
+          <Field label={$pluginText("Marker")}
+            ><input name="marker" type="text" bind:value={item.marker} disabled={locked} /></Field>
           <Field label={$pluginText("Position")}
             ><input name="position" type="text" bind:value={item.position} disabled={locked} /></Field>
           <Field label={$pluginText("Notes")}
@@ -116,7 +118,9 @@ async function applyRemoval(result: InventoryMutation) {
       {/each}
     {:else if draft.systemId === "nouns.case"}
       {@const config = draft.config as CaseConfig}
-      <p class="language-empty" role="status">{$pluginText("Case names are convenient labels, not universal exact meanings.")}</p>
+      <p class="language-empty" role="status">
+        {$pluginText("Case names are convenient labels, not universal exact meanings.")}
+      </p>
       {#if !locked}
         <select
           aria-label={$pluginText("Add a case")}
@@ -143,7 +147,8 @@ async function applyRemoval(result: InventoryMutation) {
             applySystemMutation(draft, moveCase(draft, item.id, delta));
           }}
           onremove={() => applyRemoval(removeCase(draft, item.id, { referenced: referencedIds }))}>
-          <Field label={$pluginText("Name")}><input name="name" type="text" bind:value={item.name} disabled={locked} /></Field>
+          <Field label={$pluginText("Name")}
+            ><input name="name" type="text" bind:value={item.name} disabled={locked} /></Field>
           <Field label={$pluginText("Abbreviation")}>
             <input name="abbreviation" type="text" bind:value={item.abbreviation} disabled={locked} />
           </Field>
@@ -164,7 +169,9 @@ async function applyRemoval(result: InventoryMutation) {
     {:else if draft.systemId === "nouns.classes"}
       {@const config = draft.config as NounClassesConfig}
       <p class="language-empty" role="status">
-        {$pluginText("If this language has no grammatical classes, mark the system as not used. Agreement behavior belongs under Agreement.")}
+        {$pluginText(
+          "If this language has no grammatical classes, mark the system as not used. Agreement behavior belongs under Agreement.",
+        )}
       </p>
       <ChoiceCards
         name="kind"
@@ -199,7 +206,8 @@ async function applyRemoval(result: InventoryMutation) {
             applySystemMutation(draft, moveNounClass(draft, item.id, delta));
           }}
           onremove={() => applyRemoval(removeNounClass(draft, item.id, { referenced: referencedIds }))}>
-          <Field label={$pluginText("Name")}><input name="name" type="text" bind:value={item.name} disabled={locked} /></Field>
+          <Field label={$pluginText("Name")}
+            ><input name="name" type="text" bind:value={item.name} disabled={locked} /></Field>
           <Field label={$pluginText("Abbreviation")}>
             <input name="abbreviation" type="text" bind:value={item.abbreviation} disabled={locked} />
           </Field>
@@ -250,7 +258,8 @@ async function applyRemoval(result: InventoryMutation) {
             applySystemMutation(draft, moveTamCategory(draft, item.id, delta));
           }}
           onremove={() => applyRemoval(removeTamCategory(draft, item.id, { referenced: referencedIds }))}>
-          <Field label={$pluginText("Label")}><input name="label" type="text" bind:value={item.label} disabled={locked} /></Field>
+          <Field label={$pluginText("Label")}
+            ><input name="label" type="text" bind:value={item.label} disabled={locked} /></Field>
           <Field label={$pluginText("Meaning")}>
             <textarea rows="2" name="meaning" bind:value={item.meaning} disabled={locked}></textarea>
           </Field>

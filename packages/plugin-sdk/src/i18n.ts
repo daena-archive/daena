@@ -23,11 +23,14 @@ export function createPluginI18n() {
   const host: PluginWindow | undefined = typeof window === "undefined" ? undefined : window;
   const language = () => host?.__DAENA_DISPLAY_LANGUAGE__ ?? "en";
   return {
-    get language() { return language(); },
+    get language() {
+      return language();
+    },
     t(source: string, values?: Readonly<Record<string, string | number>>): string {
       const text = translatePluginMessage(host?.__DAENA_PLUGIN_CATALOGS__ ?? {}, language(), source);
-      return values ? text.replace(/\{(\w+)\}/g, (token, key: string) =>
-        Object.hasOwn(values, key) ? String(values[key]) : token) : text;
+      return values
+        ? text.replace(/\{(\w+)\}/g, (token, key: string) => (Object.hasOwn(values, key) ? String(values[key]) : token))
+        : text;
     },
     /** Invokes the listener immediately and on language changes. Returns an unsubscribe function. */
     subscribe(listener: (language: string) => void): () => void {

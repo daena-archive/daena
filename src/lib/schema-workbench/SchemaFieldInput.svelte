@@ -113,7 +113,9 @@ const hasDateValue = $derived(value != null && value !== "");
       {required}
       disabled={locked}
       readonly={readOnly}
-      rows={className.includes("create-input-field") && !["summary", "synopsis", "description"].includes(field.key) ? 1 : 3}
+      rows={className.includes("create-input-field") && !["summary", "synopsis", "description"].includes(field.key)
+        ? 1
+        : 3}
       value={String(value ?? "")}
       placeholder={$ui("Add {0}", label.toLowerCase())}
       oninput={(event) => emit((event.currentTarget as HTMLTextAreaElement).value)}></textarea>
@@ -165,14 +167,20 @@ const hasDateValue = $derived(value != null && value !== "");
       {/each}
       {#each (field as FieldDefinition & { oneOf?: Array<{ label: string; options?: string[] }> }).oneOf ?? [] as variant}
         {#each variant.options ?? [] as opt}
-          <option value={opt}>{$manifestText(pluginId, "variant", field.key, variant.label)}: {$manifestText(pluginId, "option", field.key + "/" + opt, opt)}</option>
+          <option value={opt}
+            >{$manifestText(pluginId, "variant", field.key, variant.label)}: {$manifestText(
+              pluginId,
+              "option",
+              field.key + "/" + opt,
+              opt,
+            )}</option>
         {/each}
       {/each}
     </select>
   {:else if field.type === "date"}
     {#if hasDateValue || dateEditorOpen || readOnly}
       <DateEditor
-        label={label}
+        {label}
         {value}
         calendar={calendar as any}
         calendars={calendars as any}
@@ -188,7 +196,9 @@ const hasDateValue = $derived(value != null && value !== "");
         }}
         onSelectCalendar={(id) => onSelectCalendar?.(id)} />
     {:else}
-      <button class="date-empty" type="button" disabled={locked} onclick={() => (dateEditorOpen = true)}> {$ui("Add a date")} </button>
+      <button class="date-empty" type="button" disabled={locked} onclick={() => (dateEditorOpen = true)}>
+        {$ui("Add a date")}
+      </button>
     {/if}
   {:else}
     <input

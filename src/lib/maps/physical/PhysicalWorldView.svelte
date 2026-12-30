@@ -272,7 +272,8 @@ $effect(() => {
       <div class="zoom">
         <button type="button" aria-label={$ui("Zoom out")} title={$ui("Zoom out")} onclick={() => zoom(-1)}
           ><Minus size={16} /></button>
-        <button type="button" aria-label={$ui("Zoom in")} title={$ui("Zoom in")} onclick={() => zoom(1)}><Plus size={16} /></button>
+        <button type="button" aria-label={$ui("Zoom in")} title={$ui("Zoom in")} onclick={() => zoom(1)}
+          ><Plus size={16} /></button>
         <button type="button" onclick={fit} title={$ui("Fit world")}><Scan size={16} />{$ui("Fit world")}</button>
       </div>
     </div>
@@ -321,7 +322,9 @@ $effect(() => {
           <MapperStats climate={products.climate} hydrology={products.hydrology} hazards={products.hazards} />
         {:else}
           {#if seasonal}<p>
-              {display.season !== "annual" ? $ui("{0} solstice", $ui(seasons[display.season])) : $ui(seasons[display.season])}
+              {display.season !== "annual"
+                ? $ui("{0} solstice", $ui(seasons[display.season]))
+                : $ui(seasons[display.season])}
               {#if display.view === "precipitation"}
                 · {display.season === "annual" ? $ui("mm per year") : $ui("mm in the solstice month")}{/if}
             </p>{/if}
@@ -338,7 +341,9 @@ $effect(() => {
           {#if display.view === "terrain"}
             <div class="bar sea"></div>
             <div class="ends"><span>{$ui("Shallows")}</span><span>{$ui("4,000+ m deep")}</span></div>
-            {#if display.iceVisible && hasIce}<p><i style:background="#e8f2f8"></i>{$ui("Land ice or perennial sea ice")}</p>
+            {#if display.iceVisible && hasIce}<p>
+                <i style:background="#e8f2f8"></i>{$ui("Land ice or perennial sea ice")}
+              </p>
               <p><i style:background="#94c5dc"></i>{$ui("Seasonal sea ice")}</p>{/if}
           {:else if display.view === "biome"}
             {#each products.climate.biomeLegend as entry}
@@ -353,7 +358,11 @@ $effect(() => {
           {:else if display.view === "storm"}
             <p>{$ui("Potential for storm formation over warm seas. Wind shear can suppress formation.")}</p>
           {:else if display.view === "storm-track"}
-            <p>{$ui("Potential paths of storms carried by prevailing winds. These patterns describe long-term conditions.")}</p>
+            <p>
+              {$ui(
+                "Potential paths of storms carried by prevailing winds. These patterns describe long-term conditions.",
+              )}
+            </p>
           {/if}
           {#if display.view !== "biome" && display.lakesVisible && hasInlandWater}<p>
               <i style:background="#2a848a"></i>{$ui("Inland water")}
@@ -364,8 +373,12 @@ $effect(() => {
                 ? $ui("Streamlines taper downwind. Wider strokes show stronger winds, with mid-width at 6 m/s.")
                 : $ui("Annual streamlines taper downwind. Wider strokes show stronger winds, with mid-width at 6 m/s.")}
             </p>
-            <p><i style:background="#48a8e8"></i>{$ui("Westward")} <i style:background="#e89c30"></i>{$ui("Eastward")}</p>
-            <p><i style:background="#40c4a8"></i>{$ui("Northward")} <i style:background="#c460a8"></i>{$ui("Southward")}</p>
+            <p>
+              <i style:background="#48a8e8"></i>{$ui("Westward")} <i style:background="#e89c30"></i>{$ui("Eastward")}
+            </p>
+            <p>
+              <i style:background="#40c4a8"></i>{$ui("Northward")} <i style:background="#c460a8"></i>{$ui("Southward")}
+            </p>
           {/if}
           {#if display.earthquakeHazardVisible || display.volcanicHazardVisible}<p>
               {$ui("Hazard percentages measure relative potential over time.")}
@@ -507,7 +520,9 @@ input:focus-visible,
   background: #091625;
   overflow: hidden;
 }
-.frame.unloaded { background: var(--surface-muted); }
+.frame.unloaded {
+  background: var(--surface-muted);
+}
 .viewport {
   flex: 1;
   min-width: 0;

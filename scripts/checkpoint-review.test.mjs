@@ -134,7 +134,12 @@ for (const [sync, gitStatus, expected, detail] of [
   [clean, { ...history, repository: false }, "Checkpoint current", "Set up Snapshots"],
   [clean, history, "Checkpoint current", "Latest snapshot · a123456789"],
   [clean, null, "Checkpoint current", "Could not check history"],
-  [{ state: "pending", dirty_count: 2 }, { ...history, unmerged_paths: ["a"] }, "2 portable changes pending", "1 snapshot conflict"],
+  [
+    { state: "pending", dirty_count: 2 },
+    { ...history, unmerged_paths: ["a"] },
+    "2 portable changes pending",
+    "1 snapshot conflict",
+  ],
   [{ state: "failed", export_error: "Disk full" }, { ...history, head: null }, "Disk full", "No local snapshots yet."],
 ]) {
   const center = mount(ProjectCenter, {
@@ -145,7 +150,7 @@ for (const [sync, gitStatus, expected, detail] of [
   const rows = document.querySelectorAll(".status-row");
   assert.ok(rows[0].textContent.includes(expected), rows[0].textContent);
   assert.ok(rows[1].textContent.includes(detail), rows[1].textContent);
-  assert.ok([...document.querySelectorAll(".nav-count")].some(count => count.textContent === "3"));
+  assert.ok([...document.querySelectorAll(".nav-count")].some((count) => count.textContent === "3"));
   rows[0].querySelector("button").click();
   flushSync();
   assert.ok(document.body.textContent.includes("Create recovery backup"));

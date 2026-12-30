@@ -53,7 +53,11 @@ const canConfirm = $derived(preview.ok && preview.unresolvedTypeRemovals.length 
       {/if}
     </div>
     <strong id="schema-impact-title">{$ui("Review schema impact")}</strong>
-    <p> {$ui("This save is")} <span class="kind">{changeKindLabel}</span>{$ui(". Confirm the live-data impact before writing the project overlay.")} </p>
+    <p>
+      {$ui("This save is")} <span class="kind">{changeKindLabel}</span>{$ui(
+        ". Confirm the live-data impact before writing the project overlay.",
+      )}
+    </p>
 
     {#if preview.errors.length > 0}
       <div class="impact-group">

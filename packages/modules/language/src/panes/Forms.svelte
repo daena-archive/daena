@@ -257,7 +257,8 @@ async function persistLexemeForms(record: ModuleRecord<LexemeValue>, forms: Lexe
     });
     const next = { ...updated, value: normalizeLexeme(updated.value) };
     records = records.map((item) => (item.id === next.id ? next : item));
-    if (ownerLanguageId !== selectedLanguage?.id) throw new Error($pluginText("Language changed while updating lexeme."));
+    if (ownerLanguageId !== selectedLanguage?.id)
+      throw new Error($pluginText("Language changed while updating lexeme."));
     return;
   } finally {
     setMutationActive(false);
@@ -335,7 +336,15 @@ function addRule() {
 async function removeRule(index: number) {
   const rule = paradigmDraft.rules[index];
   if (!rule) return;
-  if (!(await confirm("Remove rule", formatText("Remove “{name}” from this paradigm?", { name: rule.name || formatText("Rule {index}", { index: index + 1 }) })))) return;
+  if (
+    !(await confirm(
+      "Remove rule",
+      formatText("Remove “{name}” from this paradigm?", {
+        name: rule.name || formatText("Rule {index}", { index: index + 1 }),
+      }),
+    ))
+  )
+    return;
   paradigmDraft.rules.splice(index, 1);
 }
 
@@ -372,7 +381,7 @@ async function handleSubmit(event: SubmitEvent) {
   <div class="language-toolbar-actions">
     {#if paradigms.length && !paradigmEditorOpen && !paneLoading}
       <button type="button" class="language-button" disabled={!selectedLanguage} onclick={addParadigm}
-      >{$pluginText("Add paradigm")}</button>
+        >{$pluginText("Add paradigm")}</button>
     {/if}
   </div>
 </div>
@@ -451,13 +460,19 @@ async function handleSubmit(event: SubmitEvent) {
       <div class="language-form-section-header">
         <div>
           <h3>{$pluginText("Rules")}</h3>
-          <p>{$pluginText("Enter affixes exactly as written. Include a hyphen only if it appears in the word. More specific suffix matches win.")}</p>
+          <p>
+            {$pluginText(
+              "Enter affixes exactly as written. Include a hyphen only if it appears in the word. More specific suffix matches win.",
+            )}
+          </p>
         </div>
         <button type="button" class="language-button secondary" onclick={addRule}>{$pluginText("Add rule")}</button>
       </div>
       {#if paradigmDraft.rules.length === 0}
         <div class="language-empty-card">
-          <p class="language-empty" role="status">{$pluginText("No rules defined yet. Add inflection or derivation rules.")}</p>
+          <p class="language-empty" role="status">
+            {$pluginText("No rules defined yet. Add inflection or derivation rules.")}
+          </p>
         </div>
       {:else}
         <div class="forms-rules-list">
@@ -480,7 +495,10 @@ async function handleSubmit(event: SubmitEvent) {
                 <div class="language-section-grid">
                   <label class="language-field">
                     <span>{$pluginText("Rule name")}</span>
-                    <input name={`rule-name-${index}`} bind:value={rule.name} placeholder={$pluginText("e.g. Regular plural")} />
+                    <input
+                      name={`rule-name-${index}`}
+                      bind:value={rule.name}
+                      placeholder={$pluginText("e.g. Regular plural")} />
                   </label>
                   <label class="language-field">
                     <span>{$pluginText("Kind")}</span>
@@ -495,7 +513,8 @@ async function handleSubmit(event: SubmitEvent) {
                   <span>{$pluginText("Match lemma ending (optional)")}</span>
                   <input
                     name={`rule-match-${index}`}
-                    {...languageInput} bind:value={rule.match}
+                    {...languageInput}
+                    bind:value={rule.match}
                     placeholder={$pluginText("e.g. ar (matches verbs ending in ar)")} />
                 </label>
                 <label class="language-field">
@@ -553,15 +572,20 @@ async function handleSubmit(event: SubmitEvent) {
                                 <span>{$pluginText("Replace from")}</span>
                                 <input
                                   name={`op-from-${index}-${operationIndex}`}
-                                  {...languageInput} bind:value={operation.from}
+                                  {...languageInput}
+                                  bind:value={operation.from}
                                   placeholder={$pluginText("e.g. ar")} />
                               </label>
                             {/if}
                             <label class="language-field">
-                              <span>{operation.op === "replace-suffix" ? $pluginText("Replace with") : $pluginText("Affix")}</span>
+                              <span
+                                >{operation.op === "replace-suffix"
+                                  ? $pluginText("Replace with")
+                                  : $pluginText("Affix")}</span>
                               <input
                                 name={`op-value-${index}-${operationIndex}`}
-                                {...languageInput} bind:value={operation.value}
+                                {...languageInput}
+                                bind:value={operation.value}
                                 placeholder={operation.op === "prefix"
                                   ? $pluginText("e.g. un")
                                   : operation.op === "suffix"
@@ -588,7 +612,9 @@ async function handleSubmit(event: SubmitEvent) {
     <section class="language-group">
       <h3>{$pluginText("Generated preview")}</h3>
       <p class="language-empty" role="status">
-        {$pluginText("This table is computed from the current rules. Saving a rule never rewrites authored word forms.")}
+        {$pluginText(
+          "This table is computed from the current rules. Saving a rule never rewrites authored word forms.",
+        )}
       </p>
       <label class="language-field">
         <span>{$pluginText("Preview lexeme (optional)")}</span>
@@ -661,7 +687,8 @@ async function handleSubmit(event: SubmitEvent) {
                       <button
                         type="button"
                         class="language-button secondary"
-                        onclick={() => void clearPreviewOverride(previewLexeme, cell.slot)}>{$pluginText("Clear override")}</button>
+                        onclick={() => void clearPreviewOverride(previewLexeme, cell.slot)}
+                        >{$pluginText("Clear override")}</button>
                     {/if}</td>
                 </tr>
               {/each}
@@ -694,7 +721,8 @@ async function handleSubmit(event: SubmitEvent) {
   <div class="language-empty-card language-error-card">
     <p class="language-status error" role="alert">{error}</p>
     {#if selectedLanguage}
-      <button type="button" class="language-button secondary" onclick={() => void loadForms()}>{$pluginText("Try again")}</button>
+      <button type="button" class="language-button secondary" onclick={() => void loadForms()}
+        >{$pluginText("Try again")}</button>
     {/if}
   </div>
 {:else if !selectedLanguage}
@@ -713,7 +741,10 @@ async function handleSubmit(event: SubmitEvent) {
 {:else}
   <section class="language-pane-section">
     <h3>{$pluginText("Paradigm library")}</h3>
-    <p>{$pluginText(paradigms.length === 1 ? "{count} paradigm" : "{count} paradigms", { count: paradigms.length })} {$pluginText("· select one to edit rules or preview forms.")}</p>
+    <p>
+      {$pluginText(paradigms.length === 1 ? "{count} paradigm" : "{count} paradigms", { count: paradigms.length })}
+      {$pluginText("· select one to edit rules or preview forms.")}
+    </p>
     <ul class="lexeme-list">
       {#each paradigms as record (record.id)}
         <li>
@@ -723,9 +754,16 @@ async function handleSubmit(event: SubmitEvent) {
             aria-label={$pluginText("Edit paradigm {0}", { 0: String(record.value.name) })}
             onclick={() => openParadigmEditor(record)}>
             <strong>{record.value.name}</strong>
-            <small>{$pluginText(PARADIGM_KINDS.find(item => item.id === record.value.kind)?.label ?? record.value.kind)}</small>
+            <small
+              >{$pluginText(
+                PARADIGM_KINDS.find((item) => item.id === record.value.kind)?.label ?? record.value.kind,
+              )}</small>
             <span
-              >{$pluginText(record.value.slots.length === 1 ? "{count} slot" : "{count} slots", { count: record.value.slots.length })} · {$pluginText(record.value.rules.length === 1 ? "{count} rule" : "{count} rules", { count: record.value.rules.length })}</span>
+              >{$pluginText(record.value.slots.length === 1 ? "{count} slot" : "{count} slots", {
+                count: record.value.slots.length,
+              })} · {$pluginText(record.value.rules.length === 1 ? "{count} rule" : "{count} rules", {
+                count: record.value.rules.length,
+              })}</span>
           </button>
         </li>
       {/each}

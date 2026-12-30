@@ -78,7 +78,10 @@ async function apply(id: string) {
     {:else}
       {#if saved && !current}
         <span
-          >{$ui("The saved preset is hidden, missing or no longer suggested for {0}. Automatic suggestions apply until it returns or you change the default.", label)}</span>
+          >{$ui(
+            "The saved preset is hidden, missing or no longer suggested for {0}. Automatic suggestions apply until it returns or you change the default.",
+            label,
+          )}</span>
       {/if}
       <div class="row">
         {#if choices.length}
@@ -108,8 +111,14 @@ async function apply(id: string) {
 {/if}
 
 <style>
-summary { cursor: pointer; font: var(--type-control); color: var(--link-ink); }
-.preference[open] summary { margin-bottom: 10px; }
+summary {
+  cursor: pointer;
+  font: var(--type-control);
+  color: var(--link-ink);
+}
+.preference[open] summary {
+  margin-bottom: 10px;
+}
 .preference {
   flex-shrink: 0;
   display: block;

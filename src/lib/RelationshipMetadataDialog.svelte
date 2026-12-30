@@ -65,9 +65,11 @@ function metadataText(kind: "metadata" | "metadataOption" | "variant", key: stri
     return translated.charAt(0).toUpperCase() + translated.slice(1);
   return translated;
 }
-const metadataFields = () => (definition?.metadataFields ?? []).map(field => ({
-  ...field, label: metadataText("metadata", field.key, field.label),
-}));
+const metadataFields = () =>
+  (definition?.metadataFields ?? []).map((field) => ({
+    ...field,
+    label: metadataText("metadata", field.key, field.label),
+  }));
 const sourceName = () =>
   entities.find((entity) => entity.id === relationship.source_id)?.name ?? relationship.source_id;
 const targetEntity = () => entities.find((entity) => entity.id === relationship.target_id);
@@ -116,7 +118,8 @@ function invalidMessage(field: MetadataField, value: unknown): string {
   if (field.type === "number" && (typeof value !== "number" || !Number.isFinite(value))) {
     return $ui("{0} must be a number.", field.label);
   }
-  if (field.type === "boolean" && typeof value !== "boolean") return $ui("{0} must be enabled or disabled.", field.label);
+  if (field.type === "boolean" && typeof value !== "boolean")
+    return $ui("{0} must be enabled or disabled.", field.label);
   if (field.type === "date" && !isValidDate(value)) return $ui("{0} must be a valid date.", field.label);
   if (field.type === "enum" && !field.options?.includes(String(value))) {
     return $ui("{0} must use one of the configured options.", field.label);
@@ -247,7 +250,12 @@ onMount(() => {
 });
 </script>
 
-<div class="relationship-metadata-backdrop" role="presentation" onclick={() => { if (!saving) onClose(); }}>
+<div
+  class="relationship-metadata-backdrop"
+  role="presentation"
+  onclick={() => {
+    if (!saving) onClose();
+  }}>
   <div
     bind:this={dialogElement}
     class="relationship-metadata-dialog form-dialog"
@@ -260,16 +268,27 @@ onMount(() => {
     onkeydown={(event) => event.stopPropagation()}>
     <header class="relationship-metadata-header form-heading">
       <div>
-        <h2 id={titleId()}>{$ui("Edit {0}", definition?.label
-          ? $manifestText(pluginId, "field", definition.key, definition.label)
-          : $schemaLabels.relationship(relationship.relationship_type))}</h2>
+        <h2 id={titleId()}>
+          {$ui(
+            "Edit {0}",
+            definition?.label
+              ? $manifestText(pluginId, "field", definition.key, definition.label)
+              : $schemaLabels.relationship(relationship.relationship_type),
+          )}
+        </h2>
         <p class="relationship-summary" id={titleId() + "-endpoints"}>
-          {relationshipDescription(relationship.relationship_type, sourceName(), targetName(), $schemaLabels.relationship(relationship.relationship_type))}
+          {relationshipDescription(
+            relationship.relationship_type,
+            sourceName(),
+            targetName(),
+            $schemaLabels.relationship(relationship.relationship_type),
+          )}
         </p>
       </div>
       <button
         type="button"
-        class="relationship-metadata-close" disabled={saving}
+        class="relationship-metadata-close"
+        disabled={saving}
         aria-label={$ui("Close relationship details")}
         onclick={onClose}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
     </header>
@@ -277,7 +296,11 @@ onMount(() => {
     {#if metadataFields().length === 0}
       <div class="relationship-metadata-empty">
         <strong>{$ui("No configurable properties for this relationship type")}</strong>
-        <p>{$ui("The relationship target is")} <b>{targetName()}</b>{$ui(". Its metadata is managed outside this module.")}</p>
+        <p>
+          {$ui("The relationship target is")} <b>{targetName()}</b>{$ui(
+            ". Its metadata is managed outside this module.",
+          )}
+        </p>
       </div>
       <footer class="relationship-metadata-actions form-actions">
         <button type="button" class="primary-button" onclick={onClose}>{$ui("Close")}</button>
@@ -290,11 +313,13 @@ onMount(() => {
           void submit();
         }}>
         {#each metadataFields() as field (field.key)}
-          <div class="relationship-metadata-field"
+          <div
+            class="relationship-metadata-field"
             class:date-prompt={field.type === "date" && !dateForKey(field.key) && !dateEditorOpen[field.key]}>
             {#if field.type === "date"}
               <span class="relationship-metadata-field-label"
-                >{field.label}{#if field.required} <small>{$ui("Required")}</small>{/if}</span>
+                >{field.label}{#if field.required}
+                  <small>{$ui("Required")}</small>{/if}</span>
               {#if dateForKey(field.key) || dateEditorOpen[field.key]}
                 <DateEditor
                   label={field.label}
@@ -311,7 +336,8 @@ onMount(() => {
             {:else if field.type === "boolean"}
               <label for={`relationship-${relationship.id}-${field.key}`}>
                 <span
-                  >{field.label}{#if field.required} <small>{$ui("Required")}</small>{/if}</span>
+                  >{field.label}{#if field.required}
+                    <small>{$ui("Required")}</small>{/if}</span>
                 <input
                   id={`relationship-${relationship.id}-${field.key}`}
                   type="checkbox"
@@ -321,10 +347,12 @@ onMount(() => {
             {:else if field.type === "number"}
               <label for={`relationship-${relationship.id}-${field.key}`}>
                 <span
-                  >{field.label}{#if field.required} <small>{$ui("Required")}</small>{/if}</span>
+                  >{field.label}{#if field.required}
+                    <small>{$ui("Required")}</small>{/if}</span>
                 <input
                   id={`relationship-${relationship.id}-${field.key}`}
-                  type="number" class="control-field"
+                  type="number"
+                  class="control-field"
                   value={textValue(field.key)}
                   oninput={(event) => {
                     const raw = (event.currentTarget as HTMLInputElement).value;
@@ -334,40 +362,61 @@ onMount(() => {
             {:else if field.type === "enum"}
               <label for={`relationship-${relationship.id}-${field.key}`}>
                 <span
-                  >{field.label}{#if field.required} <small>{$ui("Required")}</small>{/if}</span>
-                <select class="control-field"
+                  >{field.label}{#if field.required}
+                    <small>{$ui("Required")}</small>{/if}</span>
+                <select
+                  class="control-field"
                   id={`relationship-${relationship.id}-${field.key}`}
                   value={textValue(field.key)}
                   onchange={(event) => setValue(field.key, (event.currentTarget as HTMLSelectElement).value)}>
                   <option value="">{$ui("Choose {0}", field.label.toLowerCase())}</option>
-                  {#each field.options ?? [] as option}<option value={option}>{metadataText("metadataOption", field.key, option)}</option>{/each}
+                  {#each field.options ?? [] as option}<option value={option}
+                      >{metadataText("metadataOption", field.key, option)}</option
+                    >{/each}
                 </select>
               </label>
             {:else if (field as any).type === "oneof"}
               <label for={`relationship-${relationship.id}-${field.key}`}>
                 <span
-                  >{field.label}{#if field.required} <small>{$ui("Required")}</small>{/if}</span>
-                <select class="control-field"
+                  >{field.label}{#if field.required}
+                    <small>{$ui("Required")}</small>{/if}</span>
+                <select
+                  class="control-field"
                   id={`relationship-${relationship.id}-${field.key}`}
                   value={textValue(field.key)}
                   onchange={(event) => setValue(field.key, (event.currentTarget as HTMLSelectElement).value)}>
                   <option value="">{$ui("Choose {0}", field.label.toLowerCase())}</option>
-                  {#each field.options ?? [] as option}<option value={option}>{metadataText("metadataOption", field.key, option)}</option>{/each}
+                  {#each field.options ?? [] as option}<option value={option}
+                      >{metadataText("metadataOption", field.key, option)}</option
+                    >{/each}
                   {#each (field as any).oneOf ?? [] as variant}
-                    {#each variant.options ?? [] as opt}<option value={opt}>{metadataText("variant", field.key, variant.label)}: {metadataText("metadataOption", field.key, opt)}</option>{/each}
+                    {#each variant.options ?? [] as opt}<option value={opt}
+                        >{metadataText("variant", field.key, variant.label)}: {metadataText(
+                          "metadataOption",
+                          field.key,
+                          opt,
+                        )}</option
+                      >{/each}
                   {/each}
                 </select>
               </label>
             {:else}
               <label for={`relationship-${relationship.id}-${field.key}`}>
                 <span
-                  >{field.label}{#if field.required} <small>{$ui("Required")}</small>{/if}</span>
+                  >{field.label}{#if field.required}
+                    <small>{$ui("Required")}</small>{/if}</span>
                 {#if field.key === "notes" || field.key === "note"}
-                  <textarea id={`relationship-${relationship.id}-${field.key}`} class="control-field" rows="3"
+                  <textarea
+                    id={`relationship-${relationship.id}-${field.key}`}
+                    class="control-field"
+                    rows="3"
                     value={textValue(field.key)}
                     oninput={(event) => setValue(field.key, event.currentTarget.value)}></textarea>
                 {:else}
-                  <input id={`relationship-${relationship.id}-${field.key}`} class="control-field" type="text"
+                  <input
+                    id={`relationship-${relationship.id}-${field.key}`}
+                    class="control-field"
+                    type="text"
                     value={textValue(field.key)}
                     oninput={(event) => setValue(field.key, event.currentTarget.value)} />
                 {/if}
@@ -415,15 +464,25 @@ onMount(() => {
   box-shadow: var(--shadow-lg);
   container-type: inline-size;
 }
-.relationship-metadata-header, .relationship-metadata-actions {
+.relationship-metadata-header,
+.relationship-metadata-actions {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
 }
-.relationship-summary, small { font: var(--type-control); color: var(--secondary-ink); }
-h2 { margin: 6px 0 0; font: var(--type-subject); overflow-wrap: anywhere; }
-.relationship-metadata-close, .date-empty {
+.relationship-summary,
+small {
+  font: var(--type-control);
+  color: var(--secondary-ink);
+}
+h2 {
+  margin: 6px 0 0;
+  font: var(--type-subject);
+  overflow-wrap: anywhere;
+}
+.relationship-metadata-close,
+.date-empty {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -436,28 +495,51 @@ h2 { margin: 6px 0 0; font: var(--type-subject); overflow-wrap: anywhere; }
   color: var(--link-ink);
   cursor: pointer;
 }
-.relationship-metadata-close { width: var(--control-min-height); justify-content: center; }
-.relationship-metadata-close:hover, .date-empty:hover { background: var(--selection-bg); }
+.relationship-metadata-close {
+  width: var(--control-min-height);
+  justify-content: center;
+}
+.relationship-metadata-close:hover,
+.date-empty:hover {
+  background: var(--selection-bg);
+}
 .relationship-metadata-form {
   display: grid;
   gap: 16px;
   margin-top: 24px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.relationship-metadata-form > * { grid-column: 1 / -1; }
-@container (min-width: 380px) {
-  .relationship-metadata-form > .date-prompt { grid-column: span 1; }
+.relationship-metadata-form > * {
+  grid-column: 1 / -1;
 }
-.relationship-metadata-field, label {
+@container (min-width: 380px) {
+  .relationship-metadata-form > .date-prompt {
+    grid-column: span 1;
+  }
+}
+.relationship-metadata-field,
+label {
   display: grid;
   gap: 6px;
   min-width: 0;
   font: var(--type-control);
 }
-label:has(input[type=checkbox]) { display: flex; align-items: center; }
-.relationship-metadata-field small { margin-inline-start: 6px; }
-textarea.control-field { font: var(--type-row); resize: vertical; }
-.relationship-metadata-error { margin: 0; color: var(--danger); font: var(--type-control); }
+label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+}
+.relationship-metadata-field small {
+  margin-inline-start: 6px;
+}
+textarea.control-field {
+  font: var(--type-row);
+  resize: vertical;
+}
+.relationship-metadata-error {
+  margin: 0;
+  color: var(--danger);
+  font: var(--type-control);
+}
 .relationship-metadata-actions {
   flex-wrap: wrap;
   justify-content: flex-end;

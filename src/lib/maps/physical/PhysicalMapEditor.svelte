@@ -575,7 +575,10 @@ onMount(() => {
               <button type="button" class="quiet-button" onclick={restore}>{$ui("Restore settings")}</button>
             {/if}
             <button class="primary-button" type="button" onclick={generate} disabled={!!invalid || busy}>
-              {#if !candidate}{$ui("Generate preview")}{:else if changes.length || invalid}{$ui("Update preview")}{:else if expired}{$ui("Regenerate preview")}{:else}<Dices size={17} aria-hidden="true" /> {$ui("Reroll")}{/if}
+              {#if !candidate}{$ui("Generate preview")}{:else if changes.length || invalid}{$ui(
+                  "Update preview",
+                )}{:else if expired}{$ui("Regenerate preview")}{:else}<Dices size={17} aria-hidden="true" />
+                {$ui("Reroll")}{/if}
             </button>
             <span class="physical-hint"
               >{candidate && !changes.length && !expired && !invalid
@@ -588,13 +591,18 @@ onMount(() => {
         <div class="physical-statusbar" role="status" hidden={!candidate && !running && !notice && !rendererError}>
           {#if candidate}
             <span class="physical-status-progress"
-              >{$ui("Seed {0} · {1} · {2}", candidate.input.seed, $ui(presetLabel(candidate.input.settings.preset)), candidate.input.settings
-                .resolution)}</span>
+              >{$ui(
+                "Seed {0} · {1} · {2}",
+                candidate.input.seed,
+                $ui(presetLabel(candidate.input.settings.preset)),
+                candidate.input.settings.resolution,
+              )}</span>
             {#if candidate.actualLandFractionPpm != null}
               <span class="coverage"
-                >{$ui("Land {0}%", Number(
-                  (candidate.actualLandFractionPpm / 10000).toFixed(2),
-                ))}{#if candidate.input.settings.preset === "custom"}
+                >{$ui(
+                  "Land {0}%",
+                  Number((candidate.actualLandFractionPpm / 10000).toFixed(2)),
+                )}{#if candidate.input.settings.preset === "custom"}
                   {$ui(" · Target {0}%", candidate.input.settings.targetLandFractionPpm / 10000)}{/if}</span>
             {/if}
             {#if expired}<strong>{$ui("Preview expired. Regenerate to review.")}</strong>{/if}
@@ -603,7 +611,8 @@ onMount(() => {
           {/if}
           {#if running}
             <div class="physical-map-stage">
-              <strong>{$ui(status?.state === "completed" ? "Preparing preview" : (status?.stage ?? "Starting"))}…</strong>
+              <strong
+                >{$ui(status?.state === "completed" ? "Preparing preview" : (status?.stage ?? "Starting"))}…</strong>
               {#if status && status.state !== "completed" && status.total > 0}<span
                   >{status.completed} / {status.total}</span
                 >{/if}
@@ -622,8 +631,11 @@ onMount(() => {
           {#if candidate}
             <div class="physical-map-help-anchor">
               {#if helpOpen}
-                <button type="button" class="physical-map-help-backdrop" aria-label={$ui("Close help")} onclick={closeHelp}
-                ></button>
+                <button
+                  type="button"
+                  class="physical-map-help-backdrop"
+                  aria-label={$ui("Close help")}
+                  onclick={closeHelp}></button>
               {/if}
               <button
                 type="button"
@@ -642,10 +654,14 @@ onMount(() => {
                   aria-modal="false">
                   <strong id="physical-map-help-title">{$ui("About this world")}</strong>
                   <p>
-                    {$ui("This view is the generated world at the chosen resolution. Creating a map saves these coasts, elevation, climate, ice, rivers, and hazards as the map’s physical shape. Pan and zoom to explore before creating a map.")}
+                    {$ui(
+                      "This view is the generated world at the chosen resolution. Creating a map saves these coasts, elevation, climate, ice, rivers, and hazards as the map’s physical shape. Pan and zoom to explore before creating a map.",
+                    )}
                   </p>
                   <p class="physical-map-help-note">
-                    {$ui("You can’t edit the base world directly; copy any region into an editable layer to change it. Planet settings drive temperature and seasons; results are generated world physics, not precise scientific prediction.")}
+                    {$ui(
+                      "You can’t edit the base world directly; copy any region into an editable layer to change it. Planet settings drive temperature and seasons; results are generated world physics, not precise scientific prediction.",
+                    )}
                   </p>
                   <button type="button" class="physical-map-help-dismiss" onclick={closeHelp}>{$ui("Got it")}</button>
                 </div>

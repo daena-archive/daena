@@ -52,7 +52,8 @@ const rowCombos = $derived(cartesianCoordinates(rowAxes));
                       disabled={locked}
                       onchange={(event) => oncell(cell.id, { state: event.currentTarget.value as ParadigmCellState })}>
                       {#each CELL_STATE_OPTIONS as option (option.value)}
-                        <option value={option.value} selected={option.value === cell.state}>{$pluginText(option.label)}</option>
+                        <option value={option.value} selected={option.value === cell.state}
+                          >{$pluginText(option.label)}</option>
                       {/each}
                     </select>
                     {#if cell.state === "form"}

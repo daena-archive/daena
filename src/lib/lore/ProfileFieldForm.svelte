@@ -68,7 +68,8 @@ function add() {
     <label>{$ui("Minimum")}<input type="number" step="any" placeholder={$ui("Optional")} bind:value={min} /></label>
     <label>{$ui("Maximum")}<input type="number" step="any" placeholder={$ui("Optional")} bind:value={max} /></label>
   {:else if kind === "proficiency"}
-    <label class="wide">{$ui("Ranks, lowest first")}<input bind:value={scale} placeholder={$ui("Novice, Adept, Expert")} /></label>
+    <label class="wide"
+      >{$ui("Ranks, lowest first")}<input bind:value={scale} placeholder={$ui("Novice, Adept, Expert")} /></label>
   {:else if kind === "resource"}
     <label class="wide">{$ui("Unit")}<input bind:value={unit} placeholder={$ui("Optional")} /></label>
   {/if}

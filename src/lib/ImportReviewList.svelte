@@ -99,9 +99,13 @@ function status(row: ReviewRow) {
             onchange={() => {
               if (allChecked) clearSelection();
               else checked = matchedIds.slice();
-            }} />{$ui(matchedIds.length === 1 ? "Select all {0} document" : "Select all {0} documents", matchedIds.length)}</label>
+            }} />{$ui(
+            matchedIds.length === 1 ? "Select all {0} document" : "Select all {0} documents",
+            matchedIds.length,
+          )}</label>
       {:else}<span>{$ui(filtered.length === 1 ? "{0} match" : "{0} matches", filtered.length)}</span>{/if}
-      {#if query || filter !== "all"}<button type="button" onclick={() => changeFilter("all", "")}>{$ui("Clear filter")}</button
+      {#if query || filter !== "all"}<button type="button" onclick={() => changeFilter("all", "")}
+          >{$ui("Clear filter")}</button
         >{/if}
     </div>
     {#if checked.length}
@@ -162,7 +166,9 @@ function status(row: ReviewRow) {
               (!row.explicit && row.duplicates?.length) ||
               row.kind === "diagnostic" ||
               row.kind === "unsupported"}
-            >{status(row)}{row.unresolved ? $ui(" · Link issues") : ""}{row.hasDiagnostics ? $ui(" · Diagnostics") : ""}</span>
+            >{status(row)}{row.unresolved ? $ui(" · Link issues") : ""}{row.hasDiagnostics
+              ? $ui(" · Diagnostics")
+              : ""}</span>
         </button>
       </div>
     {:else}
@@ -181,7 +187,8 @@ function status(row: ReviewRow) {
     {#if selected >= 0 && !checked.length && !visible.some((row) => row.offset === selected)}
       <button type="button" onclick={() => reveal(selected)}>{$ui("Show current item")}</button>
     {/if}
-    <span aria-live="polite">{$ui("{0}–{1} of {2}", filtered.length ? offset + 1 : 0, offset + visible.length, filtered.length)}</span>
+    <span aria-live="polite"
+      >{$ui("{0}–{1} of {2}", filtered.length ? offset + 1 : 0, offset + visible.length, filtered.length)}</span>
     <button
       type="button"
       disabled={offset + size >= filtered.length}

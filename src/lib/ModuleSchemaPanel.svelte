@@ -67,17 +67,7 @@ import SchemaFieldsPane from "$lib/schema-workbench/SchemaFieldsPane.svelte";
 import SchemaTemplatesPane from "$lib/schema-workbench/SchemaTemplatesPane.svelte";
 import SchemaImpactReview from "$lib/schema-workbench/SchemaImpactReview.svelte";
 import { MUTATION_STATUS_MESSAGES } from "$lib/entity-lifecycle/vocabulary.ts";
-import {
-  Layers,
-  TextQuote,
-  Blocks,
-  LayoutTemplate,
-  Trash2,
-  Check,
-  X,
-  Save,
-  AlertTriangle,
-} from "@lucide/svelte";
+import { Layers, TextQuote, Blocks, LayoutTemplate, Trash2, Check, X, Save, AlertTriangle } from "@lucide/svelte";
 
 type PackageManifest = {
   schemas: Array<{
@@ -194,7 +184,9 @@ function entityTypeLabel(typeId: string): string {
     (draft.customEntityTypes ?? []).find((type) => type.id === typeId) ??
     referenceEntityTypes.find((type) => type.id === typeId);
   const name = defined?.name.trim();
-  return name ? $manifestText(typeId.includes(":") ? typeId.split(":")[0] : pluginId, "type", typeId, name) : $schemaLabels.type(typeId);
+  return name
+    ? $manifestText(typeId.includes(":") ? typeId.split(":")[0] : pluginId, "type", typeId, name)
+    : $schemaLabels.type(typeId);
 }
 
 // Remounted by parent `{#key editorRemountKey}`; initial overlay is intentional.
@@ -418,7 +410,13 @@ function typeMatches(type: EntityTypeDefinition, origin: "builtin" | "custom"): 
     enabled: origin === "custom" || !isDisabled(draft.disabledEntityTypes, type.id),
     namespace: origin === "builtin" ? flatPackage.typeNamespace[type.id] : undefined,
     hint: localTypeId(type.id),
-    searchText: [$manifestText(pluginId, "type", type.id, type.name), type.name, type.id, flatPackage.typeNamespace[type.id] ?? "", "type"].join(" "),
+    searchText: [
+      $manifestText(pluginId, "type", type.id, type.name),
+      type.name,
+      type.id,
+      flatPackage.typeNamespace[type.id] ?? "",
+      "type",
+    ].join(" "),
   });
 }
 
@@ -2013,7 +2011,6 @@ function removeCustomTemplate(id: string) {
     customTemplates: (draft.customTemplates ?? []).filter((template) => template.id !== id),
   });
 }
-
 </script>
 
 <section class="module-schema-panel" class:detail-selected={selectedItemId !== null}>
@@ -2036,7 +2033,8 @@ function removeCustomTemplate(id: string) {
           closeSelectedItem();
           activeTab = "types";
         }}>
-        <Layers size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Types")} <span class="tab-count">{effectiveTypes().length}</span>
+        <Layers size={14} strokeWidth={1.8} aria-hidden="true" />
+        {$ui("Types")} <span class="tab-count">{effectiveTypes().length}</span>
       </button>
       <button
         type="button"
@@ -2049,7 +2047,9 @@ function removeCustomTemplate(id: string) {
           closeSelectedItem();
           activeTab = "fields";
         }}>
-        <TextQuote size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Fields")} <span class="tab-count"
+        <TextQuote size={14} strokeWidth={1.8} aria-hidden="true" />
+        {$ui("Fields")}
+        <span class="tab-count"
           >{[...packageFields, ...(draft.customFields ?? [])].filter((f) => !isDisabled(draft.disabledFields, f.key))
             .length}</span>
       </button>
@@ -2064,7 +2064,9 @@ function removeCustomTemplate(id: string) {
           closeSelectedItem();
           activeTab = "templates";
         }}>
-        <LayoutTemplate size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Templates")} <span class="tab-count"
+        <LayoutTemplate size={14} strokeWidth={1.8} aria-hidden="true" />
+        {$ui("Templates")}
+        <span class="tab-count"
           >{[...packageTemplates, ...(draft.customTemplates ?? [])].filter(
             (t) => !isDisabled(draft.disabledTemplates, t.id),
           ).length}</span>
@@ -2331,7 +2333,8 @@ function removeCustomTemplate(id: string) {
           {#if busy}<span class="spinner" aria-hidden="true"></span> {$ui("Saving…")}{:else}<Save
               size={14}
               strokeWidth={2}
-              aria-hidden="true" /> {$ui("Save schema")}{/if}
+              aria-hidden="true" />
+            {$ui("Save schema")}{/if}
         </button>
       </div>
     </div>
@@ -2386,13 +2389,20 @@ function removeCustomTemplate(id: string) {
           <AlertTriangle size={18} strokeWidth={1.8} aria-hidden="true" />
         </div>
         <strong id="type-remove-title">{$ui("Remove {0}?", entityTypeLabel(typeRemovalPrompt.typeId))}</strong>
-        <p> {$ui("Templates for this type are removed with it. Choose what should happen to every field that only applies to this type before continuing.")} </p>
+        <p>
+          {$ui(
+            "Templates for this type are removed with it. Choose what should happen to every field that only applies to this type before continuing.",
+          )}
+        </p>
         {#if typeRemovalPrompt.templates.length > 0}
           <div class="type-remove-group">
             <span>{$ui("Templates to remove")}</span>
             <ul>
               {#each typeRemovalPrompt.templates as template}
-                <li><LayoutTemplate size={12} strokeWidth={1.7} aria-hidden="true" /> {$manifestText(pluginId, "template", template.id, template.name)}</li>
+                <li>
+                  <LayoutTemplate size={12} strokeWidth={1.7} aria-hidden="true" />
+                  {$manifestText(pluginId, "template", template.id, template.name)}
+                </li>
               {/each}
             </ul>
           </div>
@@ -2404,7 +2414,8 @@ function removeCustomTemplate(id: string) {
               {#each typeRemovalPrompt.exclusiveFields as field}
                 <li>
                   <span class="field-label"
-                    ><TextQuote size={12} strokeWidth={1.7} aria-hidden="true" /> {$manifestText(pluginId, "field", field.key, field.label)}</span>
+                    ><TextQuote size={12} strokeWidth={1.7} aria-hidden="true" />
+                    {$manifestText(pluginId, "field", field.key, field.label)}</span>
                   <code>{field.key}</code>
                   <label class="type-remove-choice">
                     <span>{$ui("Disposition")}</span>
@@ -2442,7 +2453,15 @@ function removeCustomTemplate(id: string) {
           <div class="type-remove-group">
             <span>{$ui("Existing entities")}</span>
             <p class="type-remove-note">
-              {#if typeRemovalPrompt.entityCount == null} {$ui("Entity count is unavailable. Choose a destination type to reassign any entities that still use this type, or confirm there are none.")} {:else} {typeRemovalPrompt.entityCount === 1 ? $ui("Reassign the entry using this type before removing it.") : $ui("Reassign the {0} entries using this type before removing it.", typeRemovalPrompt.entityCount)} {/if}
+              {#if typeRemovalPrompt.entityCount == null}
+                {$ui(
+                  "Entity count is unavailable. Choose a destination type to reassign any entities that still use this type, or confirm there are none.",
+                )}
+              {:else}
+                {typeRemovalPrompt.entityCount === 1
+                  ? $ui("Reassign the entry using this type before removing it.")
+                  : $ui("Reassign the {0} entries using this type before removing it.", typeRemovalPrompt.entityCount)}
+              {/if}
             </p>
             {#if typeRemovalPrompt.entityCount == null}
               <label class="type-remove-choice">
@@ -2473,7 +2492,9 @@ function removeCustomTemplate(id: string) {
                 </select>
               </label>
               {#if effectiveTypes().filter((typeId) => typeId !== typeRemovalPrompt?.typeId).length === 0}
-                <p class="type-remove-note"> {$ui("Create or enable another type first — entities cannot be left without a type.")} </p>
+                <p class="type-remove-note">
+                  {$ui("Create or enable another type first — entities cannot be left without a type.")}
+                </p>
               {/if}
             {/if}
           </div>
@@ -2490,10 +2511,15 @@ function removeCustomTemplate(id: string) {
               {#each typeRemovalPrompt.sharedFields as field}
                 <li>
                   <span class="field-label">{$manifestText(pluginId, "field", field.key, field.label)}</span>
-                  <small> {$ui("also {0}", (field.entityTypes ?? [])
-                      .filter((type) => type !== typeRemovalPrompt?.typeId)
-                      .map(entityTypeLabel)
-                      .join(", "))} </small>
+                  <small>
+                    {$ui(
+                      "also {0}",
+                      (field.entityTypes ?? [])
+                        .filter((type) => type !== typeRemovalPrompt?.typeId)
+                        .map(entityTypeLabel)
+                        .join(", "),
+                    )}
+                  </small>
                 </li>
               {/each}
             </ul>
@@ -2502,7 +2528,9 @@ function removeCustomTemplate(id: string) {
               <span>{$ui("Also remove these shared fields")}</span>
             </label>
             {#if !typeRemovalPrompt.removeSharedFields}
-              <p class="type-remove-note"> {$ui("Otherwise this type is dropped from their scope and they keep their other types.")} </p>
+              <p class="type-remove-note">
+                {$ui("Otherwise this type is dropped from their scope and they keep their other types.")}
+              </p>
             {/if}
           </div>
         {/if}
@@ -2517,7 +2545,11 @@ function removeCustomTemplate(id: string) {
             class="danger"
             disabled={typeRemovalPrompt.busy || !removalPlanComplete(typeRemovalPrompt)}
             onclick={() => void confirmTypeRemoval()}
-            >{#if typeRemovalPrompt.busy}{$ui("Reassigning…")}{:else}<Trash2 size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Remove")}{/if}</button>
+            >{#if typeRemovalPrompt.busy}{$ui("Reassigning…")}{:else}<Trash2
+                size={14}
+                strokeWidth={1.8}
+                aria-hidden="true" />
+              {$ui("Remove")}{/if}</button>
         </div>
       </div>
     </div>
@@ -3059,15 +3091,21 @@ code {
   .detail-selected .workbench-status {
     display: none;
   }
-  .advanced-toggle { justify-self: start; }
-  .detail-selected .advanced-toggle { justify-self: end; }
+  .advanced-toggle {
+    justify-self: start;
+  }
+  .detail-selected .advanced-toggle {
+    justify-self: end;
+  }
   .quiet.narrow-back {
     display: inline-flex;
     justify-self: start;
     width: auto;
     max-width: max-content;
   }
-  .save-bar { flex-wrap: wrap; }
+  .save-bar {
+    flex-wrap: wrap;
+  }
   .save-actions {
     flex-wrap: wrap;
   }

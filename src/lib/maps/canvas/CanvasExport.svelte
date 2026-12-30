@@ -132,7 +132,10 @@ async function save() {
     <h2>{$ui("Export canvas")}</h2>
     <div class="row">
       <span>{$ui("A4 · 300 dpi · {0} × {1} px", size.width, size.height)}</span>
-      <button disabled={!ready} aria-label={zoom ? $ui("Fit page") : $ui("Actual pixels")} onclick={() => (zoom = !zoom)}
+      <button
+        disabled={!ready}
+        aria-label={zoom ? $ui("Fit page") : $ui("Actual pixels")}
+        onclick={() => (zoom = !zoom)}
         >{#if zoom}<ZoomOut size={16} /> {$ui("Fit page")}{:else}<ZoomIn size={16} /> 100%{/if}</button>
     </div>
   </header>
@@ -149,27 +152,33 @@ async function save() {
     </div>
     <fieldset disabled={saving}>
       <label class="field"
-        >{$ui("Sheet title")}<input placeholder={$ui("Optional title")} maxlength="120" bind:value={options.title} /></label>
+        >{$ui("Sheet title")}<input
+          placeholder={$ui("Optional title")}
+          maxlength="120"
+          bind:value={options.title} /></label>
       <div class="fields">
         <label class="field"
           >{$ui("Orientation")}<select
             value={options.portrait ? "portrait" : "landscape"}
             onchange={(event) => (options.portrait = event.currentTarget.value === "portrait")}
-            ><option value="landscape">{$ui("Landscape")}</option><option value="portrait">{$ui("Portrait")}</option></select
+            ><option value="landscape">{$ui("Landscape")}</option><option value="portrait">{$ui("Portrait")}</option
+            ></select
           ></label>
         {#if selected.length === 2}
           <label class="field"
             >{$ui("Layout")}<select
               value={options.stacked ? "stacked" : "side"}
               onchange={(event) => (options.stacked = event.currentTarget.value === "stacked")}
-              ><option value="side">{$ui("Side by side")}</option><option value="stacked">{$ui("Stacked")}</option></select
+              ><option value="side">{$ui("Side by side")}</option><option value="stacked">{$ui("Stacked")}</option
+              ></select
             ></label>
         {/if}
       </div>
       <section>
         <div class="row">
-          <strong>{$ui("Frames · {0} / {1}", selected.length, MAX_FRAMES)}</strong><button class="clear" onclick={() => (chosen = [])}
-            >{$ui("Clear")}</button>
+          <strong>{$ui("Frames · {0} / {1}", selected.length, MAX_FRAMES)}</strong><button
+            class="clear"
+            onclick={() => (chosen = [])}>{$ui("Clear")}</button>
         </div>
         <div class="frames">
           {#each frames as frame, i (frame.id)}
@@ -212,7 +221,8 @@ async function save() {
               status = "";
               if (ready) error = "";
             }}>
-            <option value="png">{$ui("PNG image")}</option><option value="pdf">{$ui("PDF · single raster page")}</option>
+            <option value="png">{$ui("PNG image")}</option><option value="pdf"
+              >{$ui("PDF · single raster page")}</option>
           </select></label>
         <p>{$ui("Includes unsaved map edits. Export settings apply only to this sheet.")}</p>
       </section>

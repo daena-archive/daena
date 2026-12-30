@@ -197,7 +197,8 @@ onDestroy(() => {
     bind:this={panel}>
     <div class="ai-rewrite-heading">
       <div>
-        <span class="panel-kicker">{providerName || $pluginText("AI provider")}</span><strong id="ai-rewrite-title">{title}</strong>
+        <span class="panel-kicker">{providerName || $pluginText("AI provider")}</span><strong id="ai-rewrite-title"
+          >{title}</strong>
       </div>
     </div>
     {#if !busy}<label class="ai-instruction"
@@ -205,13 +206,19 @@ onDestroy(() => {
           rows="2"
           bind:value={instruction}
           disabled={busy}
-          placeholder={$pluginText(mode === "generate" ? "Tell {provider} what to write at the cursor" : "Tell {provider} how to rewrite the selection", { provider: providerName || $pluginText("the AI provider") })}
-        ></textarea
+          placeholder={$pluginText(
+            mode === "generate"
+              ? "Tell {provider} what to write at the cursor"
+              : "Tell {provider} how to rewrite the selection",
+            { provider: providerName || $pluginText("the AI provider") },
+          )}></textarea
         ></label
       >{/if}
     {#if !busy && !reviewing}
       <p class="muted-note">
-        {$pluginText("Context can include this manuscript and related entries. An inline mention alone doesn’t include Lore text. Add a World relationship in Details → Relationships → Writing Studio to include an entry.")}
+        {$pluginText(
+          "Context can include this manuscript and related entries. An inline mention alone doesn’t include Lore text. Add a World relationship in Details → Relationships → Writing Studio to include an entry.",
+        )}
       </p>
     {/if}
     <AiProposalPreview
@@ -230,7 +237,11 @@ onDestroy(() => {
     {/if}
     {#if message}<p class="ai-error" role="alert">{$pluginText(message)}</p>{/if}
     {#if run?.usage}<p class="muted-note">
-        {$pluginText("Provider usage:")} {run.usage.inputTokens} {$pluginText("input +")} {run.usage.outputTokens} {$pluginText("output tokens.")}
+        {$pluginText("Provider usage:")}
+        {run.usage.inputTokens}
+        {$pluginText("input +")}
+        {run.usage.outputTokens}
+        {$pluginText("output tokens.")}
       </p>{/if}
     {#if !busy && reviewing}<div class="ai-rewrite-actions">
         <button

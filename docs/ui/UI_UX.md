@@ -147,11 +147,17 @@ You can leave Settings and return to see progress. Daena shows the amount
 received when the total is unknown. **Cancel** stops the transfer. After
 cancellation or a connection failure, **Retry** starts from the beginning.
 A failed verification discards the download. Check again for a corrected
-release. **View release** remains available.
+release. If the download control had focus, focus moves to **View release**.
+
+The progress bar exposes the current value to screen readers. The live
+status reports progress in steps of 10 percentage points through 90%, or
+25 MB when the total is unknown, then reports verification and its result.
 
 After verification, choose **Install and restart** and confirm the version.
-**Later** keeps the package in memory until you install it, choose
-**Discard download**, switch channels or quit. Scheduled checks pause
+**Later** or **Escape** returns focus to **Install and restart** and keeps
+the package in memory until you install it, choose **Discard download**,
+switch channels or quit. Discarding from the keyboard returns focus to
+**Download update**. Scheduled checks pause
 while a download is in progress or held in memory. Quitting never installs
 an update.
 

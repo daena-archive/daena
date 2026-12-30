@@ -8,8 +8,9 @@ import { mountTimeline } from "../../packages/modules/timeline/src/index.ts";
 import "vis-timeline/styles/vis-timeline-graph2d.min.css";
 import Fixture from "./Fixture.svelte";
 import DialogHost from "$lib/DialogHost.svelte";
-import { recentProjectDialog } from "$lib/dialogs.svelte.ts";
-import { setDisplayLanguage } from "$lib/i18n";
+import { confirmDialog, recentProjectDialog } from "$lib/dialogs.svelte.ts";
+import { messages, setDisplayLanguage } from "$lib/i18n";
+import { get as readStore } from "svelte/store";
 import CollectionFixture from "./CollectionFixture.svelte";
 import ExtensionsPanel from "$lib/plugins/ExtensionsPanel.svelte";
 import { CatalogRefresh } from "$lib/plugins/catalog-refresh.svelte.ts";
@@ -1056,18 +1057,37 @@ async function run() {
     );
   });
   pane.style.paddingInline = "";
-  const appUpdates = new AppUpdates();
+  const appUpdates = new AppUpdates({
+    projectRoot: () => "/example",
+    confirm: (version) => {
+      const copy = readStore(messages).settings;
+      return confirmDialog({
+        title: copy.installTitle(version),
+        message: copy.installPrompt,
+        confirmLabel: copy.installUpdate,
+        cancelLabel: copy.later,
+      });
+    },
+  });
   appUpdates.setChannel("alpha");
   appUpdates.lastSuccess = Date.now();
   appUpdates.error = "Could not reach GitHub. Check your internet connection and try again.";
-  for (const [mode, language] of [["dark", "ja"], ["light", "en"]]) {
-    applyThemePreference(mode, document.documentElement, false);
+  for (const [mode, language, overlay] of [
+    ["dark", "ja"], ["light", "ja", { "accent-dark": "#624288" }], ["light", "en"],
+  ]) {
+    applyThemePreference(mode, document.documentElement, false, overlay);
     setDisplayLanguage(language);
-    await test(Settings, { themePreference: "system", appUpdates, recentProjects: [], version: "0.1.0-beta.4" }, () => {
+    if (overlay) pane.style.setProperty("--type-control", "18px/1.5 system-ui");
+    await test(Settings, { themePreference: mode, appUpdates, recentProjects: [], version: "0.1.0-beta.4" }, async () => {
       [".settings-layout", ".theme-options button.active", ".update-channel-options button.active",
         ".automatic", ".update-hint", ".update-actions", ".update-status", ".last-check"].forEach(fits);
       get(".automatic input").focus();
       check(document.activeElement === get(".automatic input"), "automatic checks must accept focus");
+      const checkButton = get(".update-actions .quiet-button");
+      checkButton.focus();
+      flushSync(() => (appUpdates.pending = "manual"));
+      check(document.activeElement === checkButton && checkButton.ariaDisabled === "true", "lost focus while checking");
+      flushSync(() => (appUpdates.pending = null));
       for (const group of pane.querySelectorAll(".theme-options")) {
         const rows = new Set([...group.querySelectorAll("button")].map(option => option.getBoundingClientRect().top));
         check(rows.size === 1, "Settings choices split across rows");
@@ -1094,7 +1114,36 @@ async function run() {
         if (state === "running") {
           fits(".transfer progress");
           check(get(".transfer progress").position === 0.75, "incorrect download progress");
+          const live = get('.transfer-status[role="status"][aria-atomic="true"]');
+          check(live.textContent.includes("70%"), "missing download milestone");
+          check(get(".transfer progress").getAttribute("aria-label") === readStore(messages).settings.downloading,
+            "untranslated progress name");
+          flushSync(() => (appUpdates.progress = { received: 4e6, total: 4e6, verifying: true }));
+          check(live.textContent.trim() === readStore(messages).settings.verifying, "verification not announced");
         }
+        if (state === "verified") {
+          fits(".transfer button:last-child");
+          const dialog = mount(DialogHost, { target: pane });
+          try {
+            const install = get(".transfer button");
+            install.click();
+            await wait(70);
+            check(document.activeElement === get(".dialog-confirm"), "install confirmation focus");
+            check(get(".dialog-cancel").textContent.trim() === readStore(messages).settings.later, "Later label");
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", cancelable: true }));
+            check(document.activeElement === get(".dialog-close"), "Tab escaped the confirmation");
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true }));
+            check(document.activeElement === get(".dialog-confirm"), "Shift+Tab escaped the confirmation");
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+            await wait(70);
+            check(!appUpdates.installing && appUpdates.transfer === "verified" && document.activeElement === install,
+              "Escape must restore focus and retain the verified download");
+          } finally {
+            await unmount(dialog);
+          }
+        }
+        if (state === "verification")
+          check(document.activeElement === get(".update-actions .download"), "verification failure lost focus");
       }
       flushSync(() => {
         appUpdates.transfer = "idle";
@@ -1102,6 +1151,7 @@ async function run() {
         appUpdates.error = "Could not reach GitHub. Check your internet connection and try again.";
       });
     });
+    pane.style.removeProperty("--type-control");
     for (const collapsed of [false, true]) {
       await test(AppSidebar, {
         ready: true, collapsed, settingsActive: false, workspaces: [], tools: [], recentProjects: [], updateNotice: "v0.1.0-beta.12",

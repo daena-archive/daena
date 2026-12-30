@@ -66,10 +66,27 @@ const updateMessage = $derived.by(() => {
 });
 
 const settingsId = $props.id();
+const showTransfer = $derived(
+  appUpdates.result?.newer && appUpdates.result.download?.kind === "available" &&
+    !["verification", "missing", "stale"].includes(appUpdates.transfer),
+);
+let releaseButton: HTMLButtonElement | undefined = $state();
+let transferButton: HTMLButtonElement | undefined = $state();
+let discardButton: HTMLButtonElement | undefined = $state();
+
+// Move focus before a control disappears, and only in the pane that owns it.
+$effect.pre(() => {
+  if (!showTransfer && (document.activeElement === transferButton || document.activeElement === discardButton)) {
+    releaseButton?.focus();
+  } else if (appUpdates.transfer !== "verified" && discardButton && document.activeElement === discardButton) {
+    transferButton?.focus();
+  }
+});
+
 const downloadStatus = $derived.by(() => {
   const offer = appUpdates.result?.download;
   const copy = $messages.settings;
-  if (!offer) return "";
+  if (!appUpdates.result?.newer || !offer) return "";
   if (appUpdates.installError === "handoff") return copy.updateHandoff;
   if (appUpdates.installError === "interrupted") return copy.updateInterrupted;
   if (offer.kind !== "available") return copy[offer.kind];
@@ -83,6 +100,19 @@ const downloadStatus = $derived.by(() => {
 const megabytes = $derived(new Intl.NumberFormat($displayLanguage, {
   style: "unit", unit: "megabyte", maximumFractionDigits: 1,
 }));
+const percent = $derived(new Intl.NumberFormat($displayLanguage, { style: "percent" }));
+// The native progress bar exposes the current value. Keep live announcements
+// to milestones instead of sending every network chunk to the screen reader.
+const milestone = $derived.by(() => {
+  const progress = appUpdates.progress;
+  if (appUpdates.transfer !== "running" || !progress || progress.verifying) return "";
+  if (progress.total) {
+    const tenth = Math.floor(10 * progress.received / progress.total);
+    return tenth > 0 && tenth < 10 ? percent.format(tenth / 10) : "";
+  }
+  const mb = Math.floor(progress.received / 25e6) * 25;
+  return mb ? megabytes.format(mb) : "";
+});
 const packIndex = $derived(themePack
   ? themePacks.findIndex(pack => pack.pluginId === themePack?.pluginId && pack.themeId === themePack?.themeId)
   : -1);
@@ -164,8 +194,8 @@ async function handleClose() {
     <section>
       <h2 tabindex="-1" data-app-updates>{$ui("Updates")}</h2>
       <div class="row">
-        {$ui("Release channel")}
-        <div class="theme-options update-channel-options" role="group" aria-label={$messages.settings.updateChannel}>
+        <span id={settingsId + "-channel"}>{$ui("Release channel")}</span>
+        <div class="theme-options update-channel-options" role="group" aria-labelledby={settingsId + "-channel"}>
           {#each ["auto", "stable", "beta", "alpha"] as channel}
             {@const value = channel as UpdateChannelPreference}
             {@const hint = $messages.settings[`${value}Hint`]}
@@ -190,48 +220,52 @@ async function handleClose() {
       <div class="row">
         {$ui("Daena Archive")} · {$ui("v{0}", version)}
         <div class="update-actions">
-          <button type="button" class="download" onclick={() => appUpdates.openRelease()} disabled={Boolean(appUpdates.pending)}>
+          <button type="button" class="download" bind:this={releaseButton} onclick={() => appUpdates.openRelease()}
+            aria-disabled={appUpdates.pending ? true : undefined}>
             {appUpdates.result?.newer ? $ui("View release") : $messages.settings.downloadPage}
           </button>
-          <button type="button" class="quiet-button" onclick={() => appUpdates.check()} disabled={Boolean(appUpdates.pending) || appUpdates.locked}>
+          <button type="button" class="quiet-button" onclick={() => appUpdates.check()} disabled={appUpdates.locked}
+            aria-disabled={appUpdates.pending ? true : undefined}>
             {appUpdates.pending && appUpdates.pending !== "open" ? $messages.settings.checking : $messages.settings.checkForUpdate}
           </button>
         </div>
       </div>
-      <p class="update-status" class:error={appUpdates.error || appUpdates.limitedUntil} role="status">{updateMessage}</p>
-      {#if appUpdates.result?.newer}
-        {#if appUpdates.result.latestPrerelease}
-          <p class="update-status">{$messages.settings.previewBackup}</p>
-        {/if}
-        <p class="update-status" role="status" class:error={appUpdates.installError || ["network", "verification", "stale"].includes(appUpdates.transfer)}>{downloadStatus}</p>
-        {#if appUpdates.result.download?.kind === "available" && !["verification", "missing", "stale"].includes(appUpdates.transfer)}
-          {@const state = appUpdates.transfer}
-          {@const progress = appUpdates.progress}
-          <div class="update-actions transfer">
-            {#if state === "running" && !progress?.verifying}
-              <progress aria-label={$messages.settings.downloading} max={progress?.total ?? 1}
-                value={progress?.total ? progress.received : undefined}></progress>
-              {#if progress}
-                <span>{progress.total ? Math.floor(progress.received / progress.total * 100) + "%" : megabytes.format(progress.received / 1e6)}</span>
-              {/if}
+      <p class="update-status" class:error={appUpdates.error || appUpdates.limitedUntil} role="status" aria-atomic="true">{updateMessage}</p>
+      {#if appUpdates.result?.newer && appUpdates.result.latestPrerelease}
+        <p class="update-status">{$messages.settings.previewBackup}</p>
+      {/if}
+      <p class="update-status transfer-status" role="status" aria-atomic="true"
+        class:error={appUpdates.installError || ["network", "verification", "stale"].includes(appUpdates.transfer)}
+        >{downloadStatus}{#if milestone}<span class="sr-only"> {milestone}</span>{/if}</p>
+      {#if showTransfer}
+        {@const state = appUpdates.transfer}
+        {@const progress = appUpdates.progress}
+        <div class="update-actions transfer">
+          {#if state === "running" && !progress?.verifying}
+            <progress aria-label={$messages.settings.downloading} max={progress?.total ?? 1}
+              value={progress?.total ? progress.received : undefined}></progress>
+            {#if progress}
+              <span aria-hidden={progress.total ? true : undefined}>{progress.total
+                ? percent.format(Math.floor(100 * progress.received / progress.total) / 100)
+                : megabytes.format(progress.received / 1e6)}</span>
             {/if}
-            <button type="button" class={state === "running" || state === "cancelling" ? "quiet-button" : "primary-button"}
-              aria-disabled={state === "cancelling" || appUpdates.installing}
-              onclick={() => state === "verified" ? appUpdates.install() : appUpdates.locked ? appUpdates.discard() : appUpdates.download()}>
-              {#if state === "verified"}
-                {$messages.settings.installUpdate}
-              {:else if appUpdates.locked}
-                {$ui("Cancel")}
-              {:else}
-                {state === "idle" ? $messages.settings.downloadUpdate : $ui("Retry")}
-              {/if}
-            </button>
+          {/if}
+          <button type="button" bind:this={transferButton} class={state === "running" || state === "cancelling" ? "quiet-button" : "primary-button"}
+            aria-disabled={state === "cancelling" || appUpdates.installing}
+            onclick={() => state === "verified" ? appUpdates.install() : appUpdates.locked ? appUpdates.discard() : appUpdates.download()}>
             {#if state === "verified"}
-              <button type="button" class="quiet-button" disabled={appUpdates.installing}
-                onclick={() => appUpdates.discard()}>{$messages.settings.discardUpdate}</button>
+              {$messages.settings.installUpdate}
+            {:else if appUpdates.locked}
+              {$ui("Cancel")}
+            {:else}
+              {state === "idle" ? $messages.settings.downloadUpdate : $ui("Retry")}
             {/if}
-          </div>
-        {/if}
+          </button>
+          {#if state === "verified"}
+            <button type="button" bind:this={discardButton} class="quiet-button" disabled={appUpdates.installing}
+              onclick={() => appUpdates.discard()}>{$messages.settings.discardUpdate}</button>
+          {/if}
+        </div>
       {/if}
       <p class="last-check">{appUpdates.lastSuccess
         ? $messages.settings.lastCheck(dateFormat.format(appUpdates.lastSuccess))
@@ -312,13 +346,14 @@ button { cursor: pointer; }
 .theme-options button.active { color: var(--action-ink); background: var(--action-bg); font-weight: 650; }
 .download { color: var(--link-ink); font-weight: 600; padding-inline: 0; }
 .download:hover { text-decoration: underline; }
-button:disabled { cursor: default; color: var(--unavailable-ink); }
+button:disabled, button[aria-disabled="true"] { cursor: default; color: var(--unavailable-ink); }
 p, small { color: var(--secondary-ink); font: var(--type-control); }
 p:empty { margin: 0; }
 label.automatic { grid-template-columns: auto 1fr; gap: 8px; min-height: 36px; align-items: center; cursor: pointer; }
 .update-hint, .last-check, .update-status:not(:empty) { max-inline-size: 34rem; margin: 4px 0; }
 .update-hint { margin: 0 0 8px 24px; max-inline-size: 31rem; }
 .update-status { color: var(--ink); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .transfer { margin-block: 8px; max-inline-size: 34rem; font: var(--type-control); }
 .transfer progress { accent-color: var(--action-bg); flex: 1 1 8rem; min-width: 0; }
 .transfer span { font-variant-numeric: tabular-nums; }

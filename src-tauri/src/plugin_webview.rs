@@ -50,7 +50,7 @@ pub(super) fn open_plugin_webview(
     .on_navigation(move |url| plugin_navigation_allowed(url, &document_origin))
     .on_page_load(|window, payload| {
         if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
-            let _ = window.eval(&plugin_language_script());
+            let _ = window.eval(plugin_language_script());
         }
     })
     .title(title)
@@ -536,7 +536,7 @@ pub(super) async fn plugin_mount_webview(
                         Some((state.bounds, state.hidden))
                     });
                 if let Some((bounds, hidden)) = loaded {
-                    let _ = webview.eval(&plugin_language_script());
+                    let _ = webview.eval(plugin_language_script());
                     let _ = webview.set_position(tauri::LogicalPosition::new(bounds.x, bounds.y));
                     let _ = webview.set_size(tauri::LogicalSize::new(bounds.width, bounds.height));
                     if !hidden {

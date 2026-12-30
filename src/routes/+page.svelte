@@ -238,9 +238,9 @@ import housesManifestJson from "../../packages/modules/houses/manifest.json";
 import {
   cacheUpdateChannelPreference,
   normalizeUpdateChannelPreference,
-  readUpdateChannelPreference,
   type UpdateChannelPreference,
 } from "$lib/appUpdate.ts";
+import { AppUpdates } from "$lib/app-updates.svelte";
 import { HOUSE_TYPE, PERSON_TYPE } from "$lib/houses/model.ts";
 import EntityIdentityDialog from "$lib/entity-lifecycle/EntityIdentityDialog.svelte";
 import MutationStatus from "$lib/entity-lifecycle/MutationStatus.svelte";
@@ -327,8 +327,11 @@ let themePreference = $state<ThemePreference>(initialThemePreference);
 let themePack = $state<ThemePackRef | null>(null);
 let projectThemePack = $state<ReturnType<typeof normalizeProjectThemePack>>({ mode: "follow" });
 let themePacks = $state<InstalledThemePack[]>([]);
-const initialUpdateChannelPreference = readUpdateChannelPreference();
-let updateChannelPreference = $state<UpdateChannelPreference>(initialUpdateChannelPreference);
+const appUpdates = new AppUpdates();
+let updateSettingsLoaded = $state(false);
+$effect(() => {
+  if (updateSettingsLoaded && appUpdates.enabled) return untrack(() => appUpdates.watch());
+});
 applyThemePreference(
   initialThemePreference,
   document.documentElement,
@@ -2685,6 +2688,14 @@ async function openSettingsTab(nextSection?: SettingsSection) {
   await openInNewTab((store) => openSettings(nextSection ?? "general", store));
 }
 
+async function openAppUpdates() {
+  await openSettingsTab("general");
+  await tick();
+  const heading = document.querySelector<HTMLElement>('.location-view[data-focused="true"] [data-app-updates]');
+  heading?.focus({ preventScroll: true });
+  heading?.scrollIntoView({ block: "start" });
+}
+
 async function openProjectCenterTab(nextSection?: ProjectSection) {
   if (loc.currentShellLocation().kind === "project") {
     await openProjectCenter(nextSection ?? "overview");
@@ -3063,7 +3074,7 @@ function updateThemePack(next: ThemePackRef | null) {
   void project.settingsUpdate({ general: { appearance: { themePack: next } } }).catch(() => {});
 }
 function updateUpdateChannelPreference(preference: UpdateChannelPreference) {
-  updateChannelPreference = preference;
+  appUpdates.setChannel(preference);
   cacheUpdateChannelPreference(preference);
   void project.settingsUpdate({ general: { appearance: { updateChannel: preference } } }).catch(() => {});
 }
@@ -3074,9 +3085,9 @@ async function loadRecentProjects() {
     themePreference = normalizeThemePreference(settings.general.appearance.theme);
     themePack = normalizeThemePackRef(settings.general.appearance.themePack);
     cacheThemePreference(themePreference);
+    appUpdates.setChannel(normalizeUpdateChannelPreference(settings.general.appearance.updateChannel));
+    cacheUpdateChannelPreference(appUpdates.channel);
     await loadThemePacks();
-    updateChannelPreference = normalizeUpdateChannelPreference(settings.general.appearance.updateChannel);
-    cacheUpdateChannelPreference(updateChannelPreference);
     aiSettings = settings.ai;
     if (projectInfo) await loadAiPromptTemplates();
     if (recentProjects.length > 0 || settingsMigrated) return;
@@ -5834,7 +5845,7 @@ $effect(() => {
 onMount(() => {
   const stopObservingDialogs = observeModalDialogs(document.body, (open) => (renderedModalOpen = open));
   void appVersion().then((v) => (displayVersion = v));
-  void loadRecentProjects();
+  void loadRecentProjects().then(() => (updateSettingsLoaded = true));
   void closeNativePluginWebviews();
   const themeMedia = matchMedia("(prefers-color-scheme: dark)");
   const handleSystemThemeChange = () => {
@@ -6066,6 +6077,7 @@ onMount(() => {
     .catch(() => {});
   return () => {
     stopObservingDialogs();
+    appUpdates.cancel();
     themeMedia.removeEventListener("change", handleSystemThemeChange);
     closeListenerDisposed = true;
     unlistenWindowClose?.();
@@ -6631,6 +6643,9 @@ function panelId(group: ShellTabGroup) {
     createOpen={showCreateForm}
     projectCenterActive={loc.showSettings && loc.settingsSurface === "project"}
     settingsActive={loc.showSettings && loc.settingsSurface === "application"}
+    updateNotice={appUpdates.notice}
+    onOpenUpdates={openAppUpdates}
+    onDismissUpdate={() => appUpdates.dismiss()}
     version={displayVersion}
     onCreateProject={createProjectDirectory}
     onOpenProject={openProjectDirectory}
@@ -7144,7 +7159,7 @@ function panelId(group: ShellTabGroup) {
             {themePreference}
             {themePack}
             {projectThemePack}
-            {updateChannelPreference}
+            {appUpdates}
             {ready}
             bind:error
             shellNavigationHistory={groupActiveTab(group).history}

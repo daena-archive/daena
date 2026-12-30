@@ -112,6 +112,27 @@ faint for a link on paper. Links and button labels use readable fallback
 colors independently, leaving the rest of the pack in place. See the
 [theme pack contract](../plugins/PLUGIN_PLATFORM.md#13-theme-packs).
 
+## Application updates
+
+**Settings → General → Updates** shows the installed version and the last
+successful check on this device. **Check for update** contacts GitHub on
+request. **Auto** follows the installed build's [release channel](../ARCHITECTURE.md#git-and-external-integrations).
+It never enables network checks.
+
+**Automatically check for updates** starts off. When enabled, Daena checks
+at startup or while open if at least 24 hours have passed since the last
+attempt, including a manual or failed check. After sleep, one overdue
+check is enough. GitHub can require a longer wait. Turning checks off
+stops the schedule and ignores any pending automatic reply. If the device
+cannot save the preference, automatic checks stay off for this session.
+
+A newer release found automatically appears in the sidebar. Select it
+to review Updates or dismiss it to hide that version on the same channel.
+Manual checks still show dismissed versions. **View release** opens the
+matching GitHub page for manual download. A check never downloads an
+installer. Errors appear in Updates and leave the last successful time
+unchanged.
+
 ## Shared lifecycle
 
 Every first-party workspace uses the same actions:

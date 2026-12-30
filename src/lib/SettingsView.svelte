@@ -2,7 +2,8 @@
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
 import { Bot, X, FolderOpen } from "@lucide/svelte";
-import { checkAppUpdate, formatUpdateMessage, openDownloadPage, type AppUpdateCheck, type UpdateChannelPreference } from "$lib/appUpdate";
+import { formatUpdateMessage, type UpdateChannelPreference } from "$lib/appUpdate";
+import { AppUpdates } from "$lib/app-updates.svelte";
 import { displayLanguage, languageOptions, messages, setDisplayLanguage } from "$lib/i18n";
 import SettingsLayout from "$lib/shell/SettingsLayout.svelte";
 import type { ThemePreference } from "$lib/theme";
@@ -33,7 +34,7 @@ let {
   themePacks = [],
   projectOverride = false,
   onThemePackChange,
-  updateChannelPreference,
+  appUpdates = new AppUpdates(),
   onUpdateChannelChange,
   onRemoveRecent,
   onClose,
@@ -50,21 +51,19 @@ let {
   themePacks?: ThemePackChoice[];
   projectOverride?: boolean;
   onThemePackChange?: (pack: ThemePackRef | null) => void;
-  updateChannelPreference: UpdateChannelPreference;
+  appUpdates: AppUpdates;
   onUpdateChannelChange: (preference: UpdateChannelPreference) => void;
   onRemoveRecent: (root: string) => void;
   onClose: () => void;
   onBeforeNavigate?: (next: SettingsSection | null) => boolean | Promise<boolean>;
 } = $props();
 
-function createUpdateStatus(channel: UpdateChannelPreference) {
-  const status = $state({ channel, pending: "", result: null as AppUpdateCheck | null, error: "", releaseUrl: "" });
-  return status;
-}
-
-// Each channel selection owns its pending request, even when switching back.
-const update = $derived(createUpdateStatus(updateChannelPreference));
-let updateMessage = $derived(update.error ? $nativeErrorText(update.error) : update.result ? formatUpdateMessage(update.result, $messages.settings) : "");
+const dateFormat = $derived(new Intl.DateTimeFormat($displayLanguage, { dateStyle: "medium", timeStyle: "short" }));
+const updateMessage = $derived.by(() => {
+  if (appUpdates.error) return $nativeErrorText(appUpdates.error);
+  if (appUpdates.limitedUntil) return $messages.settings.rateLimited(dateFormat.format(appUpdates.limitedUntil));
+  return appUpdates.result ? formatUpdateMessage(appUpdates.result, $messages.settings) : "";
+});
 
 const settingsId = $props.id();
 const packIndex = $derived(themePack
@@ -77,38 +76,6 @@ const packHint = $derived(missingPack ? $messages.settings.packUnavailable
 function changePack(value: string) {
   const pack = themePacks[Number(value)];
   onThemePackChange?.(pack ? { pluginId: pack.pluginId, themeId: pack.themeId } : null);
-}
-
-async function checkForUpdate() {
-  const status = update;
-  if (status.pending) return;
-  status.pending = "check";
-  status.result = null;
-  status.error = "";
-  status.releaseUrl = "";
-  try {
-    const result = await checkAppUpdate(status.channel);
-    status.result = result;
-    if (result.newer) status.releaseUrl = result.htmlUrl;
-  } catch (cause) {
-    status.error = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    status.pending = "";
-  }
-}
-
-async function openUpdatesPage() {
-  const status = update;
-  if (status.pending) return;
-  status.pending = "open";
-  status.error = "";
-  try {
-    await openDownloadPage(status.releaseUrl || undefined);
-  } catch (cause) {
-    status.error = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    status.pending = "";
-  }
 }
 
 async function goToSection(next: SettingsSection) {
@@ -178,31 +145,46 @@ async function handleClose() {
       {#if projectOverride}<p>{$ui("This project uses its own theme pack setting.")}</p>{/if}
     </section>
     <section>
-      <h2>{$ui("Updates")}</h2>
+      <h2 tabindex="-1" data-app-updates>{$ui("Updates")}</h2>
       <div class="row">
         {$ui("Release channel")}
         <div class="theme-options update-channel-options" role="group" aria-label={$messages.settings.updateChannel}>
           {#each ["auto", "stable", "beta", "alpha"] as channel}
             {@const value = channel as UpdateChannelPreference}
             {@const hint = $messages.settings[`${value}Hint`]}
-            <button type="button" class:active={updateChannelPreference === value} aria-pressed={updateChannelPreference === value}
+            <button type="button" class:active={appUpdates.channel === value} aria-pressed={appUpdates.channel === value}
               aria-describedby={settingsId + value} title={hint} onclick={() => onUpdateChannelChange(value)}>{$messages.settings[value]}</button>
             <span hidden id={settingsId + value}>{hint}</span>
           {/each}
         </div>
       </div>
+      <label class="automatic">
+        <input class="choice-input" type="checkbox" checked={appUpdates.enabled} aria-describedby={settingsId + "-automatic"}
+          onchange={(event) => {
+            appUpdates.setEnabled(event.currentTarget.checked);
+            event.currentTarget.checked = appUpdates.enabled;
+          }} />
+        {$messages.settings.automaticChecks}
+      </label>
+      <p class="update-hint" id={settingsId + "-automatic"}>{$messages.settings.automaticHint}</p>
+      {#if appUpdates.storageError}
+        <p class="error update-hint" role="alert">{$messages.settings.updateStorageError}</p>
+      {/if}
       <div class="row">
         {$ui("Daena Archive")} · {$ui("v{0}", version)}
         <div class="update-actions">
-          <button type="button" class="download" onclick={openUpdatesPage} disabled={Boolean(update.pending)}>
-            {update.releaseUrl ? $ui("View release") : $messages.settings.downloadPage}
+          <button type="button" class="download" onclick={() => appUpdates.openRelease()} disabled={Boolean(appUpdates.pending)}>
+            {appUpdates.result?.newer ? $ui("View release") : $messages.settings.downloadPage}
           </button>
-          <button type="button" class="quiet-button" onclick={checkForUpdate} disabled={Boolean(update.pending)}>
-            {update.pending === "check" ? $messages.settings.checking : $messages.settings.checkForUpdate}
+          <button type="button" class="quiet-button" onclick={() => appUpdates.check()} disabled={Boolean(appUpdates.pending)}>
+            {appUpdates.pending && appUpdates.pending !== "open" ? $messages.settings.checking : $messages.settings.checkForUpdate}
           </button>
         </div>
       </div>
-      <p class="update-status" class:error={update.error} role="status">{updateMessage}</p>
+      <p class="update-status" class:error={appUpdates.error || appUpdates.limitedUntil} role="status">{updateMessage}</p>
+      <p class="last-check">{appUpdates.lastSuccess
+        ? $messages.settings.lastCheck(dateFormat.format(appUpdates.lastSuccess))
+        : $messages.settings.neverChecked}</p>
     </section>
     <section>
       <h2>{$messages.common.recentProjects}</h2>
@@ -282,6 +264,11 @@ button { cursor: pointer; }
 button:disabled { cursor: default; color: var(--unavailable-ink); }
 p, small { color: var(--secondary-ink); font: var(--type-control); }
 p:empty { margin: 0; }
+label.automatic { grid-template-columns: auto 1fr; gap: 8px; min-height: 36px; align-items: center; cursor: pointer; }
+.update-hint, .last-check, .update-status:not(:empty) { max-inline-size: 34rem; margin: 4px 0; }
+.update-hint { margin: 0 0 8px 24px; max-inline-size: 31rem; }
+.update-status { color: var(--ink); }
+[data-app-updates] { scroll-margin-top: 16px; }
 .error { color: var(--danger); }
 ul { margin: 0; padding: 0; }
 li small { min-width: 0; flex: 1 1 16rem; text-align: end; }

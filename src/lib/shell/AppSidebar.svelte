@@ -7,7 +7,7 @@ import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 import ProjectSwitcher from "./ProjectSwitcher.svelte";
 import RailContextMenu from "./RailContextMenu.svelte";
 import { workspaceIcon } from "./workspace-icons";
-import { Boxes, Home, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Settings as SettingsIcon } from "@lucide/svelte";
+import { ArrowUpCircle, Boxes, Home, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Settings as SettingsIcon, X } from "@lucide/svelte";
 import "./AppSidebar.css";
 
 export interface SidebarRecentProject {
@@ -43,6 +43,9 @@ let {
   createOpen,
   projectCenterActive,
   settingsActive,
+  updateNotice,
+  onOpenUpdates,
+  onDismissUpdate,
   version,
   onCreateProject,
   onOpenProject,
@@ -71,6 +74,9 @@ let {
   createOpen: boolean;
   projectCenterActive: boolean;
   settingsActive: boolean;
+  updateNotice: string;
+  onOpenUpdates: () => void;
+  onDismissUpdate: () => void;
   version: string;
   onCreateProject: () => void;
   onOpenProject: () => void;
@@ -99,6 +105,7 @@ type RailMenu = {
 
 let tooltip = $state<{ text: string; x: number; y: number } | null>(null);
 let railMenu = $state<RailMenu | null>(null);
+let settingsButton: HTMLButtonElement;
 
 function showTooltip(event: Event, title: string) {
   if (!collapsed || !ready || !title || railMenu) return;
@@ -323,7 +330,24 @@ $effect(() => {
         <span class="rail-icon"><Boxes size={16} strokeWidth={1.8} /></span><span>{$messages.workspace.project}</span>
       </button>
     {/if}
+    <div class="rail-update" aria-live="polite">
+      {#if updateNotice}
+        {@const title = $messages.settings.updateAvailable(updateNotice, null)}
+        <button type="button" class="rail-button" aria-label={title} {title} onclick={onOpenUpdates}
+          onmouseenter={(e) => showTooltip(e, title)} onmouseleave={hideTooltip}
+          onfocus={(e) => showTooltip(e, title)} onblur={hideTooltip}>
+          <span class="rail-icon"><ArrowUpCircle size={16} aria-hidden="true" /></span>
+          <span>{$messages.settings.updateNotice}<small>{updateNotice}</small></span>
+        </button>
+        <button type="button" class="rail-button dismiss-update" aria-label={$messages.settings.dismissUpdate(updateNotice)}
+          title={$messages.settings.dismissUpdate(updateNotice)}
+          onclick={() => { onDismissUpdate(); settingsButton.focus(); }}>
+          <X size={15} aria-hidden="true" />
+        </button>
+      {/if}
+    </div>
     <button
+      bind:this={settingsButton}
       aria-expanded={settingsActive}
       class:active={settingsActive}
       class="rail-button muted-button"

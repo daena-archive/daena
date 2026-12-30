@@ -17,6 +17,8 @@ import notebook from "../../static/illustrations/notebook-compass.svg?inline";
 import SandboxView from "$lib/plugins/SandboxView.svelte";
 import { reserveMenuSpace } from "$lib/plugins/popover-overlap.ts";
 import Settings from "$lib/SettingsView.svelte";
+import { AppUpdates } from "$lib/app-updates.svelte.ts";
+import AppSidebar from "$lib/shell/AppSidebar.svelte";
 import Editor from "$lib/editor/RichTextEditor.svelte";
 import MarkdownArticle from "$lib/markdown/MarkdownArticle.svelte";
 import InspectorOverview from "$lib/shell/InspectorOverview.svelte";
@@ -1054,17 +1056,34 @@ async function run() {
     );
   });
   pane.style.paddingInline = "";
-  await test(
-    Settings,
-    { themePreference: "system", updateChannelPreference: "alpha", recentProjects: [] },
-    () => {
-      [".settings-layout", ".theme-options button.active", ".update-channel-options button.active"].forEach(fits);
+  const appUpdates = new AppUpdates();
+  appUpdates.setChannel("alpha");
+  appUpdates.lastSuccess = Date.now();
+  appUpdates.error = "Could not reach GitHub. Check your internet connection and try again.";
+  for (const [mode, language] of [["dark", "ja"], ["light", "en"]]) {
+    applyThemePreference(mode, document.documentElement, false);
+    setDisplayLanguage(language);
+    await test(Settings, { themePreference: "system", appUpdates, recentProjects: [], version: "0.1.0-beta.4" }, () => {
+      [".settings-layout", ".theme-options button.active", ".update-channel-options button.active",
+        ".automatic", ".update-hint", ".update-actions", ".update-status", ".last-check"].forEach(fits);
+      get(".automatic input").focus();
+      check(document.activeElement === get(".automatic input"), "automatic checks must accept focus");
       for (const group of pane.querySelectorAll(".theme-options")) {
         const rows = new Set([...group.querySelectorAll("button")].map(option => option.getBoundingClientRect().top));
         check(rows.size === 1, "Settings choices split across rows");
       }
-    },
-  );
+    });
+    for (const collapsed of [false, true]) {
+      await test(AppSidebar, {
+        ready: true, collapsed, settingsActive: false, workspaces: [], tools: [], recentProjects: [], updateNotice: "v0.1.0-beta.12",
+        onDismissUpdate: () => {},
+      }, () => {
+        [".rail-update", ".rail-update button", ".dismiss-update"].forEach(fits);
+        get(".dismiss-update").click();
+        check(document.activeElement === get(".rail-update + .rail-button"), "dismissal must focus Settings");
+      });
+    }
+  }
   await test(Fixture, { surface: "fields", person }, () => {
     fits(".project-layout");
     fits(".tab-bar");

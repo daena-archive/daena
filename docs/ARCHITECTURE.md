@@ -315,8 +315,15 @@ when a plugin package changes its own schema or stored data version.
 
 ## Git and external integrations
 
-Settings → General → About checks the 100 most recent GitHub releases on
-request. Stable excludes previews identified by either the version tag or
+Manual and [opt-in automatic checks](ui/UI_UX.md#application-updates)
+use the same desktop command to read the 100 most recent GitHub releases.
+Only the main shell may request a check. The request uses the public
+release feed without project data or account credentials. The shell keeps
+consent, attempt and success times, rate-limit deadlines and dismissed
+versions in device-local storage. It records an automatic attempt before
+contacting GitHub so restarting offline cannot trigger repeated requests.
+
+Stable excludes previews identified by either the version tag or
 GitHub. Beta also includes beta and release candidate tags. Alpha includes
 all previews. Auto follows the installed build’s channel. When no stable
 release exists, untagged debug builds using a stable package version can
@@ -325,8 +332,8 @@ preview Beta or, if unavailable, Alpha on Auto.
 Published builds offer only higher semantic versions. For example,
 `0.1.0-beta.2` can upgrade to `0.1.0`, and changing channels on `0.1.0`
 cannot offer that earlier beta. Build metadata alone never triggers an
-update. Changing channels clears the previous result. **View release**
-opens the matching release page for manual download.
+update. Changing channels clears the previous result and invalidates
+outstanding replies, even when switching back.
 
 **Project Center → Snapshots** provides optional Git history for portable
 files. Before committing, the Rust core flushes saved changes, validates

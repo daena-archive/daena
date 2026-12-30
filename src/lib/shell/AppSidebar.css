@@ -187,6 +187,38 @@
 .rail-spacer {
   flex: 1;
 }
+.rail-update {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.rail-update:empty { display: none; }
+.rail-update .rail-button {
+  min-width: 0;
+  min-height: var(--control-min-height);
+  height: auto;
+  color: var(--rail-text);
+  padding: 6px 8px;
+}
+.rail-update .rail-button > span:not(.rail-icon) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rail-update small {
+  display: block;
+  margin-top: 2px;
+  color: var(--rail-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.rail-update .dismiss-update {
+  flex: none;
+  width: var(--control-min-height);
+  justify-content: center;
+}
+.rail-collapsed .rail-update {
+  flex-direction: column;
+}
 .rail-footer {
   padding: 10px 8px 0;
   color: var(--rail-text-faint);

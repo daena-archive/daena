@@ -61,6 +61,15 @@ export const ja = {
     preview: "プレビュー",
     checking: "確認中…",
     checkForUpdate: "アップデートを確認",
+    automaticChecks: "アップデートを自動的に確認する",
+    automaticHint:
+      "Daena の起動中、24 時間に 1 回 GitHub を確認します。プロジェクトのデータは送信されず、自動ダウンロードも行いません。",
+    updateStorageError: "更新の設定を保存できませんでした。今回は自動確認をオフにしました。",
+    lastCheck: (when: string) => `最後に確認できた日時 · ${when}`,
+    neverChecked: "まだ更新を確認できていません",
+    rateLimited: (when: string) => `GitHub のリクエスト上限に達しました。${when} 以降にもう一度お試しください。`,
+    updateNotice: "更新があります",
+    dismissUpdate: (version: string) => `${version} の更新通知を閉じる`,
     downloadPage: "ダウンロードページを開く",
     updateAvailable: (version: string, channel: string | null) =>
       `アップデートがあります（${version}${channel ? `、${channel}版` : ""}）`,

@@ -104,6 +104,7 @@ import RelationshipPicker from "$lib/RelationshipPicker.svelte";
 import InspectorDateField from "$lib/date/InspectorDateField.svelte";
 import housesManifestJson from "../../../packages/modules/houses/manifest.json";
 import { type UpdateChannelPreference } from "$lib/appUpdate.ts";
+import type { AppUpdates } from "$lib/app-updates.svelte";
 import { formatHouseMemberSummary } from "$lib/houses/fetch.ts";
 import { treeHistoryKey, sameTreeSession, HOUSE_TYPE } from "$lib/houses/model.ts";
 import { reversedDateRange } from "$lib/date";
@@ -163,7 +164,7 @@ interface Props {
   themePreference: ThemePreference;
   themePack: ThemePackRef | null;
   projectThemePack: ProjectThemePack;
-  updateChannelPreference: UpdateChannelPreference;
+  appUpdates: AppUpdates;
   ready: boolean;
   error: string;
   shellNavigationHistory: ShellNavigationHistory;
@@ -415,7 +416,7 @@ let {
   themePreference,
   themePack,
   projectThemePack,
-  updateChannelPreference,
+  appUpdates,
   ready,
   error = $bindable(),
   shellNavigationHistory,
@@ -817,7 +818,7 @@ function observePanel(panel: HTMLElement) {
       themePacks={administration.themePackChoices()}
       projectOverride={!!projectInfo && projectThemePack.mode !== "follow"}
       onThemePackChange={administration.updateThemePack}
-      {updateChannelPreference}
+      {appUpdates}
       onUpdateChannelChange={administration.updateUpdateChannelPreference}
       onRemoveRecent={administration.removeRecentProject}
       onClose={administration.closeAdministrationTab}

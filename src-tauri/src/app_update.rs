@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -143,17 +143,45 @@ fn evaluate_update(
 
 fn channel_empty_message(channel: ReleaseChannel) -> &'static str {
     match channel {
-        ReleaseChannel::Stable => {
-            "No stable releases published yet. Try Beta or Alpha in Settings → About."
-        }
-        ReleaseChannel::Beta => {
-            "No stable or beta releases published yet. Try Alpha in Settings → About."
-        }
+        ReleaseChannel::Stable => "No stable releases published yet. Try Beta or Alpha.",
+        ReleaseChannel::Beta => "No stable or beta releases published yet. Try Alpha.",
         ReleaseChannel::Alpha => "Could not read the latest version.",
     }
 }
 
-fn check_update(preference: UpdateChannelPreference) -> Result<AppUpdateCheck, String> {
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum CheckError {
+    Message(String),
+    RateLimited {
+        #[serde(rename = "retryAt")]
+        retry_at: u64,
+    },
+}
+
+impl From<String> for CheckError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+// GitHub expresses Retry-After as a delay and X-RateLimit-Reset as an epoch.
+fn retry_at(headers: &reqwest::header::HeaderMap, now: u64) -> u64 {
+    let seconds = |name: &str| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+    let reset = if seconds("x-ratelimit-remaining") == Some(0) {
+        seconds("x-ratelimit-reset").unwrap_or_default()
+    } else {
+        0
+    };
+    let next = reset.max(now.saturating_add(seconds("retry-after").unwrap_or_default()));
+    if next > now {
+        next
+    } else {
+        now + 60
+    }
+}
+
+fn check_update(preference: UpdateChannelPreference) -> Result<AppUpdateCheck, CheckError> {
     let current_version = parse_version(crate::version::current())
         .ok_or_else(|| "Current version is invalid.".to_string())?;
     let client = reqwest::blocking::Client::builder()
@@ -172,33 +200,48 @@ fn check_update(preference: UpdateChannelPreference) -> Result<AppUpdateCheck, S
             } else {
                 "Could not reach GitHub. Check your internet connection and try again."
             }
+            .to_string()
         })?;
-    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || response.status() == reqwest::StatusCode::FORBIDDEN
-            && response
-                .headers()
-                .get("x-ratelimit-remaining")
-                .is_some_and(|v| v == "0")
-    {
-        return Err("GitHub's request limit was reached. Try again later.".into());
-    }
-    if !response.status().is_success() {
-        return Err(format!(
-            "GitHub returned {}. Try again later.",
-            response.status()
-        ));
+    let status = response.status();
+    if !status.is_success() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let headers = response.headers();
+        let retry_at = retry_at(headers, now.as_secs());
+        // A secondary limit can be reported only in the response message.
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status == reqwest::StatusCode::FORBIDDEN
+                && (headers.contains_key("retry-after")
+                    || headers
+                        .get("x-ratelimit-remaining")
+                        .is_some_and(|v| v == "0")
+                    || response
+                        .json::<serde_json::Value>()
+                        .ok()
+                        .is_some_and(|body| {
+                            body["message"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("rate limit"))
+                        }))
+        {
+            return Err(CheckError::RateLimited { retry_at });
+        }
+        return Err(format!("GitHub returned {status}. Try again later.").into());
     }
     let releases: Vec<GithubRelease> = response
         .json()
         .map_err(|_| "Could not read GitHub's release list.".to_string())?;
     let development_build = cfg!(debug_assertions) && option_env!("DAENA_VERSION").is_none();
-    evaluate_update(&current_version, &releases, preference, development_build)
+    evaluate_update(&current_version, &releases, preference, development_build).map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn app_check_update(
+    webview: tauri::Webview,
     channel_preference: Option<UpdateChannelPreference>,
-) -> Result<AppUpdateCheck, String> {
+) -> Result<AppUpdateCheck, CheckError> {
+    crate::require_settings_shell(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
         check_update(channel_preference.unwrap_or_default())
     })
@@ -209,6 +252,19 @@ pub async fn app_check_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limit_honors_both_deadlines_and_falls_back_to_one_minute() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(retry_at(&headers, 100), 160);
+        headers.insert("retry-after", "30".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "200".parse().unwrap());
+        assert_eq!(retry_at(&headers, 100), 130);
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        assert_eq!(retry_at(&headers, 100), 200);
+        let error = CheckError::RateLimited { retry_at: 200 };
+        assert_eq!(serde_json::to_value(error).unwrap()["retryAt"], 200);
+    }
 
     fn release(tag: &str, draft: bool) -> GithubRelease {
         GithubRelease {

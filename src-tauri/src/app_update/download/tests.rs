@@ -2,7 +2,7 @@ use super::*;
 use crate::app_update::{evaluate_update, GithubRelease, ReleaseAsset};
 use serde_json::json;
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Write},
     net::TcpListener,
 };
 use tauri::test::{mock_builder, mock_context, noop_assets};
@@ -229,7 +229,19 @@ fn response(body: &str, length: Option<usize>) -> reqwest::Url {
     let wire = format!("HTTP/1.1 200 OK\r\n{header}Connection: close\r\n\r\n{body}");
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        stream.read(&mut [0u8; 4096]).unwrap();
+        let mut request = BufReader::new(&stream);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(
+                request.read_line(&mut line).unwrap(),
+                0,
+                "incomplete request"
+            );
+            if line == "\r\n" {
+                break;
+            }
+        }
         stream.write_all(wire.as_bytes()).unwrap();
     });
     url.parse().unwrap()

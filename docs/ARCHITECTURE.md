@@ -352,6 +352,10 @@ Apple silicon app bundle, Windows NSIS installation or Linux AppImage.
 Windows and Linux support x86-64 and ARM64. Other builds and releases
 without a matching package retain manual downloads.
 
+On macOS and Linux, replacing the package requires write access to both
+the package and its parent directory. The host uses Tauri’s launch path
+checks on macOS and rechecks eligibility before project teardown.
+
 Installation requires a single-use request from the main shell bound to
 the verified download. A concurrent Quit supersedes a pending request
 and can only close the app. After the [editor checks](storage/STORAGE.md#editor-saves),

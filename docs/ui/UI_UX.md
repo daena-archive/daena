@@ -137,6 +137,12 @@ and the selected release has a package for this platform. Otherwise,
 Updates explains why a manual download is needed. Before trying a preview,
 back up your projects in **Project Center → Data & recovery**.
 
+On macOS, copy Daena out of the disk image and open the installed app
+directly. Launching through a symbolic link can limit updates to manual
+downloads. On Linux, both the AppImage and its containing folder must be
+writable. If the installation becomes read-only after download, Daena
+checks again before closing the project.
+
 You can leave Settings and return to see progress. Daena shows the amount
 received when the total is unknown. **Cancel** stops the transfer. After
 cancellation or a connection failure, **Retry** starts from the beginning.

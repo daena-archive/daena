@@ -2,6 +2,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 
 use crate::settings::UpdateChannelPreference;
 
@@ -267,7 +268,11 @@ pub async fn app_check_update(
         .await
         .map_err(|_| "Could not check for updates.".to_string())??;
     if result.newer {
-        result.download = downloads.offer(id, &result);
+        result.download = downloads.offer(
+            id,
+            &result,
+            download::installed_bundle(webview.app_handle()),
+        );
     }
     Ok(result)
 }

@@ -23,7 +23,10 @@ use tauri_plugin_dialog::{
 use uuid::Uuid;
 
 use crate::ai::SharedAiRuntime;
-use crate::app_update::{download::Downloads, install::handoff};
+use crate::app_update::{
+    download::{installed_bundle, Downloads},
+    install::handoff,
+};
 use crate::image_generation::SharedImageGeneration;
 use crate::project_commands::close_project_for_app;
 use crate::watcher::SharedProjectWatcher;
@@ -605,7 +608,7 @@ pub(crate) fn app_prepare_update<R: tauri::Runtime>(
     id: Uuid,
 ) -> Result<Uuid, InstallError> {
     crate::require_settings_shell(&webview).map_err(|_| InstallError::Stale)?;
-    if !downloads.verified(id) {
+    if !downloads.verified(id) || !installed_bundle(webview.app_handle()) {
         return Err(InstallError::Stale);
     }
     handshake()
@@ -646,7 +649,8 @@ fn run_update(
 ) -> Result<(), InstallError> {
     let mut worker = start_close_worker();
     let downloads = app.state::<Downloads>();
-    if !downloads.verified(id) {
+    // The installation can move or become read-only during the save prompts.
+    if !downloads.verified(id) || !installed_bundle(&app) {
         return Err(InstallError::Stale);
     }
     let root = crate::current_info(app.state::<SharedCore>().inner())

@@ -57,7 +57,7 @@ pub(crate) fn setup(app: &tauri::App) -> tauri::Result<()> {
     let target = if configured
         && !cfg!(debug_assertions)
         && app.package_info().version.to_string() == crate::version::current()
-        && installed_bundle(app)
+        && installed_bundle(app.handle())
     {
         app.handle()
             .plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -72,11 +72,33 @@ pub(crate) fn setup(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn installed_bundle(_app: &tauri::App) -> bool {
+// Both installers rename the current package before writing its replacement.
+// The file's mode alone says nothing about the user's access to its parent.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn replaceable(path: &std::path::Path) -> bool {
+    use rustix::fs::{access, Access};
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    path.is_absolute()
+        && path.symlink_metadata().is_ok_and(|meta| {
+            let expected_kind = if cfg!(target_os = "macos") {
+                meta.is_dir()
+            } else {
+                meta.is_file()
+            };
+            expected_kind && !meta.permissions().readonly()
+        })
+        && access(path, Access::WRITE_OK).is_ok()
+        && access(parent, Access::WRITE_OK | Access::EXEC_OK).is_ok()
+}
+
+pub(crate) fn installed_bundle<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> bool {
     use tauri::utils::platform::bundle_type;
     #[cfg(target_os = "macos")]
     {
-        let Ok(exe) = std::env::current_exe() else {
+        // Use the same launch path policy as the updater and restart code.
+        let Ok(exe) = tauri::utils::platform::current_exe() else {
             return false;
         };
         let Ok(bundle) = tauri_plugin_updater::extract_path_from_executable(&exe) else {
@@ -86,16 +108,15 @@ fn installed_bundle(_app: &tauri::App) -> bool {
             && bundle.extension().is_some_and(|ext| ext == "app")
             && !bundle.starts_with("/Volumes")
             && !bundle.iter().any(|part| part == "AppTranslocation")
-            && bundle.metadata().is_ok_and(|m| !m.permissions().readonly())
+            && replaceable(&bundle)
     }
     #[cfg(target_os = "linux")]
     {
         bundle_type() == Some(BundleType::AppImage)
-            && _app.env().appimage.is_some_and(|path| {
-                std::path::Path::new(&path)
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && !m.permissions().readonly())
-            })
+            && _app
+                .env()
+                .appimage
+                .is_some_and(|path| replaceable(std::path::Path::new(&path)))
     }
     #[cfg(target_os = "windows")]
     {
@@ -262,12 +283,17 @@ impl Downloads {
         }
     }
 
-    pub(super) fn offer(&self, id: Uuid, check: &AppUpdateCheck) -> Option<Availability> {
+    pub(super) fn offer(
+        &self,
+        id: Uuid,
+        check: &AppUpdateCheck,
+        installed: bool,
+    ) -> Option<Availability> {
         let mut slot = self.slot.lock().unwrap();
         if slot.id != id || slot.channel != check.update_channel_preference {
             return None;
         }
-        let Some(target) = self.target.as_deref() else {
+        let Some(target) = self.target.as_deref().filter(|_| installed) else {
             return Some(Availability::Unsupported);
         };
         match Offer::new(check, target) {
@@ -457,6 +483,9 @@ pub(crate) async fn app_download_update<R: tauri::Runtime>(
     progress: Channel<Progress>,
 ) -> Result<String, Failure> {
     crate::require_settings_shell(&webview).map_err(|_| Failure::Stale)?;
+    if !installed_bundle(webview.app_handle()) {
+        return Err(Failure::Stale);
+    }
     let (offer, cancelled) = downloads.start(id)?;
     tokio::select! {
         biased;

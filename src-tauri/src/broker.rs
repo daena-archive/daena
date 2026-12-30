@@ -1483,18 +1483,7 @@ pub(super) async fn switch_project(
         let mut next_watcher = next_watcher
             .lock()
             .map_err(|_| "project watcher lock poisoned".to_string())?;
-        close_project_for_app(
-            &window,
-            core.inner(),
-            window.state::<SharedPhysicalJobs>().inner(),
-            window.state::<SharedPluginHost>().inner(),
-            window.state::<ai::SharedAiRuntime>().inner(),
-            watcher.inner(),
-            window
-                .state::<image_generation::SharedImageGeneration>()
-                .inner(),
-            None,
-        )?;
+        close_project_for_app(&window, None)?;
         *core
             .lock()
             .map_err(|_| "project lifecycle lock poisoned".to_string())? = next;
@@ -1519,37 +1508,11 @@ pub(super) async fn switch_project(
 }
 
 #[tauri::command]
-pub(super) async fn project_close(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, SharedCore>,
-    jobs: tauri::State<'_, SharedPhysicalJobs>,
-    plugins: tauri::State<'_, SharedPluginHost>,
-    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
-    watcher: tauri::State<'_, SharedProjectWatcher>,
-    image_jobs: tauri::State<'_, image_generation::SharedImageGeneration>,
-) -> Result<(), String> {
+pub(super) async fn project_close(app: tauri::AppHandle) -> Result<(), String> {
     let _guard = begin_project_command()?;
-    cancel_physical_jobs(jobs.inner())?;
+    cancel_physical_jobs(app.state::<SharedPhysicalJobs>().inner())?;
     cancel_external_import_jobs()?;
-    let plugins = plugins.inner().clone();
-    let ai_runtime = ai_runtime.inner().clone();
-    let app = app.clone();
-    let core = state.inner().clone();
-    let jobs = jobs.inner().clone();
-    let watcher = watcher.inner().clone();
-    let image_jobs = image_jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        close_project_for_app(
-            &app,
-            &core,
-            &jobs,
-            &plugins,
-            &ai_runtime,
-            &watcher,
-            &image_jobs,
-            None,
-        )
-    })
-    .await
-    .map_err(|error| format!("project close worker failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || close_project_for_app(&app, None))
+        .await
+        .map_err(|error| format!("project close worker failed: {error}"))?
 }

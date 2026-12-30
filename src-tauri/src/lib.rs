@@ -181,29 +181,9 @@ fn cancel_image_generation_jobs(
     Ok(())
 }
 
-fn cancel_ai_requests_for(
-    plugins: &SharedPluginHost,
-    runtime: &ai::SharedAiRuntime,
-    project_id: &str,
-    plugin_id: Option<&str>,
-) -> Result<(), String> {
-    let mut host = plugins
-        .lock()
-        .map_err(|_| "plugin host lock poisoned".to_string())?;
-    if plugin_id.is_none() {
-        ai::cancel_project_work(runtime);
-    }
-    for request_id in host.ai_request_ids_for(project_id, plugin_id) {
-        let _ = ai::cancel_ai_request(runtime, &request_id);
-        let _ = ai::remove_ai_citations(runtime, &request_id);
-        host.remove_ai_request(&request_id);
-    }
-    Ok(())
-}
-
 /// Cancels AI requests bound to the given broker session ids.
 ///
-/// Lock order matches `cancel_ai_requests_for` and `dispatch_host_rpc`'s
+/// Lock order matches project close and `dispatch_host_rpc`'s
 /// poll/cancel path: the plugin host lock is held, then the AI runtime lock
 /// is taken inside `cancel_ai_request` and released before the next id.
 /// `ai.request.start` drops the host lock before it takes the runtime lock,
@@ -246,7 +226,7 @@ fn cancel_plugin_webview_ai(app: &tauri::AppHandle, origin: &str) {
     let plugins = plugins.inner();
     let runtime = runtime.inner();
     // Copy the ids, then drop the host lock. The helper locks the host again
-    // and then the AI runtime, which is the same order as `cancel_ai_requests_for`.
+    // and then the AI runtime, as during project close.
     let session_ids = match plugins.lock() {
         Ok(host) => host.session_ids_for_origin(origin),
         Err(_) => return,

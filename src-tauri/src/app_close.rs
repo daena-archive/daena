@@ -22,17 +22,13 @@ use tauri_plugin_dialog::{
 };
 use uuid::Uuid;
 
-use crate::ai::SharedAiRuntime;
 use crate::app_update::{
     download::{installed_bundle, Downloads},
     install::handoff,
 };
-use crate::image_generation::SharedImageGeneration;
 use crate::project_commands::close_project_for_app;
-use crate::watcher::SharedProjectWatcher;
 use crate::{
-    wait_for_project_commands, CloseWorkerGuard, SharedCore, SharedPhysicalJobs, SharedPluginHost,
-    CLOSE_IN_PROGRESS, ON_CLOSE_THREAD,
+    wait_for_project_commands, CloseWorkerGuard, SharedCore, CLOSE_IN_PROGRESS, ON_CLOSE_THREAD,
 };
 
 /// How long a held close request waits for the shell to acknowledge it before asking the author.
@@ -393,19 +389,6 @@ fn start_close_worker() -> CloseWorkerGuard {
     worker
 }
 
-fn teardown(app: &tauri::AppHandle, discard_root: Option<&str>) -> Result<(), String> {
-    close_project_for_app(
-        app,
-        app.state::<SharedCore>().inner(),
-        app.state::<SharedPhysicalJobs>().inner(),
-        app.state::<SharedPluginHost>().inner(),
-        app.state::<SharedAiRuntime>().inner(),
-        app.state::<SharedProjectWatcher>().inner(),
-        app.state::<SharedImageGeneration>().inner(),
-        discard_root,
-    )
-}
-
 /// Runs on a blocking worker. Only successful teardown permits destruction.
 fn run_confirmed_close(
     app: tauri::AppHandle,
@@ -416,7 +399,7 @@ fn run_confirmed_close(
     let core = app.state::<SharedCore>();
     finish_close(
         failed_save_root.as_deref(),
-        |discard_root| teardown(&app, discard_root),
+        |discard_root| close_project_for_app(&app, discard_root),
         |error| {
             const RETRY: &str = "Retry";
             const QUIT: &str = "Quit without saving";
@@ -674,7 +657,7 @@ fn run_update(
     finish_update(
         reviewed_root.as_deref(),
         root.as_deref(),
-        || teardown(&app, None),
+        || close_project_for_app(&app, None),
         || {
             let package = downloads.take_verified(id).ok_or(())?;
             let version = package.version().to_owned();

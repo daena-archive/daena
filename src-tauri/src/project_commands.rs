@@ -1887,18 +1887,18 @@ pub(super) async fn migration_apply(
 
 pub(super) fn close_project_for_app(
     app: &tauri::AppHandle,
-    core: &SharedCore,
-    jobs: &SharedPhysicalJobs,
-    plugins: &SharedPluginHost,
-    ai_runtime: &ai::SharedAiRuntime,
-    watcher: &SharedProjectWatcher,
-    image_jobs: &image_generation::SharedImageGeneration,
     discard_root: Option<&str>,
 ) -> Result<(), String> {
-    cancel_physical_jobs(jobs)?;
+    cancel_physical_jobs(app.state::<SharedPhysicalJobs>().inner())?;
     cancel_external_import_jobs()?;
-    cancel_image_generation_jobs(image_jobs)?;
-    let session = current_session(core)?;
+    cancel_image_generation_jobs(
+        app.state::<image_generation::SharedImageGeneration>()
+            .inner(),
+    )?;
+    let session = current_session(app.state::<SharedCore>().inner())?;
+    let plugins = app.state::<SharedPluginHost>();
+    let ai_runtime = app.state::<ai::SharedAiRuntime>();
+    let watcher = app.state::<SharedProjectWatcher>();
     let mut service = session
         .core
         .lock()
@@ -1921,15 +1921,15 @@ pub(super) fn close_project_for_app(
         let mut host = plugins
             .lock()
             .map_err(|_| "plugin host lock poisoned".to_string())?;
-        stop_project_watcher(watcher)?;
+        stop_project_watcher(&watcher)?;
         service
             .close_without_flush(trusted_shell())
             .map_err(|error| error.to_string())?;
-        ai::cancel_project_work(ai_runtime);
-        ai::detach_project_index(ai_runtime);
+        ai::cancel_project_work(&ai_runtime);
+        ai::detach_project_index(&ai_runtime);
         for request_id in host.ai_request_ids_for(&project_id, None) {
-            let _ = ai::cancel_ai_request(ai_runtime, &request_id);
-            let _ = ai::remove_ai_citations(ai_runtime, &request_id);
+            let _ = ai::cancel_ai_request(&ai_runtime, &request_id);
+            let _ = ai::remove_ai_citations(&ai_runtime, &request_id);
             host.remove_ai_request(&request_id);
         }
         host.deactivate_project(&project_id);

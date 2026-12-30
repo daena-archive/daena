@@ -4079,6 +4079,62 @@ for (const section of ["language", "lore"]) {
     groups.install(initial);
   }
 
+  // A late map command must not inherit approval from a clean map or
+  // from the explicit discard of an earlier revision of the same map.
+  for (const mode of ["vector", "canvas"]) {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const main = fixtures.get("main");
+    left.sandboxView = { renderer: "maps" };
+    left.mapsEditorMode = mode;
+    left.mapsEditorKey = "m";
+    left.selected = entity("m", { entity_type: "daena.maps:world-map" });
+    let document = null;
+    left.vectorSession.registerNativeVectorSession({
+      isDirty: () => document !== null,
+      closeState: () => [document],
+      save: async () => { document = null; },
+      teardown() {},
+    });
+    const clean = left.captureMapClose();
+    right.flushAutoSave = async () => { document = {}; return true; };
+    assert.equal(await groups.guard(), null);
+    assert.equal(await groups.finishNativeEdits(), true);
+    assert.equal(groups.draftsClean(), true);
+    assert.equal(clean(), false, "other group introduced a map edit after review");
+    right.flushAutoSave = async () => true;
+    main.ctx.saveDiscardDialog = async () => "discard";
+    const discarded = left.captureMapClose();
+    assert.equal(await groups.guard(), null);
+    assert.equal(discarded(), true, "the reviewed discard is valid while the map stays dirty");
+    document = {};
+    assert.equal(discarded(), false, "new revision invalidates the discard");
+    main.ctx.saveDiscardDialog = async () => "save";
+    const saved = left.captureMapClose();
+    assert.equal(await groups.guard(), null);
+    assert.equal(saved(), true, "saving can replace the document");
+    document = {};
+    assert.equal(saved(), false, "new edits after save block closing");
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  {
+    const initial = tabs;
+    const [left] = groups.all();
+    left.mapsEditorMode = "physical";
+    let preview = "reviewed";
+    left.physicalDraft = () => ({ preview, creating: false });
+    fixtures.get("main").ctx.confirmDialog = async () => true;
+    const discarded = left.captureMapClose();
+    assert.equal(await groups.guard(), null);
+    assert.equal(discarded(), true);
+    preview = "replacement";
+    assert.equal(discarded(), false, "a new world preview needs a separate decision");
+    groups.destroy();
+    groups.install(initial);
+  }
+
   // Language's first approval can predate typing during its neighbour's save.
   {
     const initial = tabs;

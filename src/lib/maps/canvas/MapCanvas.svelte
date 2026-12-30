@@ -733,6 +733,13 @@ onMount(() => {
     changes,
     saving: () => saving || !!maps.get(editing)?.session.current?.saving?.(),
     isDirty: () => dirty || saving || !!changedMaps().length,
+    closeState: () => [
+      name, frames, importing,
+      ...items.flatMap(({ map }) => {
+        const editor = map.session.current;
+        return [map.draft?.document, editor, editor?.pendingTask?.(), ...(editor?.closeState?.() ?? [])];
+      }),
+    ],
     pendingTask: pending,
     teardown: () => maps.forEach((map) => map.session.current?.teardown()),
   });

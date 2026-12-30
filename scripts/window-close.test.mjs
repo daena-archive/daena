@@ -83,6 +83,11 @@ assert.match(
 const prepare = between(page, "async function prepareProjectClose(", "\n}\n");
 assert.match(
   prepare,
+  /store\.captureMapClose\(\)[\s\S]*await locations\.guard\(\)[\s\S]*await locations\.finishNativeEdits\(\)[\s\S]*!mapChecks\.every[\s\S]*await closeNativePluginWebviews\(\)[\s\S]*approved = locations\.draftsClean\(\) && mapChecks\.every/,
+  "late map edits must block close before and after native teardown",
+);
+assert.match(
+  prepare,
   /if \(dialogState\.open \|\| .*\) return false;/,
   "resolve pending confirmations before changing projects",
 );

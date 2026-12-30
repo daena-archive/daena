@@ -11,6 +11,8 @@ export type NativeVectorSessionApi = {
   saving?: () => boolean;
   changes?: () => string;
   isDirty: () => boolean;
+  /** Identities of drafts reviewed by a leave prompt, including edits to an already dirty map. */
+  closeState?: () => readonly unknown[];
   teardown: () => void;
 };
 

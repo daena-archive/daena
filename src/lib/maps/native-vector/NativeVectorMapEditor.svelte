@@ -3324,6 +3324,8 @@ onMount(() => {
       await save();
     },
     isDirty,
+    // CommandStack replaces the document on every edit, undo and redo.
+    closeState: () => [commandStack?.document, sketch, geometryPreview, landmassSelection, linkAnchor, linkDraftChanged],
     saving: () => busy,
     refreshPins: async () => {
       repairLink = null;

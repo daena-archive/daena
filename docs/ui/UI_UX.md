@@ -164,7 +164,9 @@ an update.
 Daena checks both editor groups, including hidden editors, before closing
 the open project. If an editor cannot confirm its changes, a save fails or
 the [checkpoint](../storage/STORAGE.md#editor-saves) cannot finish, the
-project stays open. Resolve the problem and confirm installation again.
+project stays open. A decision to discard a map applies only to the edits
+you reviewed. If new map edits arrive while another editor is saving,
+Daena stops the restart so you can review them.
 The launcher skips project saves when no project is open.
 
 On Windows, save your work and close other copies of Daena before

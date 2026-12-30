@@ -3642,6 +3642,7 @@ async function prepareProjectClose(onFailedSave?: () => void): Promise<boolean> 
   shellNavigationBusy = true;
   let approved = false;
   try {
+    const mapChecks = locations.all().map((store) => store.captureMapClose());
     const refusal = await locations.guard();
     if (refusal) {
       if (refusal === "save") {
@@ -3658,6 +3659,10 @@ async function prepareProjectClose(onFailedSave?: () => void): Promise<boolean> 
       error = "The project stayed open because the last edits could not be confirmed.";
       return false;
     }
+    if (!mapChecks.every((check) => check())) {
+      error = "New edits arrived while closing. Review your changes and try again.";
+      return false;
+    }
     persistShellTabs();
     closingWebviews = true;
     const closed = await closeNativePluginWebviews();
@@ -3666,8 +3671,7 @@ async function prepareProjectClose(onFailedSave?: () => void): Promise<boolean> 
     languageCreatedState.clear();
     if (!closed && appUpdates.installing) return false;
     // Input already queued in the shell can arrive while the host is closing.
-    // The guard already resolved map save and discard decisions.
-    approved = locations.draftsClean();
+    approved = locations.draftsClean() && mapChecks.every((check) => check());
     if (!approved) error = "New edits arrived while closing. Review your changes and try again.";
     return approved;
   } finally {

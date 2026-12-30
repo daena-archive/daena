@@ -3776,6 +3776,28 @@ export class LocationStore {
     );
   }
 
+  /** Discard keeps the draft alive until teardown. A later edit needs
+   * its own decision, even if the map was already dirty. */
+  captureMapClose() {
+    if (!this.hasDirtyMap()) return () => !this.hasDirtyMap();
+    const snapshot = () => {
+      const session = this.vectorSession.current;
+      const draft = this.physicalDraft?.();
+      const id = this.mapSessionKey();
+      return [
+        id, session, this.physicalDraft, draft?.preview, draft?.creating, this.mapPickPending,
+        id && this.mapSaveStates[id], session?.isDirty(), session?.saving?.(), session?.pendingTask?.(),
+        ...(session?.closeState?.() ?? []),
+      ];
+    };
+    const reviewed = snapshot();
+    return () => {
+      if (!this.hasDirtyMap()) return true;
+      const current = snapshot();
+      return current.length === reviewed.length && current.every((value, i) => value === reviewed[i]);
+    };
+  }
+
   /** Physical drafts have no entity to save. Creation only happens in review. */
   async resolveDirtyMapSession(): Promise<boolean> {
     const read = this.physicalDraft;

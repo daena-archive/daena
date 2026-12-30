@@ -32,3 +32,14 @@ if [[ ! -s "$app/Contents/_CodeSignature/CodeResources" ]]; then
   echo "Missing resource seal in Daena Archive.app." >&2
   exit 1
 fi
+
+# Make the updater from the exact sealed app shipped on the disk image.
+if [[ -n "${2:-}" ]]; then
+  version=${3:?Expected release version}
+  [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
+  lipo -verify_arch arm64 "$app/Contents/MacOS/daena"
+  COPYFILE_DISABLE=1 tar -czf "$2" -C "$mount" "Daena Archive.app"
+  mkdir "$work/reopened"
+  tar -xzf "$2" -C "$work/reopened"
+  codesign --verify --deep --strict -R='identifier "com.daena.archive"' "$work/reopened/Daena Archive.app"
+fi

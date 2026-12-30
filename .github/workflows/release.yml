@@ -25,6 +25,8 @@ jobs:
 
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
+      updater: ${{ steps.release.outputs.updater }}
 
     steps:
       - name: Resolve tag
@@ -43,8 +45,8 @@ jobs:
             tag="$PUSH_TAG"
           fi
 
-          if [[ -z "$tag" || "$tag" != v* ]]; then
-            echo "::error::Release tag must start with 'v' (for example: v0.1.0)."
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Expected a release tag such as v0.1.0."
             exit 1
           fi
 
@@ -53,7 +55,7 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v6
         with:
-          ref: ${{ steps.ref.outputs.tag }}
+          ref: refs/tags/${{ steps.ref.outputs.tag }}
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2
@@ -68,6 +70,16 @@ jobs:
         run: |
           set -euo pipefail
           deno run --allow-read --allow-write --allow-env scripts/apply-release-version.mjs check "$TAG"
+          updater="$(node scripts/updater-release.mjs enabled)"
+          commit="$(git rev-parse HEAD)"
+          if [[ "$updater" == true ]]; then
+            if [[ "$GITHUB_REF" != "refs/tags/$TAG" || "$(git rev-parse "$GITHUB_SHA^{commit}")" != "$commit" ]]; then
+              echo "::error::Run signed releases from the matching release tag."
+              exit 1
+            fi
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "updater=$updater" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   build:
@@ -108,12 +120,14 @@ jobs:
             archive: tar.gz
 
     runs-on: ${{ matrix.runner }}
+    env:
+      UPDATER: ${{ needs.prepare.outputs.updater }}
 
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2
@@ -190,6 +204,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -LiteralPath $installers[0].FullName, "LICENSE" -DestinationPath $asset
           ./scripts/verify-windows-release.ps1 -Archive $asset -Architecture ($env:SUFFIX -replace '^windows-', '')
+          if ($env:UPDATER -eq 'true') {
+            Copy-Item -LiteralPath $installers[0].FullName -Destination "dist/updater-$env:TAG-$env:SUFFIX.exe"
+          }
 
       - name: Package and verify macOS release
         if: runner.os == 'macOS'
@@ -210,7 +227,11 @@ jobs:
           asset="dist/daena-${TAG}-${SUFFIX}.zip"
           mkdir -p dist
           /usr/bin/zip -j -9 "$asset" "${images[0]}" LICENSE
-          bash scripts/verify-macos-release.sh "$asset"
+          if [[ "$UPDATER" == true ]]; then
+            bash scripts/verify-macos-release.sh "$asset" "dist/updater-${TAG}-${SUFFIX}.app.tar.gz" "$DAENA_VERSION"
+          else
+            bash scripts/verify-macos-release.sh "$asset"
+          fi
 
       - name: Package and verify Linux release
         if: runner.os == 'Linux'
@@ -233,6 +254,9 @@ jobs:
           asset="dist/daena-${TAG}-${SUFFIX}.tar.gz"
           tar -czf "$asset" -C package .
           bash scripts/verify-linux-release.sh "$asset" "${SUFFIX#linux-}" "${images[0]}"
+          if [[ "$UPDATER" == true ]]; then
+            cp "${images[0]}" "dist/updater-${TAG}-${SUFFIX}.AppImage"
+          fi
 
       - name: Upload packaged release
         uses: actions/upload-artifact@v4
@@ -242,11 +266,62 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  sign:
+    name: Sign verified updater payloads
+    needs: [prepare, build]
+    if: needs.prepare.outputs.updater == 'true'
+    runs-on: ubuntu-24.04
+    environment: updater-signing
+    permissions:
+      contents: read
+    steps:
+      # No repository checkout, build scripts or publication token in this job.
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: artifacts
+      - name: Prepare version-aware signer and check native build origins
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          deno cache --no-config --no-lock npm:@tauri-apps/cli@2.13.1
+          mkdir payloads
+          for target in windows-x86_64.exe windows-aarch64.exe macos-aarch64.app.tar.gz linux-x86_64.AppImage linux-aarch64.AppImage; do
+            cp "artifacts/release-${target%%.*}/updater-$TAG-$target" payloads/
+          done
+      - name: Sign each target and its release version
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
+          : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Missing updater key password}"
+          for file in payloads/*; do
+            deno run --no-config --no-lock --cached-only -A npm:@tauri-apps/cli@2.13.1 signer sign --app-version "${TAG#v}" "$file"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-signatures
+          path: payloads/*.sig
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish GitHub Release
     needs:
       - prepare
       - build
+      - sign
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' &&
+      ((needs.prepare.outputs.updater == 'false' && needs.sign.result == 'skipped') ||
+       (needs.prepare.outputs.updater == 'true' && needs.sign.result == 'success'))
     runs-on: ubuntu-24.04
 
     permissions:
@@ -256,7 +331,7 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.commit }}
           fetch-depth: 0
 
       - name: Download packaged builds
@@ -266,31 +341,21 @@ jobs:
           path: release-files
           merge-multiple: true
 
-      - name: Verify release payload
+      - name: Download updater signatures
+        if: needs.prepare.outputs.updater == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: updater-signatures
+          path: signatures
+      - name: Install signature verifier
+        if: needs.prepare.outputs.updater == 'true'
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
+      - name: Verify release payload and prepare updater manifest
         shell: bash
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          set -euo pipefail
-
-          expected=(
-            windows-x86_64.zip windows-aarch64.zip
-            macos-aarch64.zip
-            linux-x86_64.tar.gz linux-aarch64.tar.gz
-          )
-          for suffix in "${expected[@]}"; do
-            asset="release-files/daena-${TAG}-${suffix}"
-            if [[ ! -s "$asset" ]]; then
-              echo "::error::Missing or empty release archive: $asset"
-              exit 1
-            fi
-          done
-          files=(release-files/*)
-          if [[ ${#files[@]} -ne ${#expected[@]} ]]; then
-            echo "::error::Unexpected release files found."
-            printf '%s\n' "${files[@]}"
-            exit 1
-          fi
+        run: node scripts/updater-release.mjs "$TAG"
 
       - name: Generate release notes and SHA-256 checksums
         shell: bash
@@ -331,6 +396,11 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
+
+          if [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::The release tag moved after validation."
+            exit 1
+          fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             is_draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"

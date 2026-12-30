@@ -29,6 +29,36 @@ dialogs, Git, map exports, and plugin webviews.
 | Build the desktop app for this platform | `deno task --node-modules-dir=auto tauri build` |
 | List tasks and optional Make shortcuts | `deno task` or `make help` |
 
+## Desktop release signing
+
+The [release workflow](.github/workflows/release.yml) publishes five manual
+archives. A tag with no `plugins.updater` configuration uses only those
+archives. Local builds need no signing credentials.
+
+To enable signed updater files, use a dedicated password-protected
+[Tauri signing key](https://v2.tauri.app/plugin/updater/#signing-updates).
+Assign a custodian and verify that an offline backup can sign a test file
+before distributing the public key. Restrict the GitHub environment
+`updater-signing` to protected release tags and require reviewer approval.
+Store the private key contents and password there as
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+Only the public key contents belong in `src-tauri/tauri.conf.json` under
+`plugins.updater.pubkey`, with `plugins.updater.requireSignedVersion` set
+to `true`. The release job signs the verified native packages separately.
+Leave `bundle.createUpdaterArtifacts` off.
+
+Run signed releases from the matching tag, including manual dispatches.
+Each adds five updater payloads and a tag-specific `updater.json` with
+inline signatures. A missing key, mismatched target or failed verification
+blocks publication. Updater signatures do not supply OS publisher signing
+or notarization. Key rotation requires a release signed with the previous
+key that embeds the next public key. Losing the previous key may require
+a manual reinstall.
+
+With Minisign, Deno and Node installed, run
+`rtk node scripts/updater-release.test.mjs` to check both release modes
+using temporary credentials.
+
 ## Where to work
 
 Read the [architecture](docs/ARCHITECTURE.md) for shared boundaries,
